@@ -10,6 +10,7 @@ public interface TaskReporter {
 
     void failure(CollaborationPlugin.TaskDispatch task, String error) throws Exception;
 
+    /** Defaults to unsupported; DigitalWorker uses PlatformTaskReporter unless a custom reporter overrides this method. */
     default void cancelled(CollaborationPlugin.TaskDispatch task, String cancelRequestId) throws Exception {
         throw new UnsupportedOperationException("Task cancellation reporting is not supported");
     }

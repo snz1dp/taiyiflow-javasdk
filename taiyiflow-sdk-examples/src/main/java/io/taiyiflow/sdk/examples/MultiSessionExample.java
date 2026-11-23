@@ -17,12 +17,7 @@ public class MultiSessionExample {
         String apiKey = System.getenv("TAIYIFLOW_API_KEY");
         String flowId = System.getenv("TAIYIFLOW_FLOW_ID");
 
-        TaiyiAgent agent = TaiyiAgent.builder()
-                .baseUrl(baseUrl)
-                .apiKey(apiKey)
-                .flowId(flowId)
-                .maxSessions(10)
-                .build();
+        TaiyiAgent agent = createAgent(baseUrl, apiKey, flowId);
 
         String[] questions = {
                 "什么是人工智能？",
@@ -61,5 +56,14 @@ public class MultiSessionExample {
         latch.await();
         agent.shutdown();
         System.out.println("All sessions completed.");
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .flowId(flowId)
+                .maxSessions(10)
+                .build();
     }
 }

@@ -10,14 +10,10 @@ import java.util.Set;
 
 public final class HeadlessBrowserExample {
     public static void main(String[] args) throws Exception {
-        TaiyiAgent agent = TaiyiAgent.builder().baseUrl(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"))
-                .apiKey(FlowMetadataExample.env("TAIYIFLOW_API_KEY"))
-                .flowId(System.getenv("TAIYIFLOW_FLOW_ID")).build();
+        TaiyiAgent agent = createAgent(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"),
+                FlowMetadataExample.env("TAIYIFLOW_API_KEY"), System.getenv("TAIYIFLOW_FLOW_ID"));
         try {
-            BrowserToolProvider.register(agent.getPluginManager(), agent.getRestClient(), BrowserSettings.builder()
-                    .mode(BrowserSettings.Mode.HEADLESS)
-                    .allowedHosts(Set.of(FlowMetadataExample.env("TAIYIFLOW_BROWSER_HOST")))
-                    .build());
+            registerBrowserTools(agent, FlowMetadataExample.env("TAIYIFLOW_BROWSER_HOST"));
             AgentSession session = agent.newSession();
             session.onStream(new io.taiyiflow.sdk.hooks.StreamHook() {
                 @Override public void onChunk(String sessionId, String chunk) { System.out.print(chunk); }
@@ -28,5 +24,16 @@ public final class HeadlessBrowserExample {
         } finally {
             agent.shutdown();
         }
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder().baseUrl(baseUrl).apiKey(apiKey).flowId(flowId).build();
+    }
+
+    static void registerBrowserTools(TaiyiAgent agent, String allowedHost) {
+        BrowserToolProvider.register(agent.getPluginManager(), agent.getRestClient(), BrowserSettings.builder()
+                .mode(BrowserSettings.Mode.HEADLESS)
+                .allowedHosts(Set.of(allowedHost))
+                .build());
     }
 }

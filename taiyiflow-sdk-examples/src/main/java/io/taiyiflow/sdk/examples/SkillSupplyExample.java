@@ -19,13 +19,9 @@ import java.util.Set;
 public final class SkillSupplyExample {
     public static void main(String[] args) throws Exception {
         String selected = FlowMetadataExample.env("TAIYIFLOW_SKILL_NAME");
-        SkillSupplier supplier = new SkillSupplier(SkillRegistry.builder()
-                .directory(Path.of(FlowMetadataExample.env("TAIYIFLOW_SKILL_DIR")), SkillSource.WORKSPACE)
-                .build(), SkillSupplyPolicy.localOnly());
-        TaiyiAgent agent = TaiyiAgent.builder().baseUrl(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"))
-                .apiKey(FlowMetadataExample.env("TAIYIFLOW_API_KEY"))
-                .flowId(System.getenv("TAIYIFLOW_FLOW_ID"))
-                .skillSupplier(supplier, List.of()).build();
+        SkillSupplier supplier = createSkillSupplier(Path.of(FlowMetadataExample.env("TAIYIFLOW_SKILL_DIR")));
+        TaiyiAgent agent = createAgent(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"),
+                FlowMetadataExample.env("TAIYIFLOW_API_KEY"), System.getenv("TAIYIFLOW_FLOW_ID"), supplier);
         try {
             SkillQuery query = new SkillQuery(agent.getFlowId(), "skill-example", "agent", "example", Set.of());
             SkillSelection selection = new SkillSelection(List.of(selected), List.of(), true, null);
@@ -46,5 +42,18 @@ public final class SkillSupplyExample {
         } finally {
             agent.shutdown();
         }
+    }
+
+    static SkillSupplier createSkillSupplier(Path skillDirectory) {
+        return new SkillSupplier(SkillRegistry.builder()
+                .directory(skillDirectory, SkillSource.WORKSPACE)
+                .build(), SkillSupplyPolicy.localOnly());
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId, SkillSupplier supplier) {
+        return TaiyiAgent.builder().baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .flowId(flowId)
+                .skillSupplier(supplier, List.of()).build();
     }
 }

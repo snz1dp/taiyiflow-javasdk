@@ -78,6 +78,7 @@ public final class DigitalWorker {
     private final String clientType;
     private final Duration shellCommandTimeout;
     private final Integer maxSessionConcurrency;
+    private final int fallbackSessionConcurrency;
     private final WorkerRuntime runtime;
     private final AtomicBoolean stopped = new AtomicBoolean();
 
@@ -152,6 +153,7 @@ public final class DigitalWorker {
         this.clientType = builder.clientType;
         this.shellCommandTimeout = builder.shellCommandTimeout;
         this.maxSessionConcurrency = builder.maxSessionConcurrency;
+        this.fallbackSessionConcurrency = builder.fallbackSessionConcurrency;
         this.runtime = new WorkerRuntime(builder.concurrency);
     }
 
@@ -429,7 +431,8 @@ public final class DigitalWorker {
                 .requestDefaults(requestDefaults)
                 .instructionDirectories(instructionDirectories);
         if (clientType != null) agentBuilder.clientType(clientType);
-        agentBuilder.maxSessionConcurrency(maxSessionConcurrency);
+        agentBuilder.maxSessionConcurrency(maxSessionConcurrency)
+                .fallbackSessionConcurrency(fallbackSessionConcurrency);
         if (skillSupplier != null) agentBuilder.skillSupplier(skillSupplier, defaultSkillNames);
         TaiyiAgent agent = agentBuilder.build();
         if (builtinToolsEnabled) {
@@ -584,6 +587,7 @@ public final class DigitalWorker {
         private String clientType;
         private Duration shellCommandTimeout;
         private Integer maxSessionConcurrency;
+        private int fallbackSessionConcurrency = -1;
         private io.taiyiflow.sdk.core.skill.SkillSupplier skillSupplier;
         private io.taiyiflow.sdk.plugins.skill.SkillManager skillManager;
         private List<String> defaultSkillNames = List.of();
@@ -818,6 +822,15 @@ public final class DigitalWorker {
                 throw new IllegalArgumentException("maxSessionConcurrency must be >= 0");
             }
             this.maxSessionConcurrency = value;
+            return this;
+        }
+
+        /** Fallback for flow agents when /config is unavailable; -1 means unlimited. */
+        public Builder fallbackSessionConcurrency(int value) {
+            if (value < -1) {
+                throw new IllegalArgumentException("fallbackSessionConcurrency must be >= -1");
+            }
+            this.fallbackSessionConcurrency = value;
             return this;
         }
 

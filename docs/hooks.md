@@ -59,6 +59,10 @@ public interface ToolExecutionHook {
 `ToolCall` 字段：`id`、`name`、`arguments`（JsonNode）、`type`，以及上下文 `flowId/sessionId/runId/messageId`。
 `ToolResult` 工厂：`ToolResult.success(toolCallId, JsonNode)` / `ToolResult.error(toolCallId, String)`。
 
+### `ask_user` 不是默认 Hook 能力
+
+结构化提问由独立 SPI `UserInteractionHandler` 提供，不由四个 Hook 隐式实现。使用方必须调用 `BuiltinPlugins.registerAskUser(agent.getPluginManager(), handler)` 显式注册；handler 缺失或为 `null` 时记录 WARN 且不注册 `ask_user`，不得将其视为已交付的用户交互能力。examples 的 `ConsoleUserInteractionHandler` 展示控制台接入，业务可改为回调自有 UI/工单系统。
+
 ## PermissionHook 与 PermissionPolicy
 
 ```java

@@ -142,6 +142,31 @@ class AgentSessionConcurrencyQuotaTest {
     }
 
     @Test
+    void configFetchFailureUsesConfiguredFallbackForConcurrencyGuard() throws Exception {
+        List<JsonNode> bodies = new CopyOnWriteArrayList<>();
+        CountDownLatch hold = new CountDownLatch(1);
+        HttpServer server = server(null, bodies, hold);
+        TaiyiAgent agent = TaiyiAgent.builder().baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .apiKey("key").flowId("flow").streamProtocol(StreamProtocol.SSE)
+                .fallbackSessionConcurrency(1).build();
+        try {
+            assertEquals(1, agent.getMaxSessionConcurrency());
+            AgentSession first = agent.newSession("s1");
+            first.chat("a");
+            AgentSession second = agent.newSession("s2");
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> second.chat("b"));
+            assertTrue(error.getMessage().contains("Maximum concurrent executing sessions reached: 1"));
+            hold.countDown();
+            assertTrue(first.await(java.time.Duration.ofSeconds(5)));
+            assertEquals(1, bodies.size());
+        } finally {
+            hold.countDown();
+            agent.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void sharedWorkspaceOccupancyWarnsWithoutBlocking(@org.junit.jupiter.api.io.TempDir java.nio.file.Path workspace)
             throws Exception {
         ch.qos.logback.classic.Logger logger =

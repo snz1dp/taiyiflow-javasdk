@@ -175,6 +175,7 @@ public class TaiyiFlowProperties {
         private Boolean longTermMemoryEnabled;
         private Boolean crossSessionMemoryEnabled;
         private String clientType;
+        private int fallbackSessionConcurrency = -1;
 
         public io.taiyiflow.sdk.RequestDefaults toRequestDefaults() {
             io.taiyiflow.sdk.RequestDefaults.Builder builder = io.taiyiflow.sdk.RequestDefaults.builder()
@@ -238,6 +239,8 @@ public class TaiyiFlowProperties {
         public void setCrossSessionMemoryEnabled(Boolean value) { crossSessionMemoryEnabled = value; }
         public String getClientType() { return clientType; }
         public void setClientType(String value) { clientType = value; }
+        public int getFallbackSessionConcurrency() { return fallbackSessionConcurrency; }
+        public void setFallbackSessionConcurrency(int value) { fallbackSessionConcurrency = value; }
     }
 
     /** Opt-in client_instructions directories ({@code taiyiflow.instructions.directories}); empty disables supply. */

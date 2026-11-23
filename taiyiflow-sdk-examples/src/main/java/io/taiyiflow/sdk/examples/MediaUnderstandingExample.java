@@ -8,11 +8,10 @@ import java.time.Duration;
 
 public final class MediaUnderstandingExample {
     public static void main(String[] args) throws Exception {
-        TaiyiAgent agent = TaiyiAgent.builder().baseUrl(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"))
-                .apiKey(FlowMetadataExample.env("TAIYIFLOW_API_KEY"))
-                .flowId(System.getenv("TAIYIFLOW_FLOW_ID")).build();
+        TaiyiAgent agent = createAgent(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"),
+                FlowMetadataExample.env("TAIYIFLOW_API_KEY"), System.getenv("TAIYIFLOW_FLOW_ID"));
         try {
-            BuiltinPlugins.registerMedia(agent.getPluginManager(), agent.getRestClient());
+            registerMediaTools(agent);
             AgentSession session = agent.newSession();
             session.onStream(new io.taiyiflow.sdk.hooks.StreamHook() {
                 @Override public void onChunk(String sessionId, String chunk) { System.out.print(chunk); }
@@ -22,5 +21,13 @@ public final class MediaUnderstandingExample {
         } finally {
             agent.shutdown();
         }
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder().baseUrl(baseUrl).apiKey(apiKey).flowId(flowId).build();
+    }
+
+    static void registerMediaTools(TaiyiAgent agent) {
+        BuiltinPlugins.registerMedia(agent.getPluginManager(), agent.getRestClient());
     }
 }

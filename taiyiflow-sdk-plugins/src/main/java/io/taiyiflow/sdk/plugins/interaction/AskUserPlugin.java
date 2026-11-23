@@ -8,6 +8,8 @@ import io.taiyiflow.sdk.core.dispatch.ToolExecutionContext;
 import io.taiyiflow.sdk.core.plugin.PluginManager;
 import io.taiyiflow.sdk.transport.envelope.ToolCall;
 import io.taiyiflow.sdk.transport.envelope.ToolResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -22,6 +24,7 @@ import java.util.concurrent.TimeoutException;
 import static io.taiyiflow.sdk.plugins.ToolDefinitions.tool;
 
 public final class AskUserPlugin {
+    private static final Logger log = LoggerFactory.getLogger(AskUserPlugin.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private final UserInteractionHandler handler;
 
@@ -30,7 +33,10 @@ public final class AskUserPlugin {
     }
 
     public static void register(PluginManager plugins, UserInteractionHandler handler) {
-        if (handler == null) return;
+        if (handler == null) {
+            log.warn("ask_user is unavailable: no UserInteractionHandler is injected; the tool will not be registered");
+            return;
+        }
         AskUserPlugin plugin = new AskUserPlugin(handler);
         String schema = "{\"questions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
                 + "\"id\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"},"

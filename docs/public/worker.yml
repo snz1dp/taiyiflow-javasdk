@@ -45,6 +45,7 @@ execution:
 request:
   input-type: chat
   output-type: chat
+  fallback-session-concurrency: 3  # /config failure fallback; SDK default -1 unlimited, production recommendation 3
   # client-type: device  # first-frame client_type; the backend merges built-in skills by this value
   # model: qwen-max
   # reasoning: true

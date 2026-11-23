@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -134,6 +135,34 @@ class StdioMcpTest {
     }
 
     @Test
+    void concurrent512CallsPreserveResponseCorrelation() throws Exception {
+        int concurrency = 512;
+        Path spawnFile = tempDir.resolve("concurrent-spawns");
+        StdioMcpServerConfig config = config(spawnFile, Map.of());
+        try (StdioMcpManager manager = new StdioMcpManager(policy("SPAWN_FILE"), Duration.ofSeconds(10));
+             ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            StdioMcpClient client = manager.instance(config);
+            client.listTools();
+            CyclicBarrier arrival = new CyclicBarrier(concurrency);
+            List<Future<String>> responses = new ArrayList<>(concurrency);
+            for (int index = 0; index < concurrency; index++) {
+                String value = "value-" + index;
+                responses.add(executor.submit(() -> {
+                    arrival.await(10, TimeUnit.SECONDS);
+                    return client.callTool("echo", mapper.createObjectNode().put("value", value))
+                            .at("/content/0/text").asText();
+                }));
+            }
+            for (int index = 0; index < concurrency; index++) {
+                assertEquals("value-" + index, responses.get(index).get(15, TimeUnit.SECONDS));
+            }
+            assertEquals(0, client.pendingCount());
+            assertTrue(client.isAlive());
+            assertEquals(1, Files.readAllLines(spawnFile).size());
+        }
+    }
+
+    @Test
     void environmentContainsOnlyExplicitAndAllowedInheritedValues() throws Exception {
         Path spawnFile = tempDir.resolve("env-spawns");
         StdioMcpPolicy policy = StdioMcpPolicy.builder(tempDir)
@@ -160,11 +189,11 @@ class StdioMcpTest {
     void timeoutRejectsAndRemovesPendingRequest() throws Exception {
         Path spawnFile = tempDir.resolve("timeout-spawns");
         StdioMcpServerConfig config = config(spawnFile, Map.of());
-        try (StdioMcpManager manager = new StdioMcpManager(policy("SPAWN_FILE"), Duration.ofMillis(100))) {
+        try (StdioMcpManager manager = new StdioMcpManager(policy("SPAWN_FILE"), Duration.ofSeconds(1))) {
             StdioMcpClient client = manager.instance(config);
             client.listTools();
             McpToolClient.McpException error = assertThrows(McpToolClient.McpException.class,
-                    () -> client.callTool("hold", mapper.createObjectNode().put("seconds", 2)));
+                    () -> client.callTool("hold", mapper.createObjectNode().put("seconds", 3)));
             assertTrue(error.getMessage().contains("timed out"));
             assertEquals(0, client.pendingCount());
         }

@@ -93,7 +93,7 @@ plugin.sendResumeNotificationAck(notificationId, checkpointId,
 | `agent_loop.origin_available` | onOriginAvailable 回调 |
 | `connection.ping/pong` | 心跳 |
 
-**显式排除**：CLI 隧道事件族 `agent_loop.persistence_activate` / `agent_loop.persistence_active` / `agent_loop.event` 属 Electron 主进程渲染层隧道协议，worker 角色不声明也不处理（收到即忽略），避免"声明而不处理"的中间态。
+**显式排除**：CLI 隧道事件族 `agent_loop.persistence_activate` / `agent_loop.persistence_active` / `agent_loop.event` 属 Electron 主进程渲染层隧道协议，worker 角色不声明也不处理（收到即忽略），避免"声明而不处理"的中间态。每种事件首次出现时记录含 role/clientId/deviceId 的 INFO，后续记 DEBUG，不记录事件载荷。
 
 ## notification.v1 与恢复通知语义
 

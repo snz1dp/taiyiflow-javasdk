@@ -90,7 +90,8 @@ public record WorkerConfig(
             Boolean longTermMemoryEnabled,
             Boolean crossSessionMemoryEnabled,
             List<Path> instructionDirectories,
-            String clientType) {
+            String clientType,
+            Integer fallbackSessionConcurrency) {
         public Request {
             inputType = inputType == null ? "chat" : inputType;
             outputType = outputType == null ? "chat" : outputType;
@@ -100,6 +101,23 @@ public record WorkerConfig(
             imageGeneration = imageGeneration == null ? "AUTO" : imageGeneration;
             relationSessions = relationSessions == null ? List.of() : List.copyOf(relationSessions);
             instructionDirectories = instructionDirectories == null ? List.of() : List.copyOf(instructionDirectories);
+            fallbackSessionConcurrency = fallbackSessionConcurrency == null ? -1 : fallbackSessionConcurrency;
+            if (fallbackSessionConcurrency < -1) {
+                throw new IllegalArgumentException("request.fallback-session-concurrency must be >= -1");
+            }
+        }
+
+        /** Source-compatible constructor for callers predating request.fallback-session-concurrency. */
+        public Request(String requestType, String inputType, String outputType, String model, Boolean reasoning,
+                       Boolean internetSearch, List<String> knowledgeScopes, List<String> knowledgeDocs,
+                       Boolean autoLoopEnabled, Integer autoLoopMaxRounds, String imageGeneration, String groupId,
+                       List<String> relationSessions, String agentAppId, String agentAppOwnerId,
+                       String clientContextDir, Boolean longTermMemoryEnabled, Boolean crossSessionMemoryEnabled,
+                       List<Path> instructionDirectories, String clientType) {
+            this(requestType, inputType, outputType, model, reasoning, internetSearch, knowledgeScopes, knowledgeDocs,
+                    autoLoopEnabled, autoLoopMaxRounds, imageGeneration, groupId, relationSessions, agentAppId,
+                    agentAppOwnerId, clientContextDir, longTermMemoryEnabled, crossSessionMemoryEnabled,
+                    instructionDirectories, clientType, null);
         }
 
         /** Source-compatible constructor for callers predating request.client-type. */
@@ -112,12 +130,12 @@ public record WorkerConfig(
             this(requestType, inputType, outputType, model, reasoning, internetSearch, knowledgeScopes, knowledgeDocs,
                     autoLoopEnabled, autoLoopMaxRounds, imageGeneration, groupId, relationSessions, agentAppId,
                     agentAppOwnerId, clientContextDir, longTermMemoryEnabled, crossSessionMemoryEnabled,
-                    instructionDirectories, null);
+                    instructionDirectories, null, null);
         }
 
         public static Request defaults() {
             return new Request(null, null, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null);
         }
     }
 

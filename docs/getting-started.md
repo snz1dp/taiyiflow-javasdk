@@ -37,11 +37,16 @@ cd taiyiflow-javasdk
     <version>1.0.0-SNAPSHOT</version>
 </dependency>
 
-<!-- 可选：Playwright 浏览器工具（HEADLESS / REMOTE_CDP） -->
+<!-- 可选：Playwright 浏览器工具（HEADLESS / REMOTE_CDP）；Playwright 不传递，需同时直接引入 -->
 <dependency>
     <groupId>io.taiyiflow</groupId>
     <artifactId>taiyiflow-sdk-browser</artifactId>
     <version>1.0.0-SNAPSHOT</version>
+</dependency>
+<dependency>
+    <groupId>com.microsoft.playwright</groupId>
+    <artifactId>playwright</artifactId>
+    <version>1.49.0</version>
 </dependency>
 
 <!-- 可选：数字人运行时 -->
@@ -133,6 +138,10 @@ BuiltinPlugins.registerReadOnly(agent.getPluginManager(), Path.of("/tmp/taiyiflo
 - shell 白名单按**分词后第一个词元（token）精确匹配**，命令不经系统 shell 解析；白名单为空则拒绝一切命令。
 - 文件与搜索工具的路径被限制在沙盒根目录内（含符号链接逃逸校验）。
 - 默认权限策略 `PermissionPolicy.READONLY`：只读工具放行，写操作工具（shell、write_file、file_edit 等）直接拒绝。需要执行写操作时改用 `CONFIRM`（进入审批）或 `AUTO`（全放行），详见 [hooks.md](hooks.md)。
+
+### `ask_user` 的交付边界
+
+`ask_user` 需要业务显式实现并注入 `UserInteractionHandler`，再调用 `BuiltinPlugins.registerAskUser(agent.getPluginManager(), handler)`；缺省或传入 `null` 时不注册并记录 WARN，不属于开箱能力，也不会生成模拟答复。examples 的 `ConsoleUserInteractionHandler` 是控制台参考实现；生产环境可将其替换为回调到业务 UI、工单或其他可信交互通道的实现。
 
 ## 运行仓库示例
 

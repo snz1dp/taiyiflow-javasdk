@@ -31,7 +31,7 @@ taiyiflow:
   stream-idle-timeout: 1200s             # 流空闲看门狗；0 禁用空闲检测
   # tool-execution-timeout: 40m          # 工具期看门狗覆盖；缺省按注册工具自动推导（+60s，下限 31min）
   max-sessions: 100
-  # max-session-concurrency: 3           # 可选；缺省跟随服务端 /config client_max_session_concurrency（0 阻止新对话）
+  # max-session-concurrency: 3           # 可选；缺省跟随服务端 /config client_max_session_concurrency（0 阻止新对话）；失败回落见 request.fallback-session-concurrency
   event-queue-capacity: 1024
   sse-fallback-enabled: true
   recovery-policy: MANUAL                # MANUAL / AUTO（注意：worker 段默认 AUTO）
@@ -56,6 +56,7 @@ taiyiflow:
   request:                               # 首帧请求默认值；单次请求显式值始终优先
     input-type: chat                     # 会话默认 chat/chat（决策点 14）
     output-type: chat
+    # fallback-session-concurrency: 3     # /config 失败时的本地新会话并发上限；默认 -1 不限，生产建议 3
     # client-type: device                # 首帧 client_type，默认 device；服务端按此合并内置技能
     # model: qwen-max                    # 须在平台合并后的 available_model_keys 范围内
     # reasoning: true
@@ -108,9 +109,9 @@ taiyiflow:
 
 `request` 只作用于新执行（start）首帧，attach/resume 不重发这些选项；retry/repeat 与执行丢失自动重启复用上一次执行的请求快照。`instructions.directories` 仅扫描显式目录内的 `CLAUDE.md`、`AGENTS.md`、`.github/copilot-instructions.md` 及对应 `.local.md` 变体（project 优先级 20、local 25），单文件 ≤256KB、总量 ≤1MB，超限跳过/截断；路径按配置目录相对披露，首帧不含本机绝对路径。`knowledge-scopes`/`knowledge-docs` 支持三层入口：`RequestDefaults.builder()`、worker.yml `request.knowledge-scopes/knowledge-docs` 与 starter `taiyiflow.request.knowledge-*`。`output_language` 在服务端无消费点，SDK 不设字段（如需透传可走 tweaks）。
 
-`max-session-concurrency` 语义：显式配置优先于服务端 `/config` 的 `client_max_session_concurrency`（缺省 3）；`0` 阻止一切新对话；`/config` 拉取失败时回落 **-1 不限**（Electron 在 config 缺失时回落默认 3 收紧，Java SDK 选择不阻断后台任务，属文档化偏差）。配额只拦 `chat()` 新执行，resume/attach/retry/repeat 不受限。详见[执行控制](execution-control.md)。
+`max-session-concurrency` 语义：显式配置优先于服务端 `/config` 的 `client_max_session_concurrency`（缺省 3）；`0` 阻止一切新对话。`/config` 拉取失败时使用 `request.fallback-session-concurrency`（默认 **-1 不限**，生产建议显式设为 **3**，与 Electron 收紧语义对齐；配置值须 ≥ -1）。配额只拦 `chat()` 新执行，resume/attach/retry/repeat 不受限。详见[执行控制](execution-control.md)。
 
-浏览器需另行引入 `io.taiyiflow:taiyiflow-sdk-browser:1.0.0-SNAPSHOT`。HEADLESS 与 REMOTE_CDP 二选一；`allowed-hosts` / `allowed-cidrs` 是访问边界，不能用宽泛公网规则替代业务白名单。远程 endpoint 与 Authorization 推荐通过环境变量占位注入，配置元数据和日志不得输出实际值。技能只提供提示内容，不自动扩大 available_tools、审批、沙盒或网络权限；`skill_create/upload/delete` 属于写操作，仍走 PermissionHook。技能目录、frontmatter、来源覆盖、显式选择与供应语义见[技能配置与供应](skills.md)。
+浏览器需另行引入 `io.taiyiflow:taiyiflow-sdk-browser:1.0.0-SNAPSHOT`；其中 Playwright 为 optional 依赖，HEADLESS 运行时须由应用另行声明 `com.microsoft.playwright:playwright:1.49.0` 并准备 Chromium。HEADLESS 与 REMOTE_CDP 二选一；`allowed-hosts` / `allowed-cidrs` 是访问边界，不能用宽泛公网规则替代业务白名单。远程 endpoint 与 Authorization 推荐通过环境变量占位注入，配置元数据和日志不得输出实际值。技能只提供提示内容，不自动扩大 available_tools、审批、沙盒或网络权限；`skill_create/upload/delete` 属于写操作，仍走 PermissionHook。技能目录、frontmatter、来源覆盖、显式选择与供应语义见[技能配置与供应](skills.md)。
 
 ### 钩子（Hook）Bean 自动挂载
 
@@ -181,7 +182,7 @@ taiyiflow:
     drain-timeout: 30s
     stream-idle-timeout: 1200s     # 流空闲看门狗；0 禁用空闲检测
     # tool-execution-timeout: 40m  # 工具期看门狗覆盖；缺省按注册工具自动推导（+60s，下限 31min）
-    # max-session-concurrency: 3   # 可选；缺省跟随服务端 /config client_max_session_concurrency（0 阻止新对话）
+    # max-session-concurrency: 3   # 可选；缺省跟随服务端 /config client_max_session_concurrency（0 阻止新对话）；失败回落见 request.fallback-session-concurrency
     builtin-tools: false           # Shell/File/Search 默认不注册
     allowed-shell-commands: []     # builtin-tools=true 时仍需精确白名单
     # shell-command-timeout: 30s   # 内置 shell 命令超时；缺省用插件默认 30s
@@ -197,6 +198,7 @@ taiyiflow:
       categories: {}
     approval-channel: PLATFORM     # PLATFORM / LOCAL_CALLBACK；权限决策先经 PermissionGate，仅 ASK 进入审批通道
     request:                       # 与 taiyiflow.request 同语义（首帧默认值，chat/chat、auto-loop 默认关）
+      # fallback-session-concurrency: 3  # /config 失败回落；默认 -1 不限，生产建议 3
       # model: qwen-max
       # client-type: device        # 首帧 client_type，默认 device；服务端按此合并内置技能
       # knowledge-scopes: []

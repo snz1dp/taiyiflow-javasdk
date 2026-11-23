@@ -4,11 +4,31 @@ import io.taiyiflow.sdk.worker.DigitalWorker;
 import org.springframework.context.SmartLifecycle;
 
 final class DigitalWorkerLifecycle implements SmartLifecycle {
-    private final DigitalWorker worker;
+    private final WorkerControl worker;
     private volatile boolean running;
 
     DigitalWorkerLifecycle(DigitalWorker worker) {
+        this(new WorkerControl() {
+            @Override
+            public void start() throws Exception {
+                worker.start();
+            }
+
+            @Override
+            public void stop() throws InterruptedException {
+                worker.stop();
+            }
+        });
+    }
+
+    DigitalWorkerLifecycle(WorkerControl worker) {
         this.worker = worker;
+    }
+
+    interface WorkerControl {
+        void start() throws Exception;
+
+        void stop() throws InterruptedException;
     }
 
     @Override

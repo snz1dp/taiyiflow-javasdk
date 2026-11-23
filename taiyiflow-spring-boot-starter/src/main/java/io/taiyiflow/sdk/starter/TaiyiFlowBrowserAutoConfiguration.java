@@ -7,15 +7,18 @@ import io.taiyiflow.sdk.browser.BrowserToolProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 
 import java.nio.file.Path;
 
 @AutoConfiguration(after = TaiyiFlowAutoConfiguration.class)
-@ConditionalOnClass(BrowserSettings.class)
+@ConditionalOnClass(name = {"io.taiyiflow.sdk.browser.BrowserSettings", "com.microsoft.playwright.Playwright"})
+@ConditionalOnProperty(prefix = "taiyiflow.browser", name = "mode")
 @ConditionalOnBean(TaiyiAgent.class)
 public class TaiyiFlowBrowserAutoConfiguration {
-    @Bean(destroyMethod = "close")
+    // BrowserRuntime is a SessionHook; autowiring it here would create a cycle while TaiyiAgent is created.
+    @Bean(destroyMethod = "close", autowireCandidate = false)
     public BrowserRuntime taiyiFlowBrowserRuntime(TaiyiAgent agent, TaiyiFlowProperties properties) {
         TaiyiFlowProperties.Browser browser = properties.getBrowser();
         if ("DISABLED".equalsIgnoreCase(browser.getMode())) return null;

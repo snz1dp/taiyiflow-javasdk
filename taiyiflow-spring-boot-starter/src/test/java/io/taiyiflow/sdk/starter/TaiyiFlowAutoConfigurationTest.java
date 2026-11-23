@@ -47,7 +47,8 @@ class TaiyiFlowAutoConfigurationTest {
                         "taiyiflow.recovery-max-backoff=250ms",
                         "taiyiflow.recovery-max-attempts=4",
                         "taiyiflow.auto-restart-on-execution-loss=false",
-                        "taiyiflow.permission-timeout=45s")
+                        "taiyiflow.permission-timeout=45s",
+                        "taiyiflow.request.fallback-session-concurrency=1")
                 .withBean("testStreamHook", StreamHook.class, () -> streamHook)
                 .withBean("testToolHook", ToolExecutionHook.class, () -> toolHook)
                 .withBean("testPermissionHook", PermissionHook.class, () -> permissionHook)
@@ -69,6 +70,7 @@ class TaiyiFlowAutoConfigurationTest {
                     assertEquals(4, agent.getRecoveryMaxAttempts());
                     assertFalse(agent.isAutoRestartOnExecutionLoss());
                     assertEquals(Duration.ofSeconds(45), agent.getPermissionTimeout());
+                    assertEquals(1, agent.getMaxSessionConcurrency());
                 });
     }
 

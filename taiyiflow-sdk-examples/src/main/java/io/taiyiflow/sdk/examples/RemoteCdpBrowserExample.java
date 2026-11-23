@@ -10,16 +10,12 @@ import java.util.Set;
 
 public final class RemoteCdpBrowserExample {
     public static void main(String[] args) throws Exception {
-        TaiyiAgent agent = TaiyiAgent.builder().baseUrl(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"))
-                .apiKey(FlowMetadataExample.env("TAIYIFLOW_API_KEY"))
-                .flowId(System.getenv("TAIYIFLOW_FLOW_ID")).build();
+        TaiyiAgent agent = createAgent(FlowMetadataExample.env("TAIYIFLOW_BASE_URL"),
+                FlowMetadataExample.env("TAIYIFLOW_API_KEY"), System.getenv("TAIYIFLOW_FLOW_ID"));
         try {
-            BrowserSettings.Builder settings = BrowserSettings.builder().mode(BrowserSettings.Mode.REMOTE_CDP)
-                    .remoteEndpoint(FlowMetadataExample.env("TAIYIFLOW_CDP_ENDPOINT"))
-                    .allowedHosts(Set.of(FlowMetadataExample.env("TAIYIFLOW_BROWSER_HOST")));
-            String authorization = System.getenv("TAIYIFLOW_CDP_AUTHORIZATION");
-            if (authorization != null && !authorization.isBlank()) settings.remoteHeader("Authorization", authorization);
-            BrowserToolProvider.register(agent.getPluginManager(), agent.getRestClient(), settings.build());
+            BrowserSettings settings = browserSettings(FlowMetadataExample.env("TAIYIFLOW_CDP_ENDPOINT"),
+                    FlowMetadataExample.env("TAIYIFLOW_BROWSER_HOST"), System.getenv("TAIYIFLOW_CDP_AUTHORIZATION"));
+            registerBrowserTools(agent, settings);
             AgentSession session = agent.newSession();
             session.onStream(new io.taiyiflow.sdk.hooks.StreamHook() {
                 @Override public void onChunk(String sessionId, String chunk) { System.out.print(chunk); }
@@ -30,5 +26,21 @@ public final class RemoteCdpBrowserExample {
         } finally {
             agent.shutdown();
         }
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder().baseUrl(baseUrl).apiKey(apiKey).flowId(flowId).build();
+    }
+
+    static BrowserSettings browserSettings(String endpoint, String allowedHost, String authorization) {
+        BrowserSettings.Builder settings = BrowserSettings.builder().mode(BrowserSettings.Mode.REMOTE_CDP)
+                .remoteEndpoint(endpoint)
+                .allowedHosts(Set.of(allowedHost));
+        if (authorization != null && !authorization.isBlank()) settings.remoteHeader("Authorization", authorization);
+        return settings.build();
+    }
+
+    static void registerBrowserTools(TaiyiAgent agent, BrowserSettings settings) {
+        BrowserToolProvider.register(agent.getPluginManager(), agent.getRestClient(), settings);
     }
 }

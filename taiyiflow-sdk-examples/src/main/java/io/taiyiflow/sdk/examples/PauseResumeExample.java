@@ -11,11 +11,8 @@ import java.util.concurrent.TimeUnit;
 public class PauseResumeExample {
 
     public static void main(String[] args) throws Exception {
-        TaiyiAgent agent = TaiyiAgent.builder()
-                .baseUrl(System.getenv("TAIYIFLOW_BASE_URL"))
-                .apiKey(System.getenv("TAIYIFLOW_API_KEY"))
-                .flowId(System.getenv("TAIYIFLOW_FLOW_ID"))
-                .build();
+        TaiyiAgent agent = createAgent(System.getenv("TAIYIFLOW_BASE_URL"),
+                System.getenv("TAIYIFLOW_API_KEY"), System.getenv("TAIYIFLOW_FLOW_ID"));
         try {
             CountDownLatch firstChunk = new CountDownLatch(1);
             AgentSession session = agent.newSession();
@@ -42,5 +39,13 @@ public class PauseResumeExample {
         } finally {
             agent.shutdown();
         }
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .flowId(flowId)
+                .build();
     }
 }

@@ -135,7 +135,7 @@ class DigitalWorkerMainTest {
                 new WorkerConfig.Subtask(java.time.Duration.ofMinutes(30), 2, 8));
         WorkerConfig.Request request = new WorkerConfig.Request(
                 null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, null, "desktop");
+                null, null, null, null, null, null, null, null, null, "desktop", 3);
         WorkerConfig configured = new WorkerConfig(
                 base.baseUrl(), base.auth(), base.identity(), base.workspace(), base.clientId(),
                 base.deviceId(), base.recoveryPolicy(), base.permissionPolicy(), base.approval(),
@@ -149,6 +149,7 @@ class DigitalWorkerMainTest {
             assertEquals(2, field(worker, "subtaskMaxParallelism"));
             assertEquals(java.time.Duration.ofMinutes(30), field(worker, "subtaskTimeout"));
             assertEquals(2, field(worker, "maxSessionConcurrency"));
+            assertEquals(3, field(worker, "fallbackSessionConcurrency"));
         } finally {
             worker.stop();
         }
@@ -161,6 +162,7 @@ class DigitalWorkerMainTest {
             assertEquals(4, field(defaults, "subtaskMaxParallelism"));
             assertEquals(java.time.Duration.ofHours(1), field(defaults, "subtaskTimeout"));
             org.junit.jupiter.api.Assertions.assertNull(field(defaults, "maxSessionConcurrency"));
+            assertEquals(-1, field(defaults, "fallbackSessionConcurrency"));
         } finally {
             defaults.stop();
         }

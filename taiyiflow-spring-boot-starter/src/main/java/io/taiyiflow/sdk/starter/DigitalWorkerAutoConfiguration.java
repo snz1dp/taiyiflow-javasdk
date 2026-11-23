@@ -60,6 +60,7 @@ public class DigitalWorkerAutoConfiguration {
                 .streamIdleTimeout(properties.getStreamIdleTimeout())
                 .toolExecutionTimeout(properties.getToolExecutionTimeout())
                 .maxSessionConcurrency(properties.getMaxSessionConcurrency())
+                .fallbackSessionConcurrency(properties.getRequest().getFallbackSessionConcurrency())
                 .requestTimeout(platform.getRequestTimeout())
                 .recoveryPolicy(properties.getRecoveryPolicy())
                 .permissionPolicy(properties.getPermissionPolicy())

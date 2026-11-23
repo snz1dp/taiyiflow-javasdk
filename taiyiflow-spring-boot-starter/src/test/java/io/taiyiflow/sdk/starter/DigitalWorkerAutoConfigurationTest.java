@@ -3,6 +3,8 @@ package io.taiyiflow.sdk.starter;
 import io.taiyiflow.sdk.RecoveryPolicy;
 import io.taiyiflow.sdk.worker.ApprovalChannel;
 import io.taiyiflow.sdk.worker.DigitalWorker;
+import io.taiyiflow.sdk.worker.PlatformTaskReporter;
+import io.taiyiflow.sdk.worker.TaskExecutor;
 import io.taiyiflow.sdk.worker.WorkerIdentityValidator;
 import io.taiyiflow.sdk.worker.WorkerRegistrar;
 import io.taiyiflow.sdk.worker.WorkerRegistrationResult;
@@ -34,6 +36,7 @@ class DigitalWorkerAutoConfigurationTest {
                     assertEquals(WorkerState.OFFLINE, worker.getState());
                     assertEquals(RecoveryPolicy.AUTO, worker.getRecoveryPolicy());
                     assertEquals(ApprovalChannel.PLATFORM, worker.getApprovalChannel());
+                    assertTrue(defaultTaskReporter(worker) instanceof PlatformTaskReporter);
                     assertFalse(context.containsBean("digitalWorkerLifecycle"));
                 });
     }
@@ -123,7 +126,8 @@ class DigitalWorkerAutoConfigurationTest {
                         "taiyiflow.worker.subtask-max-parallelism=2",
                         "taiyiflow.worker.subtask-timeout=30m",
                         "taiyiflow.worker.max-session-concurrency=2",
-                        "taiyiflow.worker.request.client-type=desktop")
+                        "taiyiflow.worker.request.client-type=desktop",
+                        "taiyiflow.worker.request.fallback-session-concurrency=3")
                 .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
                 .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
                 .run(context -> {
@@ -135,6 +139,7 @@ class DigitalWorkerAutoConfigurationTest {
                     assertEquals(2, field(worker, "subtaskMaxParallelism"));
                     assertEquals(java.time.Duration.ofMinutes(30), field(worker, "subtaskTimeout"));
                     assertEquals(2, field(worker, "maxSessionConcurrency"));
+                    assertEquals(3, field(worker, "fallbackSessionConcurrency"));
                 });
     }
 
@@ -142,6 +147,13 @@ class DigitalWorkerAutoConfigurationTest {
         java.lang.reflect.Field field = DigitalWorker.class.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(worker);
+    }
+
+    private static Object defaultTaskReporter(DigitalWorker worker) throws Exception {
+        Object executor = field(worker, "taskExecutor");
+        java.lang.reflect.Field field = TaskExecutor.class.getDeclaredField("reporter");
+        field.setAccessible(true);
+        return field.get(executor);
     }
 
     private static ApplicationContextRunner runner(Path workspace) {

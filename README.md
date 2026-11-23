@@ -103,6 +103,8 @@ BuiltinPlugins.registerAll(
 // 只读场景：BuiltinPlugins.registerReadOnly(pm, sandboxRoot)
 ```
 
+`ask_user` **不是开箱能力**：只有使用方显式注入 `UserInteractionHandler` 并调用 `BuiltinPlugins.registerAskUser(...)` 才会注册；handler 为 `null` 时记录 WARN 且不注册，不会伪造用户答复。examples 中的 `ConsoleUserInteractionHandler` 提供标准输入/输出参考实现；生产系统应接入自己的可信交互通道。
+
 ### 运行示例
 
 ```bash
@@ -121,7 +123,7 @@ export TAIYIFLOW_FLOW_ID=your-flow-id  # 可选；缺省使用服务端默认 Fl
 - `agent.getFlowMetadata()` 获取 flow/agent 名称、能力特性、知识库、欢迎语及扩展字段；`refreshFlowMetadata()` 强制刷新缓存。
 - `BuiltinPlugins.registerMedia(...)` 显式启用文档、图片、音频和视频理解工具；媒体路径与上传仍受沙盒和权限链约束。
 - `Builder.skillSupplier(...)` 将本地/内置/平台技能供应接入首帧 `client_skill_packages` 与 `requested_skill_names`；恢复沿用原快照。`BuiltinPlugins.registerSkills(...)` 注册 `skill_list/fetch/create/upload/delete`。
-- 引入可选 `taiyiflow-sdk-browser` 后，通过 `BrowserToolProvider.register(...)` 启用无头 Chromium 或远程 CDP。默认禁用；主机/CIDR 白名单、页面数、文本、控制台与截图限额必须按部署环境收紧，JavaScript 执行默认关闭。
+- 引入可选 `taiyiflow-sdk-browser` 与直接依赖 `com.microsoft.playwright:playwright:1.49.0` 后，通过 `BrowserToolProvider.register(...)` 启用无头 Chromium 或远程 CDP。默认禁用；主机/CIDR 白名单、页面数、文本、控制台与截图限额必须按部署环境收紧，JavaScript 执行默认关闭。
 - 技能文本是不可信提示内容，不自动扩大工具、权限、沙盒、网络或子任务能力。浏览器断连、崩溃或超时后不自动重放导航、点击、输入、上传或 JavaScript。
 
 五个完整示例见 [docs/examples.md](docs/examples.md)。

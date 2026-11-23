@@ -13,6 +13,7 @@
 - Java 17+ 源码基线；虚拟线程运行需要 Java 21+（开发环境实际为 JDK 25）
 - Maven 多模块，使用 Maven Wrapper（**无需本机安装 Maven**）
 - JSON：Jackson；WebSocket：JDK `java.net.http.WebSocket`；并行：虚拟线程
+- 浏览器：Playwright 1.49.0（仅 browser 模块，optional 依赖，隔离 Chromium/CDP 运行时）
 - 测试：JUnit 5 + Mockito（Java 25 下 Mockito 无法 mock 部分类时改用手写 stub，参考 `SchedulePluginTest`）
 
 ## 常用命令
@@ -47,6 +48,7 @@ taiyiflow-javasdk/
 │           ├── stream/            # StreamClient（WS）、SseStreamClient（SSE）
 │           └── rest/              # RestClient（裸 HTTP 封装）
 ├── taiyiflow-sdk-plugins/         # 内置插件：Shell（白名单+沙盒）、File（沙盒）、Search、BuiltinPlugins
+├── taiyiflow-sdk-browser/         # 可选 Chromium/CDP 运行时：BrowserRuntime、网络策略、工具供应与 Playwright 依赖隔离
 ├── taiyiflow-sdk-collaboration/   # 可选协同插件（默认不启用）：CollaborationPlugin、SchedulePlugin
 ├── taiyiflow-sdk-worker/          # 数字人运行时：DigitalWorker/Main、任务执行、认证、WorkerHook、worker.yml
 ├── taiyiflow-spring-boot-starter/ # TaiyiAgent 与 DigitalWorker 自动装配及生命周期
@@ -76,6 +78,7 @@ taiyiflow-javasdk/
 - 鉴权：REST 用 `Authorization: Bearer`；WS 用 query `__TOKEN__`；后端身份实际取自 `X-Credential-*`（网关注入）。
 - 协同 WS：`{type,event,payload}` 封套；握手传 client-id/device-id（primary_cli 必须 instance_id），收 `connection.ready`；无 register 首帧。
 - 服务端实例断连恢复：AUTO 按 attach → resume → 确认原执行不可恢复后自动 start；优先复用 session_id 并换新 run_id，原会话失效才新建会话。状态未知或有不确定副作用时禁止重发；跨实例恢复依赖平台共享状态/故障接管与幂等。
+- 浏览器能力对齐 Electron 的 Chromium-only 边界：支持 HEADLESS Chromium 与 REMOTE_CDP，`set_browser_type` 对其他浏览器类型显式返回不支持。
 
 ## 开发约定
 

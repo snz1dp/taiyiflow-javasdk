@@ -76,11 +76,15 @@ session.resume(checkpoints.get(0));
 
 ## 会话并发配额与 auto-loop 轮次
 
-- **配额来源**：`TaiyiAgent.Builder.maxSessionConcurrency(int)` 显式配置优先；缺省跟随服务端 `/config` 的 `client_max_session_concurrency`（缺省 3，显式 0 保留）。`/config` 拉取失败时回落 **-1 不限**（Electron 在 config 缺失时回落默认 3 收紧；Java SDK 选择不阻断后台任务，属文档化偏差）。`agent.getMaxSessionConcurrency()` 返回生效值。
+- **配额来源**：`TaiyiAgent.Builder.maxSessionConcurrency(int)` 显式配置优先；缺省跟随服务端 `/config` 的 `client_max_session_concurrency`（缺省 3，显式 0 保留）。`/config` 拉取失败时使用 `fallbackSessionConcurrency(int)` / `request.fallback-session-concurrency`：SDK 默认 -1 不限，生产建议显式配置 3 与 Electron 收紧语义对齐。`agent.getMaxSessionConcurrency()` 返回生效值。
 - **拦截口径**：仅 `chat()` 新执行入口计数，状态为 CONNECTING/STREAMING/TOOL_CALLING/PAUSING/PAUSED/RESUMING/RESTARTING 的会话算执行中（DISCONNECTED 不算）；达到上限抛 `IllegalStateException("Maximum concurrent executing sessions reached: N")`。resume/attach/retry/repeat 与自动恢复不受配额限制。`0` 阻止一切新对话。
 - **auto-loop 轮次回落**：请求显式开启 auto-loop 且未指定轮次时，回落服务端 `agent_auto_loop_max_rounds`；显式轮次或显式关闭始终优先。SDK 默认显式下发 `agent_auto_loop_enabled=false`（决策点 10）。
 - **子任务并行度合并**：本地 `subtaskMaxParallelism`（默认 4）与服务端 `max_parallelism_subtask` 取小；服务端缺失用本地值，服务端为 0 时禁用 `run_subtask` 工具供应。`max_input_tokens` 为服务端权威，SDK 仅提供访问器，不下发。
 - **同工作区占用警告**：同一 agent 多会话共享 workspace 并行执行时记非阻断 WARN（可能互相覆盖文件），不阻断发起；自动续跑/检查点恢复不提示。
+
+### 虚拟线程 pinning 压测结论（2026-11-23）
+
+在 Temurin JDK 25.0.3、`-Djdk.tracePinnedThreads=full` 下运行 `ToolExecutionSchedulerVirtualThreadBenchmarkTest`：512 路并发、20 轮共 10,240 次工具调用，`maxActive=512`，耗时 117.979ms，吞吐约 86,795 calls/s；未输出 pinned-thread 警告。`StdioMcpTest` 的 512 路响应关联测试同轮通过，亦无 pinned-thread 警告。JDK 25 已由 JEP 491 消除 `synchronized` 的载体线程 pinning，且调度器临界区只做内存状态变更，因此保留现有 `synchronized`，不做无数据支撑的锁重写。该结论不外推到 JDK 21–23；使用这些版本部署时应以相同系统属性复跑基准。
 
 ## 工具结果回传与补传发件箱（Outbox）
 

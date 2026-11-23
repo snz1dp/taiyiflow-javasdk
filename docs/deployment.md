@@ -111,7 +111,7 @@ execution:
   request-timeout: PT30S                      # 默认 30s
   stream-idle-timeout: PT1200S                # 默认 1200s；0 禁用空闲检测
   # tool-execution-timeout: PT40M             # 可选；低于推导下限会被抬升（注册工具最大时长+60s，且不低于 31min）
-  # max-session-concurrency: 3                # 可选；缺省跟随服务端 /config client_max_session_concurrency（0 阻止新对话）
+  # max-session-concurrency: 3                # 可选；缺省跟随服务端 /config client_max_session_concurrency（0 阻止新对话）；配置失败回落见 request.fallback-session-concurrency
 outbox:
   max-entries: 1000                           # 默认 1000
   max-entry-bytes: 1048576                    # 默认 1MiB
@@ -120,6 +120,7 @@ outbox:
 request:                                      # 首帧请求默认值；单次请求显式值优先
   input-type: chat                            # 默认 chat
   output-type: chat                           # 默认 chat
+  fallback-session-concurrency: 3             # /config 失败回落；SDK 缺省 -1 不限，生产建议 3
   # client-type: device                       # 首帧 client_type，默认 device；服务端按此合并内置技能
   # model: qwen-max                           # 须在平台 available_model_keys 范围内
   # reasoning: true

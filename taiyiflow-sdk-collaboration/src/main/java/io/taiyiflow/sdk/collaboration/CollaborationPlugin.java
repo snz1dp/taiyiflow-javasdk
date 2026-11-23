@@ -62,6 +62,7 @@ public class CollaborationPlugin {
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     private final Map<String, Long> dispatchedTaskVersions = new ConcurrentHashMap<>();
+    private final Set<String> observedCliTunnelEvents = ConcurrentHashMap.newKeySet();
 
     private volatile WebSocket webSocket;
     // JDK WebSocket forbids overlapping sendText calls; serialize all outbound frames so a
@@ -638,8 +639,14 @@ public class CollaborationPlugin {
                 }
                 // CLI-tunnel event family (primary_cli agent loop persistence/broadcast) is
                 // intentionally not implemented by Java workers; see docs/collaboration.md.
-                case "agent_loop.persistence_activate", "agent_loop.persistence_active", "agent_loop.event" ->
+                case "agent_loop.persistence_activate", "agent_loop.persistence_active", "agent_loop.event" -> {
+                    if (observedCliTunnelEvents.add(event)) {
+                        log.info("Ignoring unsupported CLI-tunnel event {} for role={}, clientId={}, deviceId={}; " +
+                                "Java workers do not implement agent-loop persistence/broadcast", event, role, clientId, deviceId);
+                    } else {
                         log.debug("Ignoring CLI-tunnel agent_loop event: {}", event);
+                    }
+                }
                 case "connection.ping" -> sendEnvelope("connection.pong", mapper.createObjectNode());
                 case "connection.pong" -> log.trace("Received pong");
                 default -> log.debug("Unhandled collaboration event: {}", event);

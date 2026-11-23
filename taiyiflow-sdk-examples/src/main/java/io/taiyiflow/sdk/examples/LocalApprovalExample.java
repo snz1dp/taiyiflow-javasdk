@@ -16,13 +16,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class LocalApprovalExample {
 
     public static void main(String[] args) throws Exception {
-        TaiyiAgent agent = TaiyiAgent.builder()
-                .baseUrl(System.getenv("TAIYIFLOW_BASE_URL"))
-                .apiKey(System.getenv("TAIYIFLOW_API_KEY"))
-                .flowId(System.getenv("TAIYIFLOW_FLOW_ID"))
-                .permissionPolicy(PermissionPolicy.CONFIRM)
-                .permissionTimeout(Duration.ofMinutes(5))
-                .build();
+        TaiyiAgent agent = createAgent(System.getenv("TAIYIFLOW_BASE_URL"),
+                System.getenv("TAIYIFLOW_API_KEY"), System.getenv("TAIYIFLOW_FLOW_ID"));
         try {
             CountDownLatch approvalRequested = new CountDownLatch(1);
             AtomicReference<String> toolCallId = new AtomicReference<>();
@@ -54,6 +49,16 @@ public class LocalApprovalExample {
         } finally {
             agent.shutdown();
         }
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .flowId(flowId)
+                .permissionPolicy(PermissionPolicy.CONFIRM)
+                .permissionTimeout(Duration.ofMinutes(5))
+                .build();
     }
 
     private static void submitDecision(AgentSession session, String toolCallId, String decision)

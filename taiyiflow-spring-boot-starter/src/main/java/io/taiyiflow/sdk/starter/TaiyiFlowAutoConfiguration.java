@@ -53,6 +53,7 @@ public class TaiyiFlowAutoConfiguration {
                 .toolExecutionTimeout(properties.getToolExecutionTimeout())
                 .maxSessions(properties.getMaxSessions())
                 .maxSessionConcurrency(properties.getMaxSessionConcurrency())
+                .fallbackSessionConcurrency(properties.getRequest().getFallbackSessionConcurrency())
                 .eventQueueCapacity(properties.getEventQueueCapacity())
                 .sseFallbackEnabled(properties.isSseFallbackEnabled())
                 .recoveryPolicy(properties.getRecoveryPolicy())

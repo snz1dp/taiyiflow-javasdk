@@ -91,6 +91,10 @@ export TAIYIFLOW_FLOW_ID=your-flow-id  # 可选；缺省使用服务端默认 Fl
 
 `TAIYIFLOW_SKILL_DIR` 指向包含 `<skill>/SKILL.md` 的目录。示例先发现并按名取回正文，再通过 `requested_skill_names` 显式选择技能发起会话。首帧不包含本机绝对路径；技能正文不扩大工具或权限范围。完整配置说明见[技能配置与供应](skills.md)。
 
+### ConsoleUserInteractionHandler（参考实现，非独立示例）
+
+通过 `BuiltinPlugins.registerAskUser(agent.getPluginManager(), new ConsoleUserInteractionHandler())` 将 `ask_user` 接到标准输入/输出，支持单选文本与逗号分隔的多选答案。该类仅为最小接入参考；生产环境应实现 `UserInteractionHandler` 连接业务 UI、工单或其他可信交互通道。未显式注册时 `ask_user` 不可用。
+
 ## 数字人配置化启动
 
 完整的 DigitalWorker 容器入口示例不在 examples 模块，而是 worker 模块的 `DigitalWorkerMain` + [worker.yml](/worker.yml)（仓库内位于 `deploy/worker.yml`）：

@@ -5,8 +5,8 @@ import io.taiyiflow.sdk.transport.envelope.FlowMetadata;
 
 public final class FlowMetadataExample {
     public static void main(String[] args) throws Exception {
-        TaiyiAgent agent = TaiyiAgent.builder().baseUrl(env("TAIYIFLOW_BASE_URL"))
-                .apiKey(env("TAIYIFLOW_API_KEY")).flowId(System.getenv("TAIYIFLOW_FLOW_ID")).build();
+        TaiyiAgent agent = createAgent(env("TAIYIFLOW_BASE_URL"), env("TAIYIFLOW_API_KEY"),
+                System.getenv("TAIYIFLOW_FLOW_ID"));
         try {
             FlowMetadata metadata = agent.getFlowMetadata();
             System.out.println("Flow: " + metadata.getName() + " (" + metadata.getId() + ")");
@@ -16,6 +16,10 @@ public final class FlowMetadataExample {
         } finally {
             agent.shutdown();
         }
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder().baseUrl(baseUrl).apiKey(apiKey).flowId(flowId).build();
     }
 
     static String env(String name) {

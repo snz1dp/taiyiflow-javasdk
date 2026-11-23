@@ -190,7 +190,7 @@ BuiltinPlugins.registerTodo(agent.getPluginManager());
 ```
 
 - `session_context`：返回当前 flow/session/run/task、请求模式、能力快照、允许工具和 Flow Metadata。
-- `ask_user`：通过业务实现的 `UserInteractionHandler` 发起结构化问题，支持选项、多选、图片、超时和取消；未注入 handler 时不注册。
+- `ask_user`：通过业务实现的 `UserInteractionHandler` 发起结构化问题，支持选项、多选、图片、超时和取消；未注入 handler 时记录 WARN 且不注册，不属于开箱能力。examples 的 `ConsoleUserInteractionHandler` 提供控制台参考实现，生产使用方可替换为回调自有可信交互通道。
 - `todo_write`：整体替换当前会话的瞬态 TODO 列表，最多 100 项；仅存进程内存，真实 `SessionHook.onClose` 或 agent shutdown 时清理，不作为平台长期任务历史。
 
 ## 平台定时工具：ScheduleTools

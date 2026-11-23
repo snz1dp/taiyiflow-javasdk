@@ -109,6 +109,7 @@ public class TaiyiAgent {
     private final RequestDefaults requestDefaults;
     private final List<Path> instructionDirectories;
     private final Integer maxSessionConcurrency;
+    private final int fallbackSessionConcurrency;
     private final String clientType;
     private volatile FlowMetadata flowMetadata;
     private final Object metadataLock = new Object();
@@ -163,6 +164,7 @@ public class TaiyiAgent {
         this.requestDefaults = builder.requestDefaults;
         this.instructionDirectories = List.copyOf(builder.instructionDirectories);
         this.maxSessionConcurrency = builder.maxSessionConcurrency;
+        this.fallbackSessionConcurrency = builder.fallbackSessionConcurrency;
         this.clientType = builder.clientType;
         this.executionController = new ExecutionController(restClient, clientId, deviceId);
         this.streamProtocolResolver = new StreamProtocolResolver(restClient, builder.streamProtocol);
@@ -516,16 +518,16 @@ public class TaiyiAgent {
     /**
      * Effective limit for concurrently executing sessions started via chat().
      * Explicit builder override wins; otherwise the server /config quota
-     * (client_max_session_concurrency, default 3). Returns -1 (unlimited) when
-     * /config could not be fetched — a documented deviation from Electron,
-     * which always has a cached config.
+     * (client_max_session_concurrency, default 3). Uses fallbackSessionConcurrency
+     * when /config could not be fetched; the default -1 means unlimited and is a
+     * documented deviation from Electron, which always has a cached config.
      */
     public int getMaxSessionConcurrency() {
         if (maxSessionConcurrency != null) {
             return maxSessionConcurrency;
         }
         ServiceConfig config = serverConfig();
-        return config != null ? config.clientMaxSessionConcurrency() : -1;
+        return config != null ? config.clientMaxSessionConcurrency() : fallbackSessionConcurrency;
     }
 
     /** Server auto-loop round quota, or null when unset/unavailable. */
@@ -552,8 +554,8 @@ public class TaiyiAgent {
                 serverConfig = new ConfigClient(restClient).getServiceConfig();
                 serverConfigResolved = true;
             } catch (Exception e) {
-                log.warn("Unable to load /config quotas; session concurrency stays unlimited: {}",
-                        e.getMessage());
+                log.warn("Unable to load /config quotas; session concurrency fallback is {} "
+                        + "(-1 means unlimited): {}", fallbackSessionConcurrency, e.getMessage());
                 serverConfig = null;
                 serverConfigRetryAfterNanos = now + serverConfigNegativeCacheMs * 1_000_000L;
             }
@@ -598,6 +600,7 @@ public class TaiyiAgent {
         private Duration toolExecutionTimeout;
         private int maxSessions = 100;
         private Integer maxSessionConcurrency;
+        private int fallbackSessionConcurrency = -1;
         private String clientType = "device";
         private int eventQueueCapacity = 1024;
         private ToolRuntime toolRuntime;
@@ -768,6 +771,15 @@ public class TaiyiAgent {
                 throw new IllegalArgumentException("maxSessionConcurrency must be >= 0");
             }
             this.maxSessionConcurrency = limit;
+            return this;
+        }
+
+        /** Fallback when /config is unavailable; -1 keeps the legacy unlimited behavior. */
+        public Builder fallbackSessionConcurrency(int limit) {
+            if (limit < -1) {
+                throw new IllegalArgumentException("fallbackSessionConcurrency must be >= -1");
+            }
+            this.fallbackSessionConcurrency = limit;
             return this;
         }
 

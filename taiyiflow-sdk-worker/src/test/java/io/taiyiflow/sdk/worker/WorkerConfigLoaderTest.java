@@ -238,6 +238,7 @@ class WorkerConfigLoaderTest {
         assertNull(defaults.tools().subtask().maxParallelism());
         assertNull(defaults.tools().subtask().maxTasks());
         assertNull(defaults.request().clientType());
+        assertEquals(-1, defaults.request().fallbackSessionConcurrency());
         assertNull(defaults.execution().maxSessionConcurrency());
 
         Path configured = directory.resolve("configured.yml");
@@ -246,6 +247,7 @@ class WorkerConfigLoaderTest {
                   max-session-concurrency: 2
                 request:
                   client-type: desktop
+                  fallback-session-concurrency: 3
                 tools:
                   shell:
                     command-timeout: PT45S
@@ -257,6 +259,7 @@ class WorkerConfigLoaderTest {
         WorkerConfig loaded = new WorkerConfigLoader().load(configured);
         assertEquals(2, loaded.execution().maxSessionConcurrency());
         assertEquals("desktop", loaded.request().clientType());
+        assertEquals(3, loaded.request().fallbackSessionConcurrency());
         assertEquals(Duration.ofSeconds(45), loaded.tools().shell().commandTimeout());
         assertEquals(Duration.ofMinutes(30), loaded.tools().subtask().timeout());
         assertEquals(2, loaded.tools().subtask().maxParallelism());

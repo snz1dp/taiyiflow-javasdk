@@ -5,6 +5,7 @@ import io.taiyiflow.sdk.StreamProtocol;
 import io.taiyiflow.sdk.TaiyiAgent;
 import io.taiyiflow.sdk.core.state.SessionState;
 import io.taiyiflow.sdk.hooks.StreamHook;
+import io.taiyiflow.sdk.transport.envelope.ToolDefinition;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentSessionStreamProtocolTest {
@@ -101,6 +103,43 @@ class AgentSessionStreamProtocolTest {
         // Quota fetch only (fails with 500 -> unlimited); protocol resolution never touches /config.
         assertEquals(1, configCalls.get());
         result.agent.shutdown();
+    }
+
+    @Test
+    void metadataFailurePreventsFirstFrameInsteadOfOpeningAllTools() throws Exception {
+        AtomicInteger metadataCalls = new AtomicInteger();
+        AtomicInteger streamCalls = new AtomicInteger();
+        server.createContext("/api/v1/config", exchange ->
+                respond(exchange, 200, "application/json", "{}"));
+        server.createContext("/api/v1/run/flow-1/metadata", exchange -> {
+            metadataCalls.incrementAndGet();
+            respond(exchange, 500, "application/json", "{}");
+        });
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            streamCalls.incrementAndGet();
+            respond(exchange, 200, "text/event-stream", "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .apiKey("test-key")
+                .flowId("flow-1")
+                .streamProtocol(StreamProtocol.SSE)
+                .build();
+        try {
+            agent.getPluginManager().register(new ToolDefinition("document_unstructured", "Parse documents",
+                    com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode(),
+                    "document_understanding"), call -> null);
+            AgentSession session = agent.newSession("session-1");
+
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> session.chat("hello"));
+
+            assertTrue(error.getMessage().contains("first-frame tool definitions"));
+            assertEquals(1, metadataCalls.get());
+            assertEquals(0, streamCalls.get());
+        } finally {
+            agent.shutdown();
+        }
     }
 
     @Test

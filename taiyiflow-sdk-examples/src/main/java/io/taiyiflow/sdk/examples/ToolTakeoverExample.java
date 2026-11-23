@@ -24,7 +24,28 @@ public class ToolTakeoverExample {
         String apiKey = System.getenv("TAIYIFLOW_API_KEY");
         String flowId = System.getenv("TAIYIFLOW_FLOW_ID");
 
-        TaiyiAgent agent = TaiyiAgent.builder()
+        TaiyiAgent agent = createAgent(baseUrl, apiKey, flowId);
+
+        AgentSession session = agent.newSession();
+        session.onStream(new StreamHook() {
+            @Override
+            public void onChunk(String sessionId, String chunk) {
+                System.out.print(chunk);
+            }
+
+            @Override
+            public void onClose(String sessionId, String reason) {
+                System.out.println("\n--- Done ---");
+            }
+        });
+
+        session.chat("北京今天天气怎么样？");
+        session.await();
+        agent.shutdown();
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .flowId(flowId)
@@ -56,22 +77,5 @@ public class ToolTakeoverExample {
                     }
                 })
                 .build();
-
-        AgentSession session = agent.newSession();
-        session.onStream(new StreamHook() {
-            @Override
-            public void onChunk(String sessionId, String chunk) {
-                System.out.print(chunk);
-            }
-
-            @Override
-            public void onClose(String sessionId, String reason) {
-                System.out.println("\n--- Done ---");
-            }
-        });
-
-        session.chat("北京今天天气怎么样？");
-        session.await();
-        agent.shutdown();
     }
 }

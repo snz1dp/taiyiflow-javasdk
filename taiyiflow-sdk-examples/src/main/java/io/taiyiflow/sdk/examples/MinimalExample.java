@@ -22,11 +22,7 @@ public class MinimalExample {
         String flowId = System.getenv("TAIYIFLOW_FLOW_ID");
 
         // 1. Build agent
-        TaiyiAgent agent = TaiyiAgent.builder()
-                .baseUrl(baseUrl)
-                .apiKey(apiKey)
-                .flowId(flowId)
-                .build();
+        TaiyiAgent agent = createAgent(baseUrl, apiKey, flowId);
 
         // 2. Create session and stream
         AgentSession session = agent.newSession();
@@ -51,6 +47,14 @@ public class MinimalExample {
         session.chat("你好，请介绍一下你自己。");
         session.await();
         agent.shutdown();
+    }
+
+    static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
+        return TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
+                .flowId(flowId)
+                .build();
     }
 
     private static String env(String name) {
