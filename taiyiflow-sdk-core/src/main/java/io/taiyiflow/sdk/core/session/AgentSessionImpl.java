@@ -1618,6 +1618,19 @@ public class AgentSessionImpl implements AgentSession {
             }
         }
 
+        if (event.isUserPauseCheckpoint()) {
+            // 本地暂停进行中时由 pause() 自己落地，避免重复通知
+            synchronized (executionLock) {
+                SessionState current = state.get();
+                if (current != SessionState.PAUSING && current != SessionState.PAUSED
+                        && current != SessionState.CANCELLED && current != SessionState.INTERRUPTED) {
+                    // 服务端在暂停检查点把未完成的调用标记为取消，执行中的工具须停止
+                    toolCancellation.cancel();
+                    pauseForUser(generation);
+                }
+            }
+            return;
+        }
         if (event.isMessage()) {
             String text = event.getMessageText();
             if (text != null) {

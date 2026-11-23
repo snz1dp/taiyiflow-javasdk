@@ -111,6 +111,24 @@ public class StreamEvent {
         return type != null && type.isTextual() ? type.asText() : null;
     }
 
+    /**
+     * Checkpoint event ({@code data.name}) of a run that stays paused until the user explicitly
+     * resumes it; the server ends the stream with a {@code close} right after it.
+     */
+    public boolean isUserPauseCheckpoint() {
+        if (data == null) {
+            return false;
+        }
+        JsonNode name = data.get("name");
+        if (name == null || !"agent_loop_checkpoint_created".equals(name.asText())) {
+            return false;
+        }
+        JsonNode requiresUserResume = data.get("requires_user_resume");
+        JsonNode pauseReason = data.get("pause_reason");
+        return (requiresUserResume != null && requiresUserResume.asBoolean(false))
+                || (pauseReason != null && "user".equals(pauseReason.asText()));
+    }
+
     @Override
     public String toString() {
         return "StreamEvent{event='" + event + "', data=" + data + '}';

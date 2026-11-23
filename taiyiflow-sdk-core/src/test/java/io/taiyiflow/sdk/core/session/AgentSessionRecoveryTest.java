@@ -139,6 +139,54 @@ class AgentSessionRecoveryTest {
     }
 
     @Test
+    void userPauseFromAnotherClientKeepsSessionResumable() throws Exception {
+        streamBehaviors.add(AgentSessionRecoveryTest::runThenUserPause);
+        streamBehaviors.add((exchange, request) -> complete(exchange));
+        agent = newAgent(RecoveryPolicy.MANUAL, 1);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+        checkpointResponse = """
+                [{"id":"checkpoint-1","session_id":"session-1","run_id":"run-1",
+                  "status":"ready","version":3}]
+                """;
+
+        awaitValue(() -> session.getState() == SessionState.PAUSED);
+        session.resume();
+
+        assertTrue(session.await(Duration.ofSeconds(5)), () -> "state=" + session.getState()
+                + ", requests=" + streamRequests.size());
+        assertEquals(SessionState.DONE, session.getState());
+        assertEquals("resume", streamRequests.get(1).required("execution_mode").asText());
+        assertEquals("checkpoint-1", streamRequests.get(1).required("checkpoint_id").asText());
+    }
+
+    @Test
+    void attachToUserPausedRunReturnsToPaused() throws Exception {
+        streamBehaviors.add(this::initialRunAndHold);
+        streamBehaviors.add(AgentSessionRecoveryTest::userPausedStream);
+        agent = newAgent(RecoveryPolicy.MANUAL, 1);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+        session.pause();
+
+        session.attach();
+
+        awaitValue(() -> session.getState() == SessionState.PAUSED);
+        assertEquals(SessionState.PAUSED, session.getState());
+    }
+
+    @Test
+    void networkFreezeCheckpointDoesNotPauseSession() throws Exception {
+        streamBehaviors.add(this::runThenNetworkFreeze);
+        agent = newAgent(RecoveryPolicy.MANUAL, 1);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+
+        awaitValue(() -> session.getState() == SessionState.DISCONNECTED);
+        assertEquals(SessionState.DISCONNECTED, session.getState());
+    }
+
+    @Test
     void cancelledSessionCannotBeResumedOrAttached() throws Exception {
         streamBehaviors.add(this::initialRunAndHold);
         agent = newAgent(RecoveryPolicy.MANUAL, 1);
@@ -662,6 +710,45 @@ class AgentSessionRecoveryTest {
         openSse(exchange);
         sendEvent(exchange, "close", "{\"run_finished\":true}");
         exchange.close();
+    }
+
+    private static void runThenUserPause(HttpExchange exchange, JsonNode request) throws Exception {
+        openSse(exchange);
+        sendWorking(exchange);
+        pauseForUser(exchange);
+    }
+
+    private static void userPausedStream(HttpExchange exchange, JsonNode request) throws Exception {
+        openSse(exchange);
+        pauseForUser(exchange);
+    }
+
+    private static void pauseForUser(HttpExchange exchange) throws IOException {
+        sendEvent(exchange, "message", """
+                {"name":"agent_loop_checkpoint_created","session_id":"session-1","run_id":"run-1",
+                 "checkpoint_id":"checkpoint-1","checkpoint_status":"ready","pause_reason":"user",
+                 "requires_user_resume":true}
+                """);
+        sendEvent(exchange, "close", "{\"run_finished\":true}");
+        exchange.close();
+    }
+
+    private void runThenNetworkFreeze(HttpExchange exchange, JsonNode request) throws Exception {
+        openSse(exchange);
+        sendWorking(exchange);
+        sendEvent(exchange, "message", """
+                {"name":"agent_loop_checkpoint_created","session_id":"session-1","run_id":"run-1",
+                 "checkpoint_id":"checkpoint-2","checkpoint_status":"ready","pause_reason":"network",
+                 "requires_user_resume":false}
+                """);
+        exchange.close();
+    }
+
+    private static void sendWorking(HttpExchange exchange) throws IOException {
+        sendEvent(exchange, "message", """
+                {"chunk":"working","run_id":"run-1","execution_attempt_id":"attempt-1",
+                 "event_id":"event-1"}
+                """);
     }
 
     private static void openSse(HttpExchange exchange) throws IOException {
