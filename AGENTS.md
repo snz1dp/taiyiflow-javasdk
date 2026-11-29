@@ -93,6 +93,7 @@ taiyiflow-javasdk/
 - `.github/prompts/plan-taiyiflowJavaSdk-roadmap.prompt.md` — 后续运行时实施唯一权威总计划：协议纠偏、执行控制、数字人形态与运行时增强（Phase G–Z 已完成）
 - `.github/prompts/plan-taiyiflowJavaSdk-capability-alignment.prompt.md` — Electron 后台能力对齐独立计划：默认 Flow、Flow Metadata、媒体理解、浏览器与 SKILL 供应（Phase AA–AG SDK 侧完成；差距闭环 Phase AH–AL SDK 侧完成，真实验收均待执行，决策点 10–16 已定案）
 - `.github/prompts/review-taiyiflowJavaSdk-capability-gap.prompt.md` — 能力差距审查报告（2026-11-19 审查 + 11-21 复核）：差异清单行动 #1–#21 已落入对齐计划 Phase AH–AL，非实施计划
+- `.github/prompts/proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md` — 跨 SDK 安全对齐提案（H1 READONLY 白名单化 / M2 高危守卫补 find/git alias 盲区）：源自 Python SDK 14.3 审计决策 Q13，2026-11-29 提交，**待决策（D1/D2/D3）**，定案后 Python 按 P4 模式跟随
 
 ## 参考工程
 
