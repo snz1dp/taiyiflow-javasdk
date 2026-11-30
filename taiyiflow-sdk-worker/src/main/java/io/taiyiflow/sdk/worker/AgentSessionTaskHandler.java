@@ -40,6 +40,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             (task, control) -> { };
     private volatile BiConsumer<CollaborationPlugin.TaskDispatch, TaskControl> controlUnregistered =
             (task, control) -> { };
+    // Local-only observation of tool_suspend freezes (TS-D / decision D4): no platform
+    // progress is reported; hook exceptions must never break task execution.
+    private volatile BiConsumer<String, List<String>> taskWaiting = (taskId, waitingCallIds) -> { };
 
     public AgentSessionTaskHandler(Function<String, TaiyiAgent> agentFactory) {
         this.agentFactory = agentFactory;
@@ -53,6 +56,10 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
 
     void subtaskMcpResolver(SubtaskMcpResolver value) {
         this.mcpResolver = value == null ? (flowId, names) -> mapper.createObjectNode() : value;
+    }
+
+    void onTaskWaiting(BiConsumer<String, List<String>> observer) {
+        this.taskWaiting = observer == null ? (taskId, waitingCallIds) -> { } : observer;
     }
 
     @Override
@@ -149,6 +156,65 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     }
 
     /**
+     * Restart reconciliation for RUNNING task snapshots (TS-D item 3): after a worker restart
+     * the local registry is empty, so a platform-RUNNING task lands as REPORT_UNKNOWN and is
+     * never re-executed. If its session still has waiting suspensions on the platform, adopt a
+     * passive WAITING session so the later platform resume notification (checkpoint ready) can
+     * drive {@link #resumeAgentLoop} on this instance. Read-only: never replays suspend
+     * declarations or backfills, never reports task status.
+     */
+    void adoptWaitingTask(CollaborationPlugin.TaskDispatch task) {
+        if (task.flowId == null || task.flowId.isBlank()
+                || task.sessionId == null || task.sessionId.isBlank()) {
+            return;
+        }
+        String key = task.flowId + "\0" + task.sessionId;
+        synchronized (resumeGates.computeIfAbsent(key, ignored -> new Object())) {
+            if (sessions.containsKey(key)) {
+                return;
+            }
+            try {
+                TaiyiAgent agent = agents.computeIfAbsent(task.flowId, agentFactory);
+                List<io.taiyiflow.sdk.transport.rest.SuspendedToolCall> waitingCalls =
+                        agent.suspendedToolCalls().listWaiting().stream()
+                                .filter(call -> task.sessionId.equals(call.sessionId()))
+                                .toList();
+                if (waitingCalls.isEmpty()) {
+                    return;
+                }
+                String runId = waitingCalls.get(0).runId();
+                List<String> callIds = waitingCalls.stream()
+                        .filter(call -> runId.equals(call.runId()))
+                        .map(io.taiyiflow.sdk.transport.rest.SuspendedToolCall::callId)
+                        .toList();
+                SessionExecution execution = new SessionExecution(agent, task.sessionId);
+                // Only the run identity is adopted locally. Seeding waitingCallIds from this
+                // stale snapshot would trip the missed-event freeze fallback on the resumed
+                // stream's close; the platform resume notification already proves readiness.
+                execution.session.attachWaiting(runId, List.of());
+                sessions.put(key, execution);
+                notifyTaskWaiting(task.taskId, callIds);
+                log.info("Adopted waiting session {} for RUNNING task {} after restart",
+                        task.sessionId, task.taskId);
+            } catch (Exception exception) {
+                // Reconciliation is best-effort: a failed probe leaves the task untouched
+                // (REPORT_UNKNOWN) for the next round; never replay work on unknown state.
+                log.warn("Waiting-task reconciliation stays pending for task {}: {}",
+                        task.taskId, exception.getMessage());
+            }
+        }
+    }
+
+    private void notifyTaskWaiting(String taskId, List<String> waitingCallIds) {
+        try {
+            taskWaiting.accept(taskId, waitingCallIds);
+        } catch (Exception exception) {
+            // Observer failures must never break task execution (same policy as WorkerHook).
+            log.warn("Task waiting observer failed", exception);
+        }
+    }
+
+    /**
      * Platform-driven checkpoint resume (agent_loop.resume.v1). The ack consumer receives
      * Electron-compatible results; unacknowledged failures let the platform re-deliver.
      */
@@ -157,7 +223,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         String key = request.flowId + "\0" + request.sessionId;
         synchronized (resumeGates.computeIfAbsent(key, ignored -> new Object())) {
             SessionExecution existing = sessions.get(key);
-            if (existing != null && existing.isExecuting()) {
+            if (existing != null && existing.isExecuting() && !existing.isWaitingForResults()) {
+                // WAITING（tool_suspend 冻结）虽属执行中，但平台 resume 通知正是它的唤醒源：
+                // 检查点 ready 后必须走下方 resumeCheckpoint 恢复，而不是回 already_running。
                 ack.accept("already_running");
                 return;
             }
@@ -171,7 +239,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 ack.accept("ignored_stale");
                 return;
             }
-            if (existing != null && existing.canAdoptCheckpoint()) {
+            if (existing != null && (existing.canAdoptCheckpoint() || existing.isWaitingForResults())) {
                 String currentRunId = existing.session.getRunContext().getRunId();
                 if (currentRunId != null && !currentRunId.equals(match.getRunId())) {
                     ack.accept("ignored_stale");
@@ -238,6 +306,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             text.setLength(0);
             protocolError.set(null);
             transportError.set(null);
+            AtomicBoolean waitingNotified = new AtomicBoolean();
             SessionControl control = new SessionControl(session);
             controlRegistered.accept(task, control);
             try {
@@ -270,10 +339,16 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                         throw exception;
                     }
                     SessionState state = session.getState();
-                    if (state == SessionState.PAUSED) {
+                    if (state == SessionState.PAUSED || state == SessionState.WAITING) {
+                        // WAITING（tool_suspend 冻结）与 PAUSED 同样等待外部唤醒：任务保持 RUNNING，
+                        // 不回报 success/failure（G6）。平台在检查点 ready 后经 resume 通知恢复。
+                        if (state == SessionState.WAITING && waitingNotified.compareAndSet(false, true)) {
+                            notifyTaskWaiting(task.taskId, session.getRunContext().getWaitingCallIds());
+                        }
                         control.awaitResume();
                         continue;
                     }
+                    waitingNotified.set(false);
                     if (state == SessionState.CANCELLED || state == SessionState.INTERRUPTED) {
                         throw new TaskCancelledException();
                     }
@@ -305,14 +380,19 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             SessionState state = session.getState();
             return state == SessionState.CONNECTING || state == SessionState.STREAMING
                     || state == SessionState.TOOL_CALLING || state == SessionState.PAUSING
-                    || state == SessionState.PAUSED || state == SessionState.RESUMING
-                    || state == SessionState.RESTARTING;
+                    || state == SessionState.PAUSED || state == SessionState.WAITING
+                    || state == SessionState.RESUMING || state == SessionState.RESTARTING;
         }
 
         private boolean canAdoptCheckpoint() {
             SessionState state = session.getState();
             return state == SessionState.IDLE || state == SessionState.DISCONNECTED
                     || state == SessionState.ERROR;
+        }
+
+        /** tool_suspend 冻结：任务仍在执行（RUNNING），等待平台 ready 后的 resume 通知唤醒。 */
+        private boolean isWaitingForResults() {
+            return session.getState() == SessionState.WAITING;
         }
 
         private void resumeCheckpoint(ResumableCheckpoint checkpoint, Consumer<String> ack) {
@@ -354,7 +434,10 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             if (valid) {
                 cancelRequested = true;
                 // Before chat() there is no run to cancel remotely; the flag alone stops the start.
-                if (session.isActive()) {
+                // Frozen runs (PAUSED/WAITING) are not "active" but are cancellable: the server
+                // marks their unfinished calls cancelled at the cancel checkpoint.
+                SessionState current = session.getState();
+                if (session.isActive() || current.isFrozen()) {
                     session.cancel();
                 }
                 synchronized (monitor) {
@@ -365,8 +448,11 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
 
         private void awaitResume() throws InterruptedException {
             synchronized (monitor) {
-                while (valid && session.getState() == SessionState.PAUSED) {
-                    monitor.wait();
+                while (valid && (session.getState() == SessionState.PAUSED
+                        || session.getState() == SessionState.WAITING)) {
+                    // WAITING 由平台 resume 通知唤醒（resumeAgentLoop → session.resume(checkpoint)
+                    // 使状态离开 WAITING）；轮询兜底覆盖不经 monitor 通知的状态迁移。
+                    monitor.wait(200);
                 }
             }
         }

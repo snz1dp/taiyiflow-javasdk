@@ -139,6 +139,8 @@ public final class DigitalWorker {
                 new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, Map.of()));
         this.taskExecutor = new TaskExecutor(taskHandler, reporter);
         this.agentSessionTaskHandler.onControl(taskExecutor::registerControl, taskExecutor::unregisterControl);
+        this.agentSessionTaskHandler.onTaskWaiting((taskId, waitingCallIds) ->
+                notifyHooks(hook -> hook.onTaskWaiting(taskId, waitingCallIds)));
         this.identityValidator = builder.identityValidator;
         this.configuredClientId = builder.clientId;
         this.configuredDeviceId = builder.deviceId;
@@ -202,7 +204,21 @@ public final class DigitalWorker {
             collaboration = new CollaborationPlugin(
                     baseUrl, auth::accessToken, role.protocolName(), clientId, deviceId, instanceId, Map.of())
                     .onTaskDispatch(this::dispatch)
-                    .onTaskSnapshot(taskExecutor::reconcile)
+                    .onTaskSnapshot(snapshot -> {
+                        taskExecutor.reconcile(snapshot);
+                        // TS-D item 3: a platform-RUNNING agent-session task may be frozen with
+                        // waiting suspensions from before a restart. Probe read-only and adopt
+                        // a passive WAITING session; never replay declarations or backfills.
+                        String status = snapshot.path("status").asText("");
+                        if ("running".equals(status)) {
+                            CollaborationPlugin.TaskDispatch task =
+                                    CollaborationPlugin.taskFromPayload(snapshot, "task");
+                            if (isAgentSessionTask(task)) {
+                                Thread.ofVirtual().name("waiting-task-reconcile")
+                                        .start(() -> agentSessionTaskHandler.adoptWaitingTask(task));
+                            }
+                        }
+                    })
                     .onTaskCancel(this::cancel)
                     .onResumeRequested(request -> Thread.ofVirtual().name("agent-loop-resume")
                             .start(() -> resumeAgentLoop(request)))

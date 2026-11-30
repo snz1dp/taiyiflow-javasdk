@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -516,6 +517,374 @@ class AgentSessionTaskHandlerTest {
                 assertEquals(3, resume.required("checkpoint_version").asInt());
                 assertEquals("run-1", resume.required("run_id").asText());
             }
+        }
+    }
+
+    @Test
+    void toolSuspendFreezeKeepsTaskRunningUntilPlatformResume() throws Exception {
+        // G6: a tool_suspend freeze must NOT be reported as task success. The task stays
+        // executing (WAITING) until the platform resume notification arrives after the
+        // checkpoint became ready, then completes normally.
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        CountDownLatch freezeConsumed = new CountDownLatch(1);
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"working\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                        + "event: message\ndata: {\"name\":\"agent_loop_checkpoint_created\","
+                        + "\"session_id\":\"client-session\",\"run_id\":\"run-1\",\"checkpoint_id\":\"checkpoint-1\","
+                        + "\"checkpoint_status\":\"waiting\",\"pause_reason\":\"tool_suspend\","
+                        + "\"requires_user_resume\":false}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"resumed\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId ->
+                TaiyiAgent.builder()
+                        .baseUrl(baseUrl)
+                        .accessToken(() -> "token")
+                        .flowId(flowId)
+                        .streamProtocol(StreamProtocol.SSE)
+                        .recoveryPolicy(RecoveryPolicy.MANUAL)
+                        .onStream(new StreamHook() {
+                            @Override
+                            public void onClose(String ignored, String reason) {
+                                if (reason != null && reason.contains("external tool results")) {
+                                    freezeConsumed.countDown();
+                                }
+                            }
+                        })
+                        .build())) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            assertTrue(freezeConsumed.await(5, TimeUnit.SECONDS));
+            awaitValue(() -> handler.countSessionsInState(SessionState.WAITING) == 1);
+
+            // The freeze must not settle the task: no result, no failure, still executing.
+            assertFalse(result.isDone());
+            assertEquals(1, handler.countSessionsInState(SessionState.WAITING));
+
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("workingresumed", completed.required("text").asText());
+            awaitValue(() -> !acks.isEmpty());
+            assertEquals(List.of("accepted"), acks);
+            assertEquals(2, requests.size());
+            assertEquals("resume", requests.get(1).required("execution_mode").asText());
+            assertEquals("checkpoint-1", requests.get(1).required("checkpoint_id").asText());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void waitingSessionIgnoresStaleResumeAndCanBeCancelled() throws Exception {
+        // While WAITING the task is still executing: a resume notification whose checkpoint is
+        // not (yet) resumable must be answered ignored_stale, never spawn a second run. A task
+        // cancel must still release the frozen run (cancelled, never success).
+        AtomicInteger turns = new AtomicInteger();
+        CountDownLatch freezeConsumed = new CountDownLatch(1);
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            turns.incrementAndGet();
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"working\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                    + "event: message\ndata: {\"name\":\"agent_loop_checkpoint_created\","
+                    + "\"session_id\":\"client-session\",\"run_id\":\"run-1\",\"checkpoint_id\":\"checkpoint-1\","
+                    + "\"checkpoint_status\":\"waiting\",\"pause_reason\":\"tool_suspend\","
+                    + "\"requires_user_resume\":false}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        AtomicInteger checkpointCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange -> {
+            checkpointCalls.incrementAndGet();
+            // Waiting checkpoints are not listed by /checkpoints/resumable (backend crud.py).
+            respond(exchange, 200, "[]");
+        });
+        server.createContext("/api/v1/run/sessions/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            respond(exchange, 202, "{\"session_id\":\"client-session\",\"run_id\":\"run-1\","
+                    + "\"status\":\"cancel_requested\"}");
+        });
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        AtomicReference<TaskControl> control = new AtomicReference<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId ->
+                TaiyiAgent.builder()
+                        .baseUrl(baseUrl)
+                        .accessToken(() -> "token")
+                        .flowId(flowId)
+                        .streamProtocol(StreamProtocol.SSE)
+                        .recoveryPolicy(RecoveryPolicy.MANUAL)
+                        .onStream(new StreamHook() {
+                            @Override
+                            public void onClose(String ignored, String reason) {
+                                if (reason != null && reason.contains("external tool results")) {
+                                    freezeConsumed.countDown();
+                                }
+                            }
+                        })
+                        .build())) {
+            handler.onControl((task, value) -> control.set(value), (task, value) -> value.invalidate());
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            assertTrue(freezeConsumed.await(5, TimeUnit.SECONDS));
+            awaitValue(() -> handler.countSessionsInState(SessionState.WAITING) == 1);
+
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            assertEquals(List.of("ignored_stale"), acks);
+            assertEquals(1, checkpointCalls.get());
+            assertEquals(1, turns.get());
+            assertFalse(result.isDone());
+
+            // Cancel releases the frozen run; the task ends as cancelled, never success.
+            control.get().cancel();
+            ExecutionException error = assertThrows(ExecutionException.class,
+                    () -> result.get(5, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof TaskCancelledException);
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void waitingFreezeNotifiesLocalHookOnceWithoutPlatformProgress() throws Exception {
+        // TS-D / decision D4: entering WAITING fires WorkerHook.onTaskWaiting locally
+        // (once per freeze) with the observed waiting call ids; no platform progress is
+        // reported and the task stays executing until the platform resume notification.
+        AtomicInteger turn = new AtomicInteger();
+        AtomicBoolean resumeNotified = new AtomicBoolean();
+        CountDownLatch freezeConsumed = new CountDownLatch(1);
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"working\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                        + "event: message\ndata: {\"name\":\"tool_call_status\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"tool_call\":{\"call_id\":\"call-1\","
+                        + "\"run_id\":\"run-1\",\"session_id\":\"client-session\",\"tool_name\":\"approve_me\","
+                        + "\"status\":\"waiting\",\"wait_reason\":\"tool_suspend\","
+                        + "\"suspend_metadata\":{\"correlation_id\":\"corr-1\"}}}\n\n"
+                        + "event: message\ndata: {\"name\":\"agent_loop_checkpoint_created\","
+                        + "\"session_id\":\"client-session\",\"run_id\":\"run-1\",\"checkpoint_id\":\"checkpoint-1\","
+                        + "\"checkpoint_status\":\"waiting\",\"pause_reason\":\"tool_suspend\","
+                        + "\"requires_user_resume\":false}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"name\":\"tool_call_status\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"tool_call\":{\"call_id\":\"call-1\","
+                        + "\"run_id\":\"run-1\",\"session_id\":\"client-session\",\"tool_name\":\"approve_me\","
+                        + "\"status\":\"success\"}}\n\n"
+                        + "event: message\ndata: {\"chunk\":\"resumed\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                // Mirror the backend: waiting checkpoints are not listed; only after the
+                // external backfill (simulated by the resume notification) does it become ready.
+                respond(exchange, 200, resumeNotified.get()
+                        ? "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                            + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"
+                        : "[]"));
+        server.start();
+        List<String> waitingTaskIds = new CopyOnWriteArrayList<>();
+        List<List<String>> waitingCalls = new CopyOnWriteArrayList<>();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId ->
+                TaiyiAgent.builder()
+                        .baseUrl(baseUrl)
+                        .accessToken(() -> "token")
+                        .flowId(flowId)
+                        .streamProtocol(StreamProtocol.SSE)
+                        .recoveryPolicy(RecoveryPolicy.MANUAL)
+                        .onStream(new StreamHook() {
+                            @Override
+                            public void onClose(String ignored, String reason) {
+                                if (reason != null && reason.contains("external tool results")) {
+                                    freezeConsumed.countDown();
+                                }
+                            }
+                        })
+                        .build())) {
+            handler.onTaskWaiting((taskId, callIds) -> {
+                waitingTaskIds.add(taskId);
+                waitingCalls.add(callIds);
+            });
+            CollaborationPlugin.TaskDispatch dispatch = task("run");
+            dispatch.taskId = "task-waiting";
+            Future<Object> result = caller.submit(() -> handler.execute(dispatch, progress -> {
+                throw new AssertionError("No platform progress may be reported while WAITING");
+            }));
+            assertTrue(freezeConsumed.await(5, TimeUnit.SECONDS));
+            awaitValue(() -> handler.countSessionsInState(SessionState.WAITING) == 1);
+            awaitValue(() -> !waitingTaskIds.isEmpty());
+            assertEquals(List.of("task-waiting"), waitingTaskIds);
+            assertEquals(List.of("call-1"), waitingCalls.get(0));
+            assertFalse(result.isDone());
+
+            resumeNotified.set(true);
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("workingresumed", completed.required("text").asText());
+            // One notification per freeze, not per 200ms poll iteration.
+            assertEquals(1, waitingTaskIds.size());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void waitingObserverFailureDoesNotBreakTaskExecution() throws Exception {
+        AtomicInteger turn = new AtomicInteger();
+        CountDownLatch freezeConsumed = new CountDownLatch(1);
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"working\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                        + "event: message\ndata: {\"name\":\"agent_loop_checkpoint_created\","
+                        + "\"session_id\":\"client-session\",\"run_id\":\"run-1\",\"checkpoint_id\":\"checkpoint-1\","
+                        + "\"checkpoint_status\":\"waiting\",\"pause_reason\":\"tool_suspend\","
+                        + "\"requires_user_resume\":false}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"resumed\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId ->
+                TaiyiAgent.builder()
+                        .baseUrl(baseUrl)
+                        .accessToken(() -> "token")
+                        .flowId(flowId)
+                        .streamProtocol(StreamProtocol.SSE)
+                        .recoveryPolicy(RecoveryPolicy.MANUAL)
+                        .onStream(new StreamHook() {
+                            @Override
+                            public void onClose(String ignored, String reason) {
+                                if (reason != null && reason.contains("external tool results")) {
+                                    freezeConsumed.countDown();
+                                }
+                            }
+                        })
+                        .build())) {
+            handler.onTaskWaiting((taskId, callIds) -> {
+                throw new IllegalStateException("observer boom");
+            });
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            assertTrue(freezeConsumed.await(5, TimeUnit.SECONDS));
+            awaitValue(() -> handler.countSessionsInState(SessionState.WAITING) == 1);
+
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("workingresumed", completed.required("text").asText());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void restartReconciliationAdoptsWaitingTaskWithoutReplay() throws Exception {
+        // TS-D item 3: after a restart the local registry is empty. A platform-RUNNING task
+        // whose session still has waiting suspensions is adopted as a passive WAITING session:
+        // no chat stream is opened, nothing is replayed, and the later platform resume
+        // notification drives the recovery on this instance.
+        AtomicInteger turns = new AtomicInteger();
+        AtomicInteger waitingQueries = new AtomicInteger();
+        AtomicBoolean backfilled = new AtomicBoolean();
+        server.createContext("/api/v1/run/tool-calls/waiting", exchange -> {
+            waitingQueries.incrementAndGet();
+            respond(exchange, 200, backfilled.get() ? "[]"
+                    : "[{\"run_id\":\"run-1\",\"call_id\":\"call-1\",\"session_id\":\"client-session\","
+                        + "\"flow_id\":\"flow-1\",\"tool_name\":\"approve_me\",\"status\":\"waiting\"}]");
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, backfilled.get()
+                        ? "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                            + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"
+                        : "[]"));
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            JsonNode body = mapper.readTree(exchange.getRequestBody());
+            turns.incrementAndGet();
+            assertEquals("resume", body.path("execution_mode").asText());
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"resumed\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+        List<String> waitingTaskIds = new CopyOnWriteArrayList<>();
+        List<List<String>> waitingCalls = new CopyOnWriteArrayList<>();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> agent(flowId, () -> "token"))) {
+            handler.onTaskWaiting((taskId, callIds) -> {
+                waitingTaskIds.add(taskId);
+                waitingCalls.add(callIds);
+            });
+            CollaborationPlugin.TaskDispatch snapshotTask = task("run");
+            snapshotTask.taskId = "task-restart";
+            handler.adoptWaitingTask(snapshotTask);
+
+            assertEquals(1, waitingQueries.get());
+            assertEquals(0, turns.get());
+            awaitValue(() -> handler.countSessionsInState(SessionState.WAITING) == 1);
+            assertEquals(List.of("task-restart"), waitingTaskIds);
+            assertEquals(List.of("call-1"), waitingCalls.get(0));
+
+            // Repeated snapshots must not create a second session or re-probe.
+            handler.adoptWaitingTask(snapshotTask);
+            assertEquals(1, waitingQueries.get());
+
+            backfilled.set(true);
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            awaitValue(() -> handler.countSessionsInState(SessionState.DONE) == 1
+                    || handler.countSessionsInState(SessionState.ERROR) == 1
+                    || handler.countSessionsInState(SessionState.DISCONNECTED) == 1
+                    || handler.countSessionsInState(SessionState.WAITING) == 1);
+            assertEquals(1, handler.countSessionsInState(SessionState.DONE),
+                    "acks=" + acks + " turns=" + turns.get()
+                    + " waiting=" + handler.countSessionsInState(SessionState.WAITING)
+                    + " resuming=" + handler.countSessionsInState(SessionState.RESUMING)
+                    + " streaming=" + handler.countSessionsInState(SessionState.STREAMING)
+                    + " error=" + handler.countSessionsInState(SessionState.ERROR)
+                    + " disconnected=" + handler.countSessionsInState(SessionState.DISCONNECTED));
+            assertEquals(List.of("accepted"), acks);
+            assertEquals(1, turns.get());
+        }
+    }
+
+    @Test
+    void restartReconciliationLeavesNonWaitingRunningTaskUntouched() throws Exception {
+        AtomicInteger waitingQueries = new AtomicInteger();
+        server.createContext("/api/v1/run/tool-calls/waiting", exchange -> {
+            waitingQueries.incrementAndGet();
+            respond(exchange, 200, "[]");
+        });
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            throw new AssertionError("Reconciliation must never start an execution");
+        });
+        server.start();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> agent(flowId, () -> "token"))) {
+            CollaborationPlugin.TaskDispatch snapshotTask = task("run");
+            snapshotTask.taskId = "task-unknown";
+            handler.adoptWaitingTask(snapshotTask);
+            assertEquals(1, waitingQueries.get());
+            assertEquals(0, handler.countSessionsInState(SessionState.WAITING));
         }
     }
 
