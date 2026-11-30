@@ -12,6 +12,8 @@ import io.taiyiflow.sdk.core.plugin.PluginManager;
 import io.taiyiflow.sdk.hooks.PermissionPolicy;
 import io.taiyiflow.sdk.plugins.BuiltinPlugins;
 import io.taiyiflow.sdk.plugins.interaction.UserInteractionHandler;
+import io.taiyiflow.sdk.transport.envelope.ToolCall;
+import io.taiyiflow.sdk.transport.envelope.ToolResult;
 import io.taiyiflow.sdk.worker.TaskExecutor;
 import io.taiyiflow.sdk.worker.auth.WorkerAuth;
 import org.junit.jupiter.api.Test;
@@ -31,6 +33,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -157,6 +160,29 @@ class ExampleSmokeTest {
         assertAgentIdentity(agent);
         MediaUnderstandingExample.registerMediaTools(agent);
         assertTrue(agent.getPluginManager().hasHandler("document_unstructured"));
+        agent.shutdown();
+    }
+
+    @Test
+    void toolSuspendApprovalExampleDeclaresSuspendWithQuorumRule() {
+        TaiyiAgent agent = ToolSuspendApproval.createAgent(BASE_URL, API_KEY, FLOW_ID);
+        assertAgentIdentity(agent);
+        assertEquals(1, agent.getGlobalToolHooks().size());
+
+        ToolResult suspended = agent.getGlobalToolHooks().get(0).takeover("suspend-smoke",
+                new ToolCall("call-1", ToolSuspendApproval.TOOL_NAME, null));
+        assertNotNull(suspended);
+        assertTrue(suspended.isSuspended());
+        assertEquals("call-1", suspended.getToolCallId());
+        assertNotNull(suspended.getSuspend().getResult());
+        assertEquals(ToolSuspendApproval.CORRELATION_ID.get(),
+                suspended.getSuspend().getResult().path("correlation_id").asText());
+        assertNotNull(suspended.getSuspend().getDeadline());
+        assertNotNull(ToolSuspendApproval.RESULT_TOKEN.get());
+
+        // Other tools are not taken over by this hook.
+        assertNull(agent.getGlobalToolHooks().get(0).takeover("suspend-smoke",
+                new ToolCall("call-2", "some_other_tool", null)));
         agent.shutdown();
     }
 
