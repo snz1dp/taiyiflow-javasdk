@@ -38,13 +38,31 @@ public final class PlatformTaskReporter implements TaskReporter {
     }
 
     @Override
+    public void acknowledged(CollaborationPlugin.TaskDispatch task) throws Exception {
+        if (isSchedule(task)) {
+            // 定时任务无 acknowledged 生命周期，沿用 running 语义。
+            ObjectNode report = MAPPER.createObjectNode().put("status", "running");
+            reportSchedule(task, "running", null, null, report);
+            return;
+        }
+        reportTask(task, "acknowledged", null, null, null);
+    }
+
+    @Override
     public void running(CollaborationPlugin.TaskDispatch task, JsonNode progress) throws Exception {
         if (isSchedule(task)) {
             ObjectNode report = MAPPER.createObjectNode().put("status", "running");
             reportSchedule(task, "running", null, null, report);
             return;
         }
-        reportTask(task, "running", null, progress, null);
+        // R5 缺陷修复（D-STATE）：带 progress 的 running 回报是运行中进度更新，
+        // 平台不允许 running → running 流转（409），改为仅更新 status_payload（不带 status）。
+        // 不带 progress 的 running 是 acknowledged → running 的状态流转，保留 status=running。
+        if (progress != null && !progress.isNull()) {
+            reportTask(task, "progress", null, progress, null);
+        } else {
+            reportTask(task, "running", null, null, null);
+        }
     }
 
     @Override
@@ -95,7 +113,9 @@ public final class PlatformTaskReporter implements TaskReporter {
                 requireMutable(snapshot, taskId, status);
                 try {
                     return switch (status) {
-                        case "running" -> tasks.running(taskId, progress, version(snapshot));
+                        case "acknowledged" -> tasks.acknowledged(taskId, version(snapshot));
+                        case "running" -> tasks.running(taskId, null, version(snapshot));
+                        case "progress" -> tasks.progress(taskId, progress, version(snapshot));
                         case "success" -> tasks.success(taskId, result, version(snapshot));
                         case "failed" -> tasks.failure(taskId, detail, version(snapshot));
                         case "cancelled" -> tasks.cancelled(taskId, detail, version(snapshot));

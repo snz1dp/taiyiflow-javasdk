@@ -273,8 +273,8 @@ class AgentSessionRecoveryTest {
         assertEquals("hello", restart.required("input_value").asText());
         assertEquals("session-1", restart.required("session_id").asText());
         assertNotEquals("run-1", restart.required("run_id").asText());
-        assertNotEquals(streamRequests.get(0).required("message_id").asText(),
-                restart.required("message_id").asText());
+        // message_id references an existing upstream message; fresh runs must not fabricate one.
+        assertTrue(!restart.has("message_id"), restart.toString());
         assertNotEquals(streamRequests.get(0).required("subscription_id").asText(),
                 restart.required("subscription_id").asText());
     }

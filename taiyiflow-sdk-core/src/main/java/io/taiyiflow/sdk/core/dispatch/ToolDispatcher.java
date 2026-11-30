@@ -1,6 +1,7 @@
 package io.taiyiflow.sdk.core.dispatch;
 
 import io.taiyiflow.sdk.core.plugin.PluginManager;
+import io.taiyiflow.sdk.core.plugin.ToolCatalog;
 import io.taiyiflow.sdk.hooks.PermissionHook;
 import io.taiyiflow.sdk.hooks.PermissionPolicy;
 import io.taiyiflow.sdk.hooks.ToolExecutionHook;
@@ -103,7 +104,7 @@ public class ToolDispatcher {
     public ToolResult dispatch(ToolExecutionContext context, ToolCall toolCall) {
         String sessionId = context.getSessionId();
         log.debug("Dispatching tool call: {} in session {}", toolCall.getName(), sessionId);
-        if (context.getAllowedTools() != null && !context.getAllowedTools().contains(toolCall.getName())) {
+        if (!capabilityAllows(context.getAllowedTools(), toolCall.getName())) {
             return ToolResult.error(toolCall.getId(), "Tool is not present in the subtask capability snapshot");
         }
         if (("ask".equals(context.getRequestMode()) || "plan".equals(context.getRequestMode()))
@@ -190,6 +191,22 @@ public class ToolDispatcher {
         }
 
         return result;
+    }
+
+    /**
+     * Capability snapshot membership. The first-frame available_tools carries client-form
+     * names ({@code c_local_{tool}}), but the backend's client_tool event dispatches the
+     * bare local name; accept the c_local_ form of the dispatched name as equivalent.
+     * Null means unrestricted; an empty set denies everything.
+     */
+    private static boolean capabilityAllows(java.util.Set<String> allowedTools, String toolName) {
+        if (allowedTools == null) {
+            return true;
+        }
+        if (allowedTools.contains(toolName)) {
+            return true;
+        }
+        return toolName != null && allowedTools.contains(ToolCatalog.localClientToolName(toolName));
     }
 
     private ExecutionOutcome execute(ToolExecutionContext context, String sessionId,

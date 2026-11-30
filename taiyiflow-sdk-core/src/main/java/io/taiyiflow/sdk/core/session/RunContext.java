@@ -28,6 +28,7 @@ public class RunContext {
     private String requestType;
     private SubtaskCapabilitySnapshot capabilities = SubtaskCapabilitySnapshot.empty();
     private List<JsonNode> availableTools;
+    private JsonNode clientMcpServers;
     private SkillSupplySnapshot skillSupply = SkillSupplySnapshot.empty();
     private ChatRequest optionsSnapshot;
     private long recoveryGeneration;
@@ -46,6 +47,7 @@ public class RunContext {
         capabilities = SubtaskCapabilitySnapshot.fromChatRequest(request);
         availableTools = request.getAvailableTools() == null ? null : request.getAvailableTools().stream()
                 .<JsonNode>map(JsonNode::deepCopy).toList();
+        clientMcpServers = request.getClientMcpServers() == null ? null : request.getClientMcpServers().deepCopy();
         skillSupply = new SkillSupplySnapshot(request.getClientSkillPackages(), request.getRequestedSkillNames(), List.of());
         optionsSnapshot = new ChatRequest();
         optionsSnapshot.copyOptionsFrom(request);
@@ -165,6 +167,10 @@ public class RunContext {
 
     public synchronized List<JsonNode> getAvailableTools() {
         return availableTools == null ? null : availableTools.stream().<JsonNode>map(JsonNode::deepCopy).toList();
+    }
+
+    public synchronized JsonNode getClientMcpServers() {
+        return clientMcpServers == null ? null : clientMcpServers.deepCopy();
     }
 
     public synchronized SkillSupplySnapshot getSkillSupply() {

@@ -209,14 +209,17 @@ class MediaUnderstandingPluginTest {
                     .set("doc_exts", MAPPER.createArrayNode().add(".pdf").add("docx"))));
             server.createContext("/api/v1/agents/upload/business-flow", exchange -> {
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                String session = body.contains("session-1") ? "session-1" : "forged-session";
+                // Backend contract: session_id is a query parameter, not a form field.
+                String query = String.valueOf(exchange.getRequestURI().getRawQuery());
+                String session = query.contains("session_id=session-1") ? "session-1" : "forged-session";
                 uploadSessions.add(session);
                 String filename = body.contains("doc.pdf") ? "doc.pdf"
                         : body.contains("image.png") ? "image.png"
                         : body.contains("audio.mp3") ? "audio.mp3" : "video.mp4";
                 uploads.incrementAndGet();
+                // Backend UploadFileResponse serializes camelCase flowId (Pydantic alias).
                 respond(exchange, 200, MAPPER.createObjectNode()
-                        .put("flow_id", "business-flow").put("file_path", "/uploads/" + filename));
+                        .put("flowId", "business-flow").put("file_path", "/uploads/" + filename));
             });
             server.createContext("/api/v1/run/", this::run);
             server.start();

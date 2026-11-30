@@ -37,7 +37,9 @@ public class McpToolClient {
         this.endpoint = URI.create(serverUrl);
         this.timeout = timeout;
         this.headers = Map.copyOf(headers);
-        this.httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
+        // Backend (uvicorn) only speaks HTTP/1.1; avoid the JDK default h2c upgrade.
+        this.httpClient = HttpClient.newBuilder().connectTimeout(timeout)
+                .version(HttpClient.Version.HTTP_1_1).build();
     }
 
     public synchronized List<McpTool> listTools() throws Exception {

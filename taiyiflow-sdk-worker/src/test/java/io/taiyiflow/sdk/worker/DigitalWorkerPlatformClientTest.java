@@ -32,10 +32,12 @@ class DigitalWorkerPlatformClientTest {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             String authorization = exchange.getRequestHeaders().getFirst("Authorization");
             String path = exchange.getRequestURI().getPath();
-            requests.add(new RequestRecord(path, authorization, body));
+            String query = String.valueOf(exchange.getRequestURI().getRawQuery());
+            requests.add(new RequestRecord(path, authorization, body, query));
             int status = "Bearer old-token".equals(authorization) ? 401 : 200;
+            // Backend UploadFileResponse serializes camelCase flowId (Pydantic alias).
             String response = path.startsWith("/api/v1/agents/upload/")
-                    ? "{\"flow_id\":\"flow-1\",\"file_path\":\"uploads/report.txt\"}" : "{}";
+                    ? "{\"flowId\":\"flow-1\",\"file_path\":\"uploads/report.txt\"}" : "{}";
             byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(status, bytes.length);
@@ -77,7 +79,8 @@ class DigitalWorkerPlatformClientTest {
         assertEquals("/api/v1/agents/memories", requests.get(1).path);
         assertTrue(requests.get(1).body.contains("\"content\":\"remember\""));
         assertEquals("/api/v1/agents/upload/flow-1", requests.get(2).path);
-        assertTrue(requests.get(2).body.contains("session-1"));
+        // Backend contract: session_id travels as a query parameter, not a form field.
+        assertEquals("session_id=session-1", requests.get(2).query);
         assertTrue(requests.get(2).body.contains("server result"));
     }
 
@@ -105,6 +108,6 @@ class DigitalWorkerPlatformClientTest {
         }
     }
 
-    private record RequestRecord(String path, String authorization, String body) {
+    private record RequestRecord(String path, String authorization, String body, String query) {
     }
 }

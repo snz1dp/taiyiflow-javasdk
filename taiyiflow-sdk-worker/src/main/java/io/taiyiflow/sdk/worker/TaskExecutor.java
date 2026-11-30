@@ -134,6 +134,11 @@ public final class TaskExecutor {
             return completeCancellation(execution);
         }
         try {
+            // R5 缺陷修复（D-STATE）：平台状态机 dispatched → acknowledged → running → success。
+            // CollaborationPlugin.handleTaskDispatch 在 submitTask 成功后已自动发送 WS task.ack，
+            // 平台据此将任务置为 acknowledged；此处只需回报 running（acknowledged → running）。
+            // 不可再 REST 回报 acknowledged（acknowledged → acknowledged 非法，409），
+            // 也不可 dispatched 直接跳 running（409）。
             reporter.running(execution.task, null);
         } catch (Exception exception) {
             if (execution.cancelRequested) {

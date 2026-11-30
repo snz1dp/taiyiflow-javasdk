@@ -160,7 +160,12 @@ class AgentSessionRetryRepeatTest {
         assertTrue(session.await(Duration.ofSeconds(5)));
         JsonNode retry = requests.get(1);
         assertEquals("custom", retry.required("client_type").asText());
-        assertEquals("server_side_tool", retry.required("available_tools").get(0).required("name").asText());
+        // D-TOOLS contract: explicit definitions move to client_mcp_servers; available_tools
+        // carries the derived c_{server}_{tool} names (same as the first start frame).
+        assertEquals("c_local_server_side_tool", retry.required("available_tools").get(0).asText());
+        assertEquals("server_side_tool",
+                retry.required("client_mcp_servers").get("local").get(0).required("name").asText());
+        assertEquals(requests.get(0).required("available_tools"), retry.required("available_tools"));
     }
 
     @Test
@@ -209,7 +214,8 @@ class AgentSessionRetryRepeatTest {
 
     private static void assertNewExecutionIdentity(JsonNode original, JsonNode repeated) {
         assertEquals("start", repeated.required("execution_mode").asText());
-        assertNotEquals(original.required("message_id").asText(), repeated.required("message_id").asText());
+        // message_id references an existing upstream message; fresh runs must not fabricate one.
+        assertTrue(!repeated.has("message_id"), repeated.toString());
         assertNotEquals(original.required("subscription_id").asText(),
                 repeated.required("subscription_id").asText());
         assertNotEquals("run-1", repeated.required("run_id").asText());

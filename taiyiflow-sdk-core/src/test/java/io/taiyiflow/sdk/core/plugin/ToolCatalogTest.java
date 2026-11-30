@@ -46,6 +46,55 @@ class ToolCatalogTest {
         assertEquals(List.of("remote_mcp_tool"), filtered.stream().map(tool -> tool.path("name").asText()).toList());
     }
 
+    @Test
+    void clientMcpServersGroupsDefinitionsUnderLocalServer() throws Exception {
+        PluginManager plugins = new PluginManager();
+        ObjectNodeBuilder schema = new ObjectNodeBuilder();
+        plugins.register(new ToolDefinition("read_file", "Read files", schema.object()), call -> null);
+        plugins.register(new ToolDefinition("shell_exec", "Run shell", schema.object()), call -> null);
+        List<JsonNode> tools = ToolCatalog.automatic(plugins, null, "agent", null, PermissionPolicy.CONFIRM);
+
+        var servers = ToolCatalog.clientMcpServers(tools);
+        assertTrue(servers.has("local"));
+        assertEquals(2, servers.get("local").size());
+        // Definitions keep name/description/input_schema exactly as registered.
+        var first = servers.get("local").get(0);
+        assertEquals("read_file", first.path("name").asText());
+        assertEquals("Read files", first.path("description").asText());
+        assertTrue(first.path("input_schema").isObject());
+    }
+
+    @Test
+    void clientToolNamesUseBackendPrefixAndPassThroughExistingFullNames() throws Exception {
+        var servers = MAPPER.createObjectNode();
+        var local = servers.putArray("local");
+        local.addObject().put("name", "read_file");
+        local.addObject().put("name", "shell_exec");
+        var mcp = servers.putArray("device");
+        // MCP-registered handlers already carry the full c_{server}_{tool} name.
+        mcp.addObject().put("name", "c_device_echo_text");
+
+        List<String> names = ToolCatalog.clientToolNames(servers).stream()
+                .map(JsonNode::asText).toList();
+        assertEquals(List.of("c_local_read_file", "c_local_shell_exec", "c_device_echo_text"), names);
+    }
+
+    @Test
+    void clientToolNamesIgnoreNonObjectAndBlankEntries() throws Exception {
+        var servers = MAPPER.createObjectNode();
+        var local = servers.putArray("local");
+        local.addObject().put("name", "");
+        local.add(MAPPER.createObjectNode());
+        local.addObject().put("name", "ok");
+        servers.putNull("broken");
+        servers.put("scalar", "not-an-array");
+
+        List<String> names = ToolCatalog.clientToolNames(servers).stream()
+                .map(JsonNode::asText).toList();
+        assertEquals(List.of("c_local_ok"), names);
+        assertTrue(ToolCatalog.clientToolNames(null).isEmpty());
+    }
+
     private static final class ObjectNodeBuilder {
         private int calls;
         JsonNode object() {

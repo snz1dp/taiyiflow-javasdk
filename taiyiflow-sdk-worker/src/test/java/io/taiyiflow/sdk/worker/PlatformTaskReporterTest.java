@@ -97,7 +97,9 @@ class PlatformTaskReporterTest {
             assertEquals(TASK_PATH, requests.get(0).path);
             assertEquals("PATCH", requests.get(2).method);
             assertEquals(3, requests.get(2).body.required("expected_version").asInt());
-            assertEquals("running", requests.get(2).body.required("status").asText());
+            // R5 缺陷修复（D-STATE）：running 带 progress 走进度回报（仅 status_payload，不带 status），
+            // 避免平台 running → running 流转拒绝（409）。
+            assertEquals(false, requests.get(2).body.has("status"));
             assertEquals(10, requests.get(2).body.required("status_payload").required("percent").asInt());
             assertEquals(4, requests.get(4).body.required("expected_version").asInt());
             assertEquals("done", requests.get(4).body.required("result_payload").required("summary").asText());
@@ -173,7 +175,8 @@ class PlatformTaskReporterTest {
     }
 
     private static void apply(ObjectNode snapshot, JsonNode report) {
-        snapshot.put("status", report.required("status").asText());
+        // R5 缺陷修复（D-STATE）：进度回报（progress）不带 status，仅更新 status_payload。
+        if (report.has("status")) snapshot.put("status", report.required("status").asText());
         if (report.has("status_payload")) snapshot.set("status_payload", report.get("status_payload"));
         if (report.has("result_payload")) snapshot.set("result_payload", report.get("result_payload"));
         if (report.has("error_message")) snapshot.put("error_message", report.get("error_message").asText());

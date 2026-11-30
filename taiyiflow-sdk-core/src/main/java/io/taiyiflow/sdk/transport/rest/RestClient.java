@@ -49,8 +49,11 @@ public class RestClient {
         this.accessToken = accessToken;
         this.credentialHeaders = Map.copyOf(credentialHeaders);
         this.requestTimeout = timeout;
+        // Backend (uvicorn) only speaks HTTP/1.1; JDK HttpClient defaults to an h2c
+        // upgrade which uvicorn rejects with "Invalid HTTP request received." (400).
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(timeout)
+                .version(HttpClient.Version.HTTP_1_1)
                 .build();
     }
 

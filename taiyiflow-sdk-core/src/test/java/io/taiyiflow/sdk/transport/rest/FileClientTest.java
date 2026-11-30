@@ -26,12 +26,15 @@ class FileClientTest {
         Files.writeString(input, "hello 太乙");
         AtomicReference<String> multipartContentType = new AtomicReference<>();
         AtomicReference<String> multipartBody = new AtomicReference<>();
+        AtomicReference<String> uploadQuery = new AtomicReference<>();
         AtomicReference<String> downloadPath = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v1/agents/upload/flow-1", exchange -> {
+            uploadQuery.set(exchange.getRequestURI().getRawQuery());
             multipartContentType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
             multipartBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            byte[] response = "{\"flow_id\":\"flow-1\",\"file_path\":\"uploads/hello world.txt\"}"
+            // Backend UploadFileResponse serializes camelCase flowId (Pydantic alias).
+            byte[] response = "{\"flowId\":\"flow-1\",\"file_path\":\"uploads/hello world.txt\"}"
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, response.length);
@@ -55,8 +58,9 @@ class FileClientTest {
             assertEquals("flow-1", uploaded.flowId());
             assertEquals("uploads/hello world.txt", uploaded.filePath());
             assertTrue(multipartContentType.get().startsWith("multipart/form-data; boundary=taiyiflow-"));
-            assertTrue(multipartBody.get().contains("name=\"session_id\""));
-            assertTrue(multipartBody.get().contains("session-1"));
+            // Backend declares session_id as a query parameter, not a multipart form field.
+            assertEquals("session_id=session-1", uploadQuery.get());
+            assertTrue(!multipartBody.get().contains("name=\"session_id\""));
             assertTrue(multipartBody.get().contains("name=\"file\"; filename=\"hello world.txt\""));
             assertTrue(multipartBody.get().contains("hello 太乙"));
 

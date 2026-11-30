@@ -25,16 +25,24 @@ public class FileClient {
 
     public UploadedFile upload(String flowId, String sessionId, Path file, String remotePath) throws Exception {
         validateFiles(List.of(file), null);
+        // Backend declares session_id as a query parameter (FastAPI bare str), not a form field.
+        Map<String, String> query = new HashMap<>();
+        query.put("session_id", sessionId);
         Map<String, String> fields = new HashMap<>();
-        fields.put("session_id", sessionId);
         if (remotePath != null && !remotePath.isBlank()) {
             fields.put("file_path", remotePath);
         }
         String contentType = Files.probeContentType(file);
-        JsonNode response = rest.postMultipart("/api/v1/agents/upload/" + RestClient.pathSegment(flowId), fields,
+        JsonNode response = rest.postMultipart(
+                RestClient.appendQuery("/api/v1/agents/upload/" + RestClient.pathSegment(flowId), query), fields,
                 new RestClient.PathMultipartFile("file", file.getFileName().toString(),
                         contentType == null ? "application/octet-stream" : contentType, file));
-        return new UploadedFile(response.required("flow_id").asText(), response.required("file_path").asText());
+        // Backend UploadFileResponse serializes camelCase flowId (alias), snake_case file_path.
+        JsonNode flowNode = response.has("flow_id") ? response.get("flow_id") : response.get("flowId");
+        if (flowNode == null || flowNode.isNull()) {
+            throw new IllegalStateException("Upload response missing flow id: " + response);
+        }
+        return new UploadedFile(flowNode.asText(), response.required("file_path").asText());
     }
 
     public List<UploadedFile> uploadAll(String flowId, String sessionId, List<Path> files,

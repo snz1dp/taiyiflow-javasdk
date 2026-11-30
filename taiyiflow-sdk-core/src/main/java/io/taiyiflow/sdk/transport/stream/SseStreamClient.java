@@ -54,8 +54,11 @@ public class SseStreamClient {
         this.accessToken = accessToken;
         this.flowId = flowId;
         this.credentialHeaders = Map.copyOf(credentialHeaders);
+        // Backend (uvicorn) only speaks HTTP/1.1; the JDK default h2c upgrade is
+        // rejected with "Invalid HTTP request received." (400).
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
+                .version(HttpClient.Version.HTTP_1_1)
                 .build();
     }
 

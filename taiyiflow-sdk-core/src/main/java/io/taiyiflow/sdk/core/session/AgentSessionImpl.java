@@ -190,9 +190,8 @@ public class AgentSessionImpl implements AgentSession {
                 applyClientIdentity(request);
                 request.setExecutionMode("start");
                 prepareNewStart(request);
-                if (request.getMessageId() == null) {
-                    request.setMessageId(newId());
-                }
+                // message_id references an EXISTING upstream message (backend
+                // resolve_origin_input_message); never fabricate one for a new run.
                 if (request.getSubscriptionId() == null) {
                     request.setSubscriptionId(newId());
                 }
@@ -314,6 +313,7 @@ public class AgentSessionImpl implements AgentSession {
         request.setRequestType(runContext.getRequestType());
         request.copyOptionsFrom(runContext.getOptionsSnapshot());
         request.setAvailableTools(runContext.getAvailableTools());
+        request.setClientMcpServers(runContext.getClientMcpServers());
         request.setRequestedSkillNames(runContext.getSkillSupply().requestedSkillNames());
         request.setClientSkillPackages(runContext.getSkillSupply().packages());
         agent.getRequestDefaults().applyTo(request);
@@ -324,7 +324,8 @@ public class AgentSessionImpl implements AgentSession {
         request.setExecutionMode("start");
         prepareNewStart(request);
         request.setRunId(newId());
-        request.setMessageId(newId());
+        // Fresh run: no upstream message exists, so message_id must stay unset.
+        request.setMessageId(null);
         request.setSubscriptionId(newId());
         pendingToolResults.clear();
         activeResumeEntry = null;
@@ -483,6 +484,7 @@ public class AgentSessionImpl implements AgentSession {
         request.setRunId(runContext.getRunId());
         request.setExecutionMode(mode);
         request.setAvailableTools(runContext.getAvailableTools());
+        request.setClientMcpServers(runContext.getClientMcpServers());
         request.setRequestedSkillNames(runContext.getSkillSupply().requestedSkillNames());
         request.setClientSkillPackages(runContext.getSkillSupply().packages());
         applyClientIdentity(request);
@@ -516,6 +518,17 @@ public class AgentSessionImpl implements AgentSession {
             } else if (request.getAvailableTools() != null) {
                 request.setAvailableTools(ToolCatalog.explicit(agent.getPluginManager(), request.getAvailableTools(),
                         metadata, mode, null, agent.getPermissionPolicy()));
+            }
+            // Client tools bind to the model only through client_mcp_servers; available_tools
+            // carries the derived c_{server}_{tool} names (Electron buildAvailableToolsList).
+            // Definition objects in available_tools are silently dropped by the backend's
+            // server-side MCP tool-ID selector, so both fields must be supplied together.
+            if (request.getClientMcpServers() == null && request.getAvailableTools() != null
+                    && !request.getAvailableTools().isEmpty()) {
+                com.fasterxml.jackson.databind.node.ObjectNode servers =
+                        ToolCatalog.clientMcpServers(request.getAvailableTools());
+                request.setClientMcpServers(servers);
+                request.setAvailableTools(ToolCatalog.clientToolNames(servers));
             }
             if (agent.getSkillSupplier() != null && request.getClientSkillPackages() == null) {
                 Set<String> toolNames = request.getAvailableTools() == null ? null : request.getAvailableTools().stream()
@@ -690,15 +703,13 @@ public class AgentSessionImpl implements AgentSession {
             try {
                 AgentLoopControlResult result = agent.executionControl().pause(sessionId, runContext.getRunId());
                 if (runContext.update(result, generation) && "paused".equals(result.getStatus())) {
-                    state.set(SessionState.PAUSED);
-                    releaseResumeLease();
-                    // Unfinished calls are marked cancelled by the server at the pause checkpoint;
-                    // in-flight tools must stop and their late results must not be reported.
-                    toolCancellation.cancel();
-                    closeLocalResources();
-                    notifyStreamClose("Paused");
-                    completionLatch.countDown();
-                    sessionManager.detachSession(sessionId, this);
+                    finalizeUserPause();
+                } else if ("pause_requested".equals(result.getStatus())) {
+                    // The server accepted the request but the run is still executing. The durable
+                    // pause lands at the next checkpoint; the checkpoint-created stream event (or
+                    // the disconnect recovery probe) finalizes PAUSED. Stay PAUSING meanwhile so
+                    // late tool results are discarded and concurrent chat() stays rejected.
+                    log.debug("Pause accepted for session {} (pause_requested); awaiting checkpoint", sessionId);
                 }
                 return result;
             } catch (Exception e) {
@@ -1138,6 +1149,14 @@ public class AgentSessionImpl implements AgentSession {
                 || current == SessionState.ERROR) {
             return;
         }
+        if (current == SessionState.PAUSING && serverCloseReceived) {
+            // The server ends the stream at the pause checkpoint even when the checkpoint-created
+            // event was missed (cross-instance publish failure). The control request was already
+            // accepted, so the durable pause is confirmed by this close: finalize PAUSED instead
+            // of misreading it as normal completion.
+            finalizeUserPause();
+            return;
+        }
         log.info("Session {} stream closed: {}", sessionId, reason);
         if (terminalStreamError != null) {
             failRecovery(generation, terminalStreamError);
@@ -1390,6 +1409,7 @@ public class AgentSessionImpl implements AgentSession {
         request.setRequestType(runContext.getRequestType());
         request.copyOptionsFrom(runContext.getOptionsSnapshot());
         request.setAvailableTools(runContext.getAvailableTools());
+        request.setClientMcpServers(runContext.getClientMcpServers());
         request.setRequestedSkillNames(runContext.getSkillSupply().requestedSkillNames());
         request.setClientSkillPackages(runContext.getSkillSupply().packages());
         agent.getRequestDefaults().applyTo(request);
@@ -1400,7 +1420,8 @@ public class AgentSessionImpl implements AgentSession {
         request.setExecutionMode("start");
         prepareNewStart(request);
         request.setRunId(newId());
-        request.setMessageId(newId());
+        // Fresh run: no upstream message exists, so message_id must stay unset.
+        request.setMessageId(null);
         request.setSubscriptionId(newId());
         pendingToolResults.clear();
         runContext.begin(request);
@@ -1415,6 +1436,22 @@ public class AgentSessionImpl implements AgentSession {
         releaseResumeLease();
         approvalBroker.denyAll("Execution requires user resume");
         notifyStreamClose("Execution requires user resume");
+        completionLatch.countDown();
+        sessionManager.detachSession(sessionId, this);
+    }
+
+    /**
+     * Finalize a user pause once the server confirms the durable checkpoint (status "paused"
+     * from the control response, or the checkpoint-created stream event after "pause_requested").
+     * Must be called under executionLock. Unfinished calls are marked cancelled by the server at
+     * the pause checkpoint; in-flight tools must stop and their late results must not be reported.
+     */
+    private void finalizeUserPause() {
+        state.set(SessionState.PAUSED);
+        releaseResumeLease();
+        toolCancellation.cancel();
+        closeLocalResources();
+        notifyStreamClose("Paused");
         completionLatch.countDown();
         sessionManager.detachSession(sessionId, this);
     }
@@ -1619,12 +1656,15 @@ public class AgentSessionImpl implements AgentSession {
         }
 
         if (event.isUserPauseCheckpoint()) {
-            // 本地暂停进行中时由 pause() 自己落地，避免重复通知
             synchronized (executionLock) {
                 SessionState current = state.get();
-                if (current != SessionState.PAUSING && current != SessionState.PAUSED
+                if (current == SessionState.PAUSING) {
+                    // pause() 已受理（pause_requested），服务端检查点在此落地：终态化 PAUSED
+                    runContext.update(event);
+                    finalizeUserPause();
+                } else if (current != SessionState.PAUSED
                         && current != SessionState.CANCELLED && current != SessionState.INTERRUPTED) {
-                    // 服务端在暂停检查点把未完成的调用标记为取消，执行中的工具须停止
+                    // 观察端/远端发起的暂停：服务端在暂停检查点把未完成的调用标记为取消
                     toolCancellation.cancel();
                     pauseForUser(generation);
                 }

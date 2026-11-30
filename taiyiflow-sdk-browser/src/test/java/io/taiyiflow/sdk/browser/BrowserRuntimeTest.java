@@ -109,6 +109,57 @@ class BrowserRuntimeTest {
     }
 
     @Test
+    void remoteConnectionFailureRedactsEndpointOriginAndHeaderInErrorAndCause() {
+        // R5 AD 对照：连接失败错误与 cause 链都不得泄漏 endpoint（含 token query）与 header 密钥；
+        // Playwright 错误可能以规范化 origin（无 query）形式内嵌 endpoint，须一并脱敏。
+        String token = "cdp-token-" + java.util.UUID.randomUUID();
+        String header = "Bearer header-" + java.util.UUID.randomUUID();
+        PluginManager plugins = new PluginManager();
+        BrowserRuntime runtime = BrowserToolProvider.register(plugins, restClient(),
+                BrowserSettings.builder().mode(BrowserSettings.Mode.REMOTE_CDP)
+                        // 端口 1 无监听，触发真实 connectOverCDP 失败
+                        .remoteEndpoint("http://127.0.0.1:1/devtools?token=" + token)
+                        .remoteHeader("Authorization", header)
+                        .actionTimeout(Duration.ofSeconds(5)).build());
+        try {
+            ToolResult result = plugins.execute(context("flow-a", "session-remote-fail"),
+                    new ToolCall("1", "taiyiflow-in-chrome__tabs_create",
+                            MAPPER.createObjectNode().put("url", "about:blank")));
+            assertFalse(result.isSuccess());
+            String error = result.getError();
+            assertTrue(error.contains("[redacted-endpoint]"), error);
+            assertFalse(error.contains(token), error);
+            assertFalse(error.contains(header), error);
+            assertFalse(error.contains("127.0.0.1:1"), error);
+        } finally {
+            if (runtime != null) runtime.close();
+        }
+    }
+
+    @Test
+    void remoteConnectionFailureEntersBackoffAndDoesNotSilentlyRetry() {
+        // R5 AD 对照：连接失败后 30s backoff 内再次调用必须显式报 backoff，不静默重连。
+        PluginManager plugins = new PluginManager();
+        BrowserRuntime runtime = BrowserToolProvider.register(plugins, restClient(),
+                BrowserSettings.builder().mode(BrowserSettings.Mode.REMOTE_CDP)
+                        .remoteEndpoint("http://127.0.0.1:1")
+                        .actionTimeout(Duration.ofSeconds(5)).build());
+        try {
+            ToolResult first = plugins.execute(context("flow-a", "session-backoff"),
+                    new ToolCall("1", "taiyiflow-in-chrome__tabs_create",
+                            MAPPER.createObjectNode().put("url", "about:blank")));
+            assertFalse(first.isSuccess());
+            ToolResult second = plugins.execute(context("flow-a", "session-backoff"),
+                    new ToolCall("2", "taiyiflow-in-chrome__tabs_create",
+                            MAPPER.createObjectNode().put("url", "about:blank")));
+            assertFalse(second.isSuccess());
+            assertTrue(second.getError().contains("backoff"), second::getError);
+        } finally {
+            if (runtime != null) runtime.close();
+        }
+    }
+
+    @Test
     void sessionCloseNotificationIsRegisteredForOwnedPageCleanup() {
         PluginManager plugins = new PluginManager();
         BrowserRuntime runtime = BrowserToolProvider.register(plugins, restClient(),
@@ -133,8 +184,9 @@ class BrowserRuntimeTest {
         List<String> understandingPrompts = new java.util.concurrent.CopyOnWriteArrayList<>();
         server.createContext("/api/v1/config", exchange -> respond(exchange, 200,
                 "{\"image_flow_id\":\"image-flow\",\"max_file_size_upload\":1}"));
+        // Backend UploadFileResponse serializes camelCase flowId (Pydantic alias).
         server.createContext("/api/v1/agents/upload/business-flow", exchange -> respond(exchange, 200,
-                "{\"flow_id\":\"business-flow\",\"file_path\":\"/uploads/test.png\"}"));
+                "{\"flowId\":\"business-flow\",\"file_path\":\"/uploads/test.png\"}"));
         server.createContext("/api/v1/run/image-flow", exchange -> {
             understandingPrompts.add(MAPPER.readTree(exchange.getRequestBody()).path("input_value").asText());
             respond(exchange, 202, "{\"task_id\":\"task-image-1\",\"status\":\"pending\"}");

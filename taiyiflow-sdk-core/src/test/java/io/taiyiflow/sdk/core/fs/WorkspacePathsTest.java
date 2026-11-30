@@ -23,6 +23,18 @@ class WorkspacePathsTest {
     }
 
     @Test
+    void firstWriteIntoFreshWorkspaceWithMissingSubdirectoriesIsAllowed() throws Exception {
+        Path workspace = WorkspacePaths.sessionWorkspace(tempDir, "flow", "fresh");
+        // .snz1dp/browser does not exist yet: nearest existing ancestor is the workspace root.
+        Path resolved = WorkspacePaths.resolveForWrite(workspace, ".snz1dp/browser/shot.png");
+        assertTrue(resolved.startsWith(workspace.toRealPath()));
+        Files.writeString(resolved, "png");
+        assertEquals("png", Files.readString(resolved));
+        // Root itself is still not a writable file target.
+        assertThrows(Exception.class, () -> WorkspacePaths.resolveForWrite(workspace, "."));
+    }
+
+    @Test
     void symbolicLinkEscapeIsRejectedBeforeCreatingDirectories() throws Exception {
         Path workspace = WorkspacePaths.sessionWorkspace(tempDir, "flow", "one");
         Path outside = Files.createDirectory(tempDir.resolve("outside"));

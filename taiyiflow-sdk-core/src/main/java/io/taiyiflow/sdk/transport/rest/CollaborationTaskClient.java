@@ -47,6 +47,30 @@ public class CollaborationTaskClient {
         return rest.patch(taskPath(taskId), payload);
     }
 
+    /**
+     * R5 缺陷修复（D-STATE）：平台任务状态机为 dispatched → acknowledged → running → success，
+     * 带 expected_version 时严格校验流转，dispatched 不能直接跳 running（409）。
+     * worker 收到派发后须先回报 acknowledged，再回报 running。
+     */
+    public JsonNode acknowledged(String taskId, Long expectedVersion) throws Exception {
+        ObjectNode payload = MAPPER.createObjectNode().put("status", "acknowledged");
+        putVersion(payload, expectedVersion);
+        return rest.patch(taskPath(taskId), payload);
+    }
+
+    /**
+     * R5 缺陷修复（D-STATE）：running 状态下的进度回报只更新 status_payload，不带 status 字段。
+     * 平台不允许 running → running 流转（409）；不带 status 时跳过流转校验，仅推进 version 与进度。
+     */
+    public JsonNode progress(String taskId, JsonNode progress, Long expectedVersion) throws Exception {
+        ObjectNode payload = MAPPER.createObjectNode();
+        if (progress != null && !progress.isNull()) {
+            payload.set("status_payload", objectPayload(progress, "progress"));
+        }
+        putVersion(payload, expectedVersion);
+        return rest.patch(taskPath(taskId), payload);
+    }
+
     public JsonNode success(String taskId, Object result) throws Exception {
         return success(taskId, result, null);
     }

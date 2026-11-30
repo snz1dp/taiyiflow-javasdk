@@ -46,7 +46,12 @@ public final class WorkspacePaths {
                 throw new SecurityException("Path has no existing workspace ancestor");
             }
         }
-        requireContained(realRoot, existingAncestor.toRealPath());
+        // The nearest existing ancestor may legitimately be the workspace root itself
+        // (e.g. first write into a fresh session workspace); only reject escapes.
+        Path realAncestor = existingAncestor.toRealPath();
+        if (!realAncestor.startsWith(realRoot)) {
+            throw new SecurityException("Path escapes the configured workspace");
+        }
         Files.createDirectories(parent);
         Path realParent = parent.toRealPath();
         requireContained(realRoot, realParent);

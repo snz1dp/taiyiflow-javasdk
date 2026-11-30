@@ -459,6 +459,45 @@ class ToolDispatcherTest {
     }
 
     @Test
+    void capabilitySnapshotAcceptsClientFormOfBareLocalToolName() {
+        // Backend client_tool events carry the bare local name (load_client_mcp_tool_meta),
+        // while the first-frame available_tools snapshot carries c_local_{tool}
+        // (ToolCatalog.clientToolNames). The two forms must be treated as equivalent.
+        PluginManager pm = new PluginManager();
+        AtomicInteger executions = new AtomicInteger();
+        pm.register("r5_long_probe", call -> {
+            executions.incrementAndGet();
+            return ToolResult.success(call.getId(), mapper.createObjectNode().put("elapsed_ms", 20000));
+        });
+        ToolDispatcher dispatcher = new ToolDispatcher(pm, List.of(), List.of());
+        ToolExecutionContext context = ToolExecutionContext.builder("flow", "s-1")
+                .requestMode("agent")
+                .allowedTools(Set.of("c_local_r5_long_probe"))
+                .build();
+
+        ToolResult result = dispatcher.dispatch(context, makeCall("r5_long_probe"));
+
+        assertTrue(result.isSuccess(), "bare local name must match c_local_ snapshot entry: " + result.getError());
+        assertEquals(1, executions.get());
+    }
+
+    @Test
+    void capabilitySnapshotStillRejectsUnrelatedClientFormNames() {
+        PluginManager pm = new PluginManager();
+        pm.register("other_tool", call -> ToolResult.success(call.getId(), mapper.createObjectNode()));
+        ToolDispatcher dispatcher = new ToolDispatcher(pm, List.of(), List.of());
+        ToolExecutionContext context = ToolExecutionContext.builder("flow", "s-1")
+                .requestMode("agent")
+                .allowedTools(Set.of("c_local_search"))
+                .build();
+
+        ToolResult denied = dispatcher.dispatch(context, makeCall("other_tool"));
+
+        assertFalse(denied.isSuccess());
+        assertTrue(denied.getError().contains("capability snapshot"));
+    }
+
+    @Test
     void askAndPlanModesRejectMutatingToolsBeforeExecution() {
         PluginManager pm = new PluginManager();
         AtomicInteger executions = new AtomicInteger();

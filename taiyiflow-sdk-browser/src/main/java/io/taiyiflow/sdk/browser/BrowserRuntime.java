@@ -65,7 +65,6 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private Playwright playwright;
     private Browser browser;
-    private boolean remoteDisconnected;
     private long nextConnectionAttempt;
 
     BrowserRuntime(BrowserSettings settings, RestClient restClient) {
@@ -523,16 +522,12 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
             if (!existing.valid || browser == null || !browser.isConnected()) {
                 sessions.remove(key);
                 closeQuietly(existing.context);
-                if (settings.getMode() == BrowserSettings.Mode.REMOTE_CDP) {
-                    remoteDisconnected = true;
-                }
             } else {
                 return existing;
             }
         }
         if (!create) return null;
         ensureBrowser();
-        remoteDisconnected = false;
         BrowserContext browserContext = browser.newContext(new Browser.NewContextOptions().setViewportSize(1280, 720));
         browserContext.setDefaultTimeout(timeoutMillis());
         browserContext.route("**/*", route -> {
@@ -569,16 +564,18 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
             Browser connectedBrowser = browser;
             browser.onDisconnected(ignored -> {
                 if (browser != connectedBrowser) return;
-                remoteDisconnected = settings.getMode() == BrowserSettings.Mode.REMOTE_CDP;
                 nextConnectionAttempt = System.nanoTime() + Duration.ofSeconds(30).toNanos();
                 sessions.values().forEach(session -> session.valid = false);
             });
             nextConnectionAttempt = 0;
         } catch (Exception exception) {
             nextConnectionAttempt = now + Duration.ofSeconds(30).toNanos();
+            // Keep the cause for diagnosability but redact it: Playwright connection errors may
+            // embed the endpoint (including token query) or Authorization header values.
             throw new IllegalStateException(settings.getMode() == BrowserSettings.Mode.REMOTE_CDP
-                    ? "Unable to connect to remote Chromium at " + settings.redactedRemoteHost()
-                    : "Unable to start fixed local Chromium", null);
+                    ? "Unable to connect to remote Chromium at [redacted-endpoint]"
+                    : "Unable to start fixed local Chromium",
+                    new IllegalStateException(safeError(exception)));
         }
     }
 
@@ -731,7 +728,13 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
 
     private String safeError(Throwable throwable) {
         String message = throwable.getMessage() == null ? throwable.getClass().getSimpleName() : throwable.getMessage();
-        if (settings.remoteEndpoint() != null) message = message.replace(settings.remoteEndpoint(), "[redacted-endpoint]");
+        if (settings.remoteEndpoint() != null) {
+            message = message.replace(settings.remoteEndpoint(), "[redacted-endpoint]");
+            // Playwright errors may embed the endpoint in normalized form (e.g. trailing slash
+            // or ws:// rewritten form); redact the scheme://host:port origin as well.
+            String origin = settings.redactedRemoteHost();
+            if (!origin.isBlank()) message = message.replace(origin, "[redacted-endpoint]");
+        }
         for (String secret : settings.remoteHeaders().values()) {
             if (secret != null && !secret.isBlank()) message = message.replace(secret, "[redacted-header]");
         }
