@@ -272,6 +272,21 @@ public class TaiyiAgent {
         return new io.taiyiflow.sdk.transport.rest.ToolCallRecordClient(restClient);
     }
 
+    /** Logged-in user operations on suspended tool calls (query / backfill / approval vote). */
+    public io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient suspendedToolCalls() {
+        return new io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient(restClient);
+    }
+
+    /**
+     * External-system backfill client (result-token / service-account channels).
+     * The service-account channel reuses this agent's credential supplier; the
+     * result token is passed per call and never held by the client.
+     */
+    public io.taiyiflow.sdk.transport.rest.ExternalToolResultClient externalToolResults() {
+        return new io.taiyiflow.sdk.transport.rest.ExternalToolResultClient(
+                baseUrl, accessToken, requestTimeout);
+    }
+
     public io.taiyiflow.sdk.transport.rest.NotificationClient notifications() {
         return new io.taiyiflow.sdk.transport.rest.NotificationClient(restClient);
     }

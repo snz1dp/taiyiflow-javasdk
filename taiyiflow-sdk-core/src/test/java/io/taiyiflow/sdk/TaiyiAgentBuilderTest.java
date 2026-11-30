@@ -322,4 +322,13 @@ class TaiyiAgentBuilderTest {
         assertEquals("custom-id", session.getSessionId());
         agent.shutdown();
     }
+
+    @Test
+    void suspendedToolCallFacadesAreExposed() {
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl("http://x").apiKey("k").flowId("f").build();
+        assertNotNull(agent.suspendedToolCalls());
+        assertNotNull(agent.externalToolResults());
+        agent.shutdown();
+    }
 }

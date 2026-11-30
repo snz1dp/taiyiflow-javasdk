@@ -82,6 +82,15 @@ public class RestClient {
         return sendJson(path, "POST", jsonBody(body), "application/json");
     }
 
+    /**
+     * POST with additional per-request headers (e.g. X-Taiyi-Result-Token for external
+     * tool result submission). Extra headers never enter the shared credential supplier;
+     * callers must keep one-shot secrets out of logs and exception text.
+     */
+    public JsonNode post(String path, JsonNode body, Map<String, String> extraHeaders) throws Exception {
+        return sendJson(path, "POST", jsonBody(body), "application/json", extraHeaders);
+    }
+
     public JsonNode patch(String path, JsonNode body) throws Exception {
         return sendJson(path, "PATCH", jsonBody(body), "application/json");
     }
@@ -182,7 +191,13 @@ public class RestClient {
 
     private JsonNode sendJson(String path, String method, HttpRequest.BodyPublisher body, String contentType)
             throws Exception {
-        HttpResponse<String> response = send(path, method, body, contentType, HttpResponse.BodyHandlers.ofString());
+        return sendJson(path, method, body, contentType, Map.of());
+    }
+
+    private JsonNode sendJson(String path, String method, HttpRequest.BodyPublisher body, String contentType,
+                              Map<String, String> extraHeaders) throws Exception {
+        HttpResponse<String> response = send(path, method, body, contentType, HttpResponse.BodyHandlers.ofString(),
+                requestTimeout, true, extraHeaders);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RestException(response.statusCode(), response.body());
         }
@@ -214,6 +229,12 @@ public class RestClient {
     private <T> HttpResponse<T> send(String path, String method, HttpRequest.BodyPublisher body, String contentType,
                                      HttpResponse.BodyHandler<T> bodyHandler, Duration timeout,
                                      boolean authenticate) throws Exception {
+        return send(path, method, body, contentType, bodyHandler, timeout, authenticate, Map.of());
+    }
+
+    private <T> HttpResponse<T> send(String path, String method, HttpRequest.BodyPublisher body, String contentType,
+                                     HttpResponse.BodyHandler<T> bodyHandler, Duration timeout,
+                                     boolean authenticate, Map<String, String> extraHeaders) throws Exception {
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + path))
                 .timeout(timeout == null ? requestTimeout : timeout)
@@ -224,6 +245,13 @@ public class RestClient {
                 requestBuilder.header("Authorization", "Bearer " + token);
             }
             credentialHeaders.forEach(requestBuilder::header);
+        }
+        if (extraHeaders != null) {
+            extraHeaders.forEach((name, value) -> {
+                if (name != null && !name.isBlank() && value != null) {
+                    requestBuilder.header(name, value);
+                }
+            });
         }
         if (contentType != null) {
             requestBuilder.header("Content-Type", contentType);
