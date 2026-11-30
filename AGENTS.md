@@ -91,7 +91,11 @@ taiyiflow-javasdk/
 
 - `.github/prompts/plan-taiyiflowJavaSdk.prompt.md` — 初始规划（Phase A–F 已完成）
 - `.github/prompts/plan-taiyiflowJavaSdk-roadmap.prompt.md` — 后续运行时实施唯一权威总计划：协议纠偏、执行控制、数字人形态与运行时增强（Phase G–Z 已完成）
-- `.github/prompts/plan-taiyiflowJavaSdk-capability-alignment.prompt.md` — Electron 后台能力对齐独立计划：默认 Flow、Flow Metadata、媒体理解、浏览器与 SKILL 供应（Phase AA–AG SDK 侧完成；差距闭环 Phase AH–AL SDK 侧完成，真实验收均待执行，决策点 10–16 已定案）
+- `.github/prompts/plan-taiyiflowJavaSdk-capability-alignment.prompt.md` — Electron 后台能力对齐独立计划：默认 Flow、Flow Metadata、媒体理解、浏览器与 SKILL 供应（Phase AA–AG SDK 侧完成；差距闭环 Phase AH–AL SDK 侧完成，决策点 10–16 已定案；AA/AB/AC/AF/AD/AG 真实验收已于 2026-11-29 通过，AH–AL 真实验收待执行）
+- `.github/prompts/acceptance-taiyiflowJavaSdk-r4-real-platform.prompt.md` — R4 真实平台验收报告（2026-11-29）：41 项通过；修复 h2c 升级、上传契约、新工作区首写、message_id 伪造 4 个缺陷
+- `.github/prompts/plan-taiyiflowJavaSdk-r5-boundary-acceptance.prompt.md` — R5 遗留边界验收计划（AD 远程 CDP / AG 容器形态 / AH–AL）：批次 1+2 已完成，批次 3–5 待执行；决策 D1–D4 已定案
+- `.github/prompts/acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md` — R5 批次 2 容器化验收报告（2026-11-29，Podman）：CT-1~8 + D2 Chromium 变体通过；修复 D-WS/D-URL/D-STATE/D2-lib/D2-gson 5 个缺陷
+- `.github/prompts/acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md` — R5 批次 1 远程 CDP 验收报告（2026-11-29）：CDP-1~9 全过；safeError origin/cause 链脱敏加固；全仓 286 项 + 真实 IT 3 项全过
 - `.github/prompts/review-taiyiflowJavaSdk-capability-gap.prompt.md` — 能力差距审查报告（2026-11-19 审查 + 11-21 复核）：差异清单行动 #1–#21 已落入对齐计划 Phase AH–AL，非实施计划
 - `.github/prompts/proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md` — 跨 SDK 安全对齐提案（H1 READONLY 白名单化 / M2 高危守卫补 find/git alias 盲区）：源自 Python SDK 14.3 审计决策 Q13，2026-11-29 提交，**待决策（D1/D2/D3）**，定案后 Python 按 P4 模式跟随
 

@@ -2,7 +2,7 @@
 
 > **文档定位**：本提案由 Python SDK 仓（`../taiyiflow-pythonsdk`）14.3 安全审计（决策 Q13，方案 B，2026-11-29 定案）产出，编号沿用该审计的 **H1 / M2**，与本仓 gap-remediation 计划的 R1–R4/M1–M4 编号无关。两项缺口经三方（Java / Python / Electron）代码复核与离线实测确认为 **Java 与 Python 共有**，按 Python 权威计划 P4 决策「Java 刻意严于 Electron 的加固项全部跟随、偏差不在 Python 单独实施」的镜像原则，提交 Java 仓定案；Java 定案并实施后 Python 按同一语义跟随，避免两侧各自演化出第三套权限语义。
 >
-> **状态**：提案待决策（D1/D2/D3，见 §四）。本文档不构成"能力已实现"的说明。
+> **状态**：已定案、部分实施（2026-11-29）。D1/D2/D3 经用户确认按推荐 **A/A/A** 定案（见 §四决策记录）；Python 仓已按 P4 模式先行跟随实施完成（全量 892 passed，Ruff/Mypy strict 全绿，闭环记录见其权威计划 §14.3「H1/M2 跟随实施」）；**Java 侧代码实施尚未落地**（§三步骤 2/3），Electron M2 同步待桌面团队排期。本文档不构成 Java 侧"能力已实现"的说明。
 >
 > **基线**：Java `fc769db`（main，2026-11-29 复核，已含缺口整改与授权到期增强，两项缺口在该基线仍存在）；Python `872e73f`（14.3 定向加固完成后）；Electron `src-electron/agent-runtime/security.js`（READONLY 白名单与守卫现状）。
 >
@@ -139,10 +139,10 @@ DENY: 检测到脚本语言递归删除目录，已拦截。 | python -c 'import
 
 | 步骤 | 内容 | 预估 |
 |------|------|------|
-| 1 | D1/D2/D3 定案（本仓维护者） | — |
-| 2 | M2 守卫补盲 + 测试（无兼容性破坏，可先行） | 0.5–1 天 |
-| 3 | H1 白名单化 + ToolCatalog 同步 + run_subtask 入黑名单 + 测试 + 文档/CHANGELOG | 1–2 天 |
-| 4 | Python 仓跟随实施（P4 模式，独立提交） | 0.5–1 天 |
+| 1 | D1/D2/D3 定案（本仓维护者） | ✅ 2026-11-29 按推荐 A/A/A 定案（用户确认） |
+| 2 | M2 守卫补盲 + 测试（无兼容性破坏，可先行） | 0.5–1 天（Java 待实施） |
+| 3 | H1 白名单化 + ToolCatalog 同步 + run_subtask 入黑名单 + 测试 + 文档/CHANGELOG | 1–2 天（Java 待实施） |
+| 4 | Python 仓跟随实施（P4 模式，独立提交） | ✅ 2026-11-29 完成（先行落地，892 passed 门禁全绿） |
 | 5 | Electron 侧 M2 同步（桌面团队，按本提案 deny 矩阵） | 桌面团队排期 |
 
 M2 与 H1 相互独立，可分批合入；H1 属破坏性收紧，建议随 minor 版本并在 CHANGELOG 标注迁移指引。
@@ -156,6 +156,8 @@ M2 与 H1 相互独立，可分批合入；H1 属破坏性收紧，建议随 min
 | D1 | H1 修复范围 | A：READONLY 白名单化（isMutating 保留）；B：仅补 run_subtask | **A**。B 不解决默认 fail-open 主缺口 |
 | D2 | M2 find 判定粒度 | A：`-exec`/`-delete` 一律 DENY；B：提取子命令/路径按现有高危集合判定 | **A**（保守）。静态判定 find 谓词作用域不可靠，误杀可由显式 allow 规则豁免 |
 | D3 | READONLY 白名单 DENY 与显式 allow 规则的优先级 | A：规则 allow 可豁免（DENY 判定置于规则匹配后）；B：白名单绝对优先 | **A**。保留使用方逃生通道，与现有规则引擎语义一致；规则本身是显式受信配置 |
+
+**决策记录（2026-11-29）**：D1=A、D2=A、D3=A，均按推荐方案定案，决策人为用户（root，经 Python 仓会话确认）。Python 仓同日先行跟随实施（P4 模式）：`hooks.py` 新增 `READONLY_TOOLS`（19 项，按 Python 实际注册只读工具收编）与 `PermissionPolicy.is_read_only()`、`MUTATING_TOOLS` 补 `run_subtask`、gate 白名单 DENY 置于显式 allow 规则之后、工具目录 READONLY 过滤同步；`command_guard.py` 新增 `_indirect_execution_message`（find `-exec/-execdir/-ok/-okdir` 与 `-delete` 一律 DENY；git `-c`/`--config-env` 可执行配置键 DENY，`!` alias 体递归复查；eval/env -S 嵌套联动）。Java 实施时按同一语义落地（白名单按 Java 实际注册工具收编，允许两仓名单存在工具集差异），落地后回填本节与 §六。
 
 ---
 
@@ -172,11 +174,11 @@ M2 与 H1 相互独立，可分批合入；H1 属破坏性收紧，建议随 min
 
 ## 六、完成定义
 
-1. D1/D2/D3 定案记录回填本文档（含日期与决策人）。
-2. Java 代码 + 测试落地，`./mvnw test` 全绿，`PermissionGate` 偏差注释与用户文档同步。
-3. Python 跟随实施完成并在其权威计划 §14.3 回填闭环；SECURITY.md 对应边界声明撤销。
-4. Electron M2 同步状态单独跟踪（不阻塞 Java/Python 闭环，但须登记）。
-5. 本提案状态由"待决策"更新为"已实施/部分实施"，不得以本地测试替代真实验收表述。
+1. ✅ D1/D2/D3 定案记录回填本文档（2026-11-29，用户确认，A/A/A，见 §四决策记录）。
+2. ⬜ Java 代码 + 测试落地，`./mvnw test` 全绿，`PermissionGate` 偏差注释与用户文档同步。
+3. ✅ Python 跟随实施完成并在其权威计划 §14.3 回填闭环（2026-11-29，「H1/M2 跟随实施」小节）；SECURITY.md 对应边界声明已撤销并移入保护清单。
+4. ⬜ Electron M2 同步状态单独跟踪（不阻塞 Java/Python 闭环，但须登记）。
+5. ✅ 本提案状态已更新为"已定案、部分实施"；Java 落地后更新为"已实施"，不得以本地测试替代真实验收表述。
 
 ---
 

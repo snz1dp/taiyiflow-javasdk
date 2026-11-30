@@ -535,13 +535,13 @@ Electron 主进程与 Web 两条实现、`taiyiflow-dev` 的 AgentService 共同
 
 | 阶段 | 当前状态 | 说明 |
 |------|----------|------|
-| Phase AA | SDK 侧完成 | 默认 Flow、Flow Metadata、首帧工具清单与非流式运行底座已实现并有协议/集成测试 |
-| Phase AB | SDK 侧完成 | 四类媒体理解与截图理解公共服务已实现；真实媒体与理解 Flow 待环境验收 |
-| Phase AC | SDK 侧完成 | 本地 Chromium 无头浏览器及安全/资源测试已实现；真实 Chromium 待环境验收 |
-| Phase AD | SDK 侧完成 | 标准远程 CDP、归属与断连语义已实现；真实外部浏览器待环境验收 |
+| Phase AA | SDK 侧完成，真实验收通过（2026-11-29） | 默认 Flow、Flow Metadata、首帧工具清单与非流式运行底座已实现并有协议/集成测试；R4 真实平台 CFG/META 6 项通过（见 acceptance-taiyiflowJavaSdk-r4-real-platform.prompt.md） |
+| Phase AB | SDK 侧完成，真实验收通过（2026-11-29） | 四类媒体理解与截图理解公共服务已实现；R4 真实媒体（PNG/MP3/MP4/PDF）上传+真实理解 Flow 运行 6 项通过，负例拒绝验证通过；修复上传 query session_id 与 camelCase flowId 契约缺陷 |
+| Phase AC | SDK 侧完成，真实验收通过（2026-11-29，本地 Chromium） | 本地 Chromium 无头浏览器及安全/资源测试已实现；R4 真实 Chromium 9 项通过（含截图理解走真实 image flow、私网拦截、Chromium-only 显式拒绝）；修复全新工作区首次写入越界误判 |
+| Phase AD | **真实验收通过（2026-11-29）** | 标准远程 CDP、归属与断连语义已实现；R5 批次 1 以真实外部 Chromium（chromium-1255，端口 9333，预置 2 外部标签）验收 CDP-1~9 全过（报告：`acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md`）；加固 safeError origin 脱敏 + cause 链脱敏，清理死字段 remoteDisconnected，补 2 项对照单测，全仓 286 项 + 真实 IT 3 项全过 |
 | Phase AE | SDK 侧完成 | Schedule/session/todo/别名与可选 ask_user SPI 已落地 |
-| Phase AF | SDK 侧完成 | SKILL 发现、首帧供应、恢复快照、按需加载、管理同步与安全边界已落地 |
-| Phase AG | SDK 侧完成，真实验收待执行 | worker/starter 装配、可选依赖隔离、Docker、12 个示例与文档已落地；全仓测试/打包通过 |
+| Phase AF | SDK 侧完成，真实验收通过（2026-11-29） | SKILL 发现、首帧供应、恢复快照、按需加载、管理同步与安全边界已落地；R4 SK1–6 通过（本地+19 平台技能供应、真实会话首帧、模型按技能回复口令）；修复新执行伪造 message_id 缺陷 |
+| Phase AG | **真实验收通过（2026-11-29，Podman 替代口径 D1）** | worker/starter 装配、可选依赖隔离、Docker、12 个示例与文档已落地；R5 批次 2 容器化验收 CT-1~8 + D2 Chromium 变体全过（报告：`acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md`），修复 D-WS/D-URL/D-STATE/D2-lib/D2-gson 5 个真实缺陷；Docker 专有编排不在本机验收范围 |
 | Phase AH | SDK 侧完成，真实验收待执行 | ChatRequest 12 字段补齐并有后端字符串对照单测；RequestDefaults（决策点 10/14：chat/chat、auto-loop 显式 false、image AUTO）、retry/repeat/自动重启快照复用、client_instructions 加载器（显式目录、256KB/1MB 限长、相对路径披露）、ModelsClient/SessionGroupClient、Builder/worker.yml/starter 三层入口与文档已落地；全仓测试通过。knowledge-scopes/knowledge-docs 三层配置入口已于 AL 补齐；真实 Flow 行为验证待执行 |
 | Phase AI | SDK 侧完成，真实验收待执行 | watchdog 三层可配（决策点 11：idle 1200s、工具期自动推导 ≥31min）、ToolCallRecordClient+PlatformResultReconciler 死信对账闭环、notification.v1 最小实现+REST 兜底（决策点 12）、agent_loop.resume.v1 事件族与 worker 恢复链路（CLI 隧道显式排除）、子任务取消契约（pending-cancel 登记、竞态三查、迟到结果短路、轮询可中断、禁发起方 PATCH 终态）；单测与八处文档已同步，全仓测试通过。真实平台通知/跨实例恢复/长时长工具验收待执行 |
 | Phase AJ | SDK 侧完成，真实验收待执行 | 恢复并行化（per-checkpoint 租约锁、60s 建流超时、connection.ready 先补传再单飞并行恢复轮、MANUAL 同样生效）、回调补偿口径（400 不重试/tool_call_paused 丢弃）、AUTO 高危守卫与 opaque 命令策略（显式 deny/ask 先于豁免）、审批超时显式 timeout≠DENY、PermissionGate 细粒度（规则/类别/写确认/浏览器模式，PermissionResult reason 回传，三层配置一致，规则防篡改，OS 沙盒差异文档化）；单测与七处文档已同步，core/worker/collaboration/plugins 全绿。真实高危命令矩阵与跨实例恢复验收待执行 |
@@ -551,6 +551,12 @@ Electron 主进程与 Web 两条实现、`taiyiflow-dev` 的 AgentService 共同
 2026-11-14 已按用户指令完成 AA–AG 实施，不再处于方案待批准状态。本地 mock、HTTP/SSE 集成和单元测试只证明 SDK 侧行为；第五节真实环境验收第 1–9 项仍是发布前待办，不得以全仓测试或打包成功替代。
 
 2026-11-21 依据 `review-taiyiflowJavaSdk-capability-gap.prompt.md`（§十一 复核记录）新增 Phase AH–AL，覆盖差距报告行动清单 #1–#21；复核确认后端 Agent 协议面自 11-19 后稳定，新增缺口以 Electron 行为演进（子任务取消契约、并行 resume、审批/高危守卫语义）与 Java 侧查实缺陷（watchdog 超时冲突、白板技能未过滤）为主。AH、AI、AJ、AK、AL 已于 2026-11-21 SDK 侧完成（真实验收待执行）；决策点 10–16 已于 2026-11-21 逐项确认全部定案（采纳建议默认值，旧决策点 7 随 15 定案），引用处已全文同步；真实环境验收对 AH–AL 同样适用。
+
+2026-11-29 R4 真实平台验收完成（报告：`acceptance-taiyiflowJavaSdk-r4-real-platform.prompt.md`）：AA/AB/AC（本地 Chromium）/AF 及通用安全边界共 41 项全部通过；验收发现并修复 4 个 SDK 真实缺陷——① JDK HttpClient 默认 h2c 升级被 uvicorn 拒绝（五处传输层固定 HTTP/1.1）；② 上传 session_id 应为 query 参数且响应为 camelCase flowId（FileClient 契约修正）；③ 全新工作区首次写入被 WorkspacePaths 误判越界；④ 新执行伪造 message_id（后端语义为已存在上游消息 ID，chat/retry/repeat/自动重启不再补造）。均补对照单测，全仓测试通过。AD（远程 CDP）、AG（Docker/worker 形态）及 AH–AL 的真实验收仍待执行。
+
+2026-11-29 R5 批次 2（AG 容器形态）真实验收完成（报告：`acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md`）：Podman 5.6.0 替代 Docker（决策 D1），CT-1~8 + D2 Chromium 变体全过；修复 5 个真实缺陷（协同 WS 经网关须 Bearer 头、base-url 须为网关前缀、任务状态机 dispatched→acknowledged→running→success 对齐、Chromium 变体 playwright/gson jar 保留）。
+
+2026-11-29 R5 批次 1（AD 远程 CDP）真实验收完成（报告：`acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md`）：真实外部 Chromium（chromium-1255，端口 9333，预置 2 外部标签）CDP-1~9 全过；加固 safeError origin 规范化脱敏与连接失败 cause 链脱敏、清理死字段 remoteDisconnected，补 2 项对照单测；全仓 286 项单测 + 真实 Chromium/CDP IT 3 项全过。AH–AL 真实验收（R5 批次 3–5）待执行。
 
 ## 十二、实施缺陷审查与修复记录（2026-11-21）
 
