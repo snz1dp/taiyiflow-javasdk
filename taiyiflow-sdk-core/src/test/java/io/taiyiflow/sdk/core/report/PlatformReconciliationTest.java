@@ -143,6 +143,67 @@ class PlatformReconciliationTest {
         assertEquals(List.of("call-2"), replayedCallIds(resumed));
     }
 
+    @Test
+    void suspendDeclarationDeadLetterResolvedOnlyWhenPlatformAcceptedIt() throws Exception {
+        InMemoryReportOutbox outbox = new InMemoryReportOutbox();
+        ObjectNode suspendPayload = payload("call-1");
+        suspendPayload.remove("success");
+        suspendPayload.remove("result");
+        suspendPayload.set("suspend", MAPPER.createObjectNode().put("response", "waiting"));
+        ReportOutbox.Entry entry = outbox.put(ReportOutbox.client(suspendPayload));
+        outbox.markDeadLetter(entry.getId(), "http-500");
+        ClientToolResultAdapter adapter = new ClientToolResultAdapter(
+                new io.taiyiflow.sdk.transport.rest.RestClient("http://localhost", "key", Duration.ofSeconds(1)),
+                outbox, ignored -> { }, 0, Duration.ZERO);
+
+        // waiting_result means the declaration never landed: keep the dead-letter.
+        assertEquals(0, adapter.reconcileDeadLetters(records(Map.of("call-1", record("waiting_result")))));
+        assertEquals(ReportOutbox.Status.DEAD_LETTER, outbox.find(entry.getId()).orElseThrow().getStatus());
+
+        // waiting proves the platform accepted the declaration; the final result arrives
+        // through the external channel, so the declaration entry is closed, not replayed.
+        assertEquals(1, adapter.reconcileDeadLetters(records(Map.of("call-1", record("waiting")))));
+        assertTrue(outbox.listAll().isEmpty());
+    }
+
+    @Test
+    void suspendDeclarationDeadLetterKeptWhenPlatformStateUnknown() throws Exception {
+        InMemoryReportOutbox outbox = new InMemoryReportOutbox();
+        ObjectNode suspendPayload = payload("call-1");
+        suspendPayload.set("suspend", MAPPER.createObjectNode().put("response", "waiting"));
+        ReportOutbox.Entry entry = outbox.put(ReportOutbox.client(suspendPayload));
+        outbox.markDeadLetter(entry.getId(), "http-500");
+        ClientToolResultAdapter adapter = new ClientToolResultAdapter(
+                new io.taiyiflow.sdk.transport.rest.RestClient("http://localhost", "key", Duration.ofSeconds(1)),
+                outbox, ignored -> { }, 0, Duration.ZERO);
+
+        assertEquals(0, adapter.reconcileDeadLetters(records(Map.of())));
+        assertTrue(outbox.find(entry.getId()).isPresent());
+        assertEquals(0, adapter.reconcileDeadLetters(failingRecords()));
+        assertTrue(outbox.find(entry.getId()).isPresent());
+    }
+
+    @Test
+    void checkpointSubmissionNeverIncludesSuspendDeclarations() throws Exception {
+        InMemoryReportOutbox outbox = new InMemoryReportOutbox();
+        CheckpointToolResultsAdapter adapter = new CheckpointToolResultsAdapter(outbox);
+        ResumableCheckpoint checkpoint = checkpoint();
+        checkpoint.setWaitingCallIds(List.of("call-1", "call-2"));
+        ObjectNode suspended = payload("call-1");
+        suspended.remove("success");
+        suspended.set("suspend", MAPPER.createObjectNode().put("response", "waiting"));
+        Map<String, ObjectNode> pending = new LinkedHashMap<>();
+        pending.put("call-1", suspended);
+        pending.put("call-2", checkpointResult("call-2"));
+
+        CheckpointToolResultsAdapter.Prepared prepared = adapter.prepare(
+                checkpoint, "flow-1", "session-1", pending);
+
+        // Only the real final result of call-2 is submitted; the suspend declaration of
+        // call-1 stays on the client/call/result channel and is never replayed as a result.
+        assertEquals(List.of("call-2"), replayedCallIds(prepared));
+    }
+
     private static List<String> replayedCallIds(CheckpointToolResultsAdapter.Prepared prepared) {
         List<String> callIds = new java.util.ArrayList<>();
         prepared.toolResults().forEach(node -> callIds.add(node.path("call_id").asText()));

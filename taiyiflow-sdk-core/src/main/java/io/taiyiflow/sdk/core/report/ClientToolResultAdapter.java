@@ -77,6 +77,8 @@ public final class ClientToolResultAdapter {
     /**
      * Resolve dead-letter entries against platform tool call records (restart reconciliation).
      * Received or pause-frozen entries are deleted; unknown states are kept and never replayed.
+     * Suspend declarations are never reconciled away: a waiting record proves the platform
+     * accepted the declaration, and the final result arrives through the external channel.
      */
     public int reconcileDeadLetters(ToolCallRecordClient records) {
         PlatformResultReconciler reconciler = new PlatformResultReconciler(records);
@@ -86,7 +88,11 @@ public final class ClientToolResultAdapter {
                     || entry.getStatus() != ReportOutbox.Status.DEAD_LETTER) {
                 continue;
             }
-            if (reconciler.classifyClientPayload(entry.getPayload()) == PlatformResultReconciler.Verdict.UNKNOWN) {
+            if (isSuspendDeclaration(entry.getPayload())) {
+                if (!reconciler.suspendAccepted(entry.getPayload())) {
+                    continue;
+                }
+            } else if (reconciler.classifyClientPayload(entry.getPayload()) == PlatformResultReconciler.Verdict.UNKNOWN) {
                 continue;
             }
             try {
@@ -97,6 +103,10 @@ public final class ClientToolResultAdapter {
             }
         }
         return resolved;
+    }
+
+    private static boolean isSuspendDeclaration(com.fasterxml.jackson.databind.JsonNode payload) {
+        return payload != null && payload.hasNonNull("suspend");
     }
 
     private void flush(boolean force) {

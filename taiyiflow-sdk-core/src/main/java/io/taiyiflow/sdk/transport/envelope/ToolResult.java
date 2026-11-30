@@ -1,10 +1,17 @@
 package io.taiyiflow.sdk.transport.envelope;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /**
  * Result of a tool call execution.
+ *
+ * <p>A non-null {@link #getSuspend() suspend} declares the call suspended (accepted,
+ * awaiting an external final result). Mirrors backend {@code MCPClientCallResult}:
+ * when suspend is present, success/result/error_message are ignored by the platform,
+ * and the SDK omits them from the wire payload.
  */
 public class ToolResult {
 
@@ -19,6 +26,10 @@ public class ToolResult {
 
     @JsonProperty("error")
     private String error;
+
+    @JsonProperty("suspend")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ToolSuspendPayload suspend;
 
     public ToolResult() {
     }
@@ -36,6 +47,21 @@ public class ToolResult {
         r.toolCallId = toolCallId;
         r.success = false;
         r.error = error;
+        return r;
+    }
+
+    /**
+     * Declare the call suspended: the tool has been accepted and waits for an external
+     * final result (approval, human input, third-party callback). The platform freezes
+     * the agent loop at a tool_suspend checkpoint; success/result/error are not sent.
+     */
+    public static ToolResult suspend(String toolCallId, ToolSuspendPayload suspend) {
+        if (suspend == null) {
+            throw new IllegalArgumentException("suspend payload must not be null");
+        }
+        ToolResult r = new ToolResult();
+        r.toolCallId = toolCallId;
+        r.suspend = suspend;
         return r;
     }
 
@@ -71,9 +97,24 @@ public class ToolResult {
         this.error = error;
     }
 
+    public ToolSuspendPayload getSuspend() {
+        return suspend;
+    }
+
+    public void setSuspend(ToolSuspendPayload suspend) {
+        this.suspend = suspend;
+    }
+
+    @JsonIgnore
+    public boolean isSuspended() {
+        return suspend != null;
+    }
+
     @Override
     public String toString() {
+        // Suspend result may embed result_token; render the redacted payload form only.
         return "ToolResult{toolCallId='" + toolCallId + "', success=" + success +
-               ", result=" + result + ", error='" + error + "'}";
+               ", result=" + (suspend != null ? "<suspended>" : result) +
+               ", error='" + error + "', suspend=" + suspend + "}";
     }
 }

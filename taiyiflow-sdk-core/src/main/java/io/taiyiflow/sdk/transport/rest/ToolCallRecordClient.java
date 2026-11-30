@@ -73,6 +73,16 @@ public class ToolCallRecordClient {
             return "client_offline".equals(status);
         }
 
+        /**
+         * The platform accepted a suspend declaration (waiting/uncertain), or the call
+         * has since reached a terminal state. Used only to reconcile suspend-declaration
+         * dead-letters; a waiting record never proves a final result was received.
+         */
+        public boolean suspendAccepted() {
+            return "waiting".equals(status) || "uncertain".equals(status)
+                    || resultReceived() || "cancelled".equals(status);
+        }
+
         public static Record from(JsonNode node) {
             return new Record(
                     text(node, "id"), text(node, "call_id"),

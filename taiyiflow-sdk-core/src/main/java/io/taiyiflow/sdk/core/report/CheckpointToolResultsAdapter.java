@@ -51,7 +51,9 @@ public final class CheckpointToolResultsAdapter {
         ArrayNode results = MAPPER.createArrayNode();
         for (String callId : callIds) {
             ObjectNode pending = pendingResults.get(callId);
-            if (pending != null) {
+            // Suspend declarations are not final results: they travel only through the
+            // client/call/result channel and must never enter resume.tool_results.
+            if (pending != null && !pending.hasNonNull("suspend")) {
                 results.add(CanonicalJson.canonical(pending));
             }
         }
@@ -81,7 +83,9 @@ public final class CheckpointToolResultsAdapter {
         ArrayNode results = MAPPER.createArrayNode();
         for (String callId : callIds) {
             ObjectNode pending = pendingResults.get(callId);
-            if (pending != null) {
+            // Suspend declarations are not final results: they travel only through the
+            // client/call/result channel and must never enter resume.tool_results.
+            if (pending != null && !pending.hasNonNull("suspend")) {
                 results.add(CanonicalJson.canonical(pending));
             }
         }

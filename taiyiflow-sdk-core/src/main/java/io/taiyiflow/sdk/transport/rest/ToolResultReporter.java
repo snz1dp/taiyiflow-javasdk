@@ -95,6 +95,12 @@ public final class ToolResultReporter {
         putText(payload, "message_id", call.getMessageId());
         putText(payload, "run_id", call.getRunId());
         putText(payload, "call_id", call.getId());
+        if (result.isSuspended()) {
+            // Backend MCPClientCallResult: suspend present → success/result/error_message
+            // are ignored; omit them entirely so the wire contract stays unambiguous.
+            payload.set("suspend", suspendNode(result.getSuspend()));
+            return payload;
+        }
         payload.put("success", result.isSuccess());
         if (result.getResult() == null) {
             payload.putNull("result");
@@ -103,6 +109,21 @@ public final class ToolResultReporter {
         }
         putText(payload, "error_message", result.getError());
         return payload;
+    }
+
+    /** ToolSuspendPayload is extra="forbid" on the backend: emit only non-null fields. */
+    private static ObjectNode suspendNode(io.taiyiflow.sdk.transport.envelope.ToolSuspendPayload suspend) {
+        ObjectNode node = mapper.createObjectNode();
+        if (suspend.getResult() != null) {
+            node.set("result", suspend.getResult());
+        }
+        if (suspend.getResponse() != null) {
+            node.put("response", suspend.getResponse());
+        }
+        if (suspend.getDeadline() != null) {
+            node.put("deadline", suspend.getDeadline());
+        }
+        return node;
     }
 
     private static void putText(ObjectNode payload, String field, String value) {

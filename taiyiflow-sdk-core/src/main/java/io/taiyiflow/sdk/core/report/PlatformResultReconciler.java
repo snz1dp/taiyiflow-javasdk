@@ -81,6 +81,32 @@ public final class PlatformResultReconciler {
         return classify(flowId, sessionId, runId, Map.of(messageId, Set.of(callId)));
     }
 
+    /**
+     * Whether the platform already accepted a suspend declaration for this payload
+     * (record status waiting/uncertain, or a terminal state proving later resolution).
+     * A waiting record is NOT a final result: the declaration itself was received and
+     * must not be re-posted; the final result arrives through the external channel.
+     */
+    public boolean suspendAccepted(JsonNode payload) {
+        String flowId = payload.path("flow_id").asText(null);
+        String sessionId = payload.path("session_id").asText(null);
+        String runId = payload.path("run_id").asText(null);
+        String messageId = payload.path("message_id").asText(null);
+        String callId = payload.path("call_id").asText(null);
+        if (flowId == null || sessionId == null || runId == null || messageId == null || callId == null) {
+            return false;
+        }
+        Map<String, ToolCallRecordClient.Record> byCallId;
+        try {
+            byCallId = records.byCallId(flowId, sessionId, messageId, runId, true);
+        } catch (Exception exception) {
+            log.debug("Tool call record query failed for message {}; keeping suspend entry unresolved", messageId);
+            return false;
+        }
+        ToolCallRecordClient.Record record = byCallId.get(callId);
+        return record != null && record.suspendAccepted();
+    }
+
     /** Classify a CHECKPOINT_TOOL_RESULTS payload (array of canonical tool results). */
     public Verdict classifyCheckpointPayload(JsonNode results, String flowId, String sessionId, String runId) {
         return classify(flowId, sessionId, runId, groupByMessage(results));
