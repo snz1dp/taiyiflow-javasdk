@@ -83,4 +83,84 @@ class RunContextTest {
         assertEquals(4, context.getCheckpointVersion());
         assertTrue(context.isPersisted());
     }
+
+    // ---- TS-B: waiting/uncertain call tracking (missed-checkpoint-event fallback) ----
+
+    private RunContext startedContext() {
+        RunContext context = new RunContext();
+        ChatRequest request = new ChatRequest("hello", "session-1");
+        request.setRunId("run-1");
+        context.begin(request);
+        return context;
+    }
+
+    private StreamEvent toolCallStatus(String callId, String status) throws Exception {
+        return new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"tool_call_status\",\"run_id\":\"run-1\",\"tool_call\":"
+                        + "{\"call_id\":\"" + callId + "\",\"status\":\"" + status + "\"}}"));
+    }
+
+    @Test
+    void tracksSuspendedCallsFromToolCallStatus() throws Exception {
+        RunContext context = startedContext();
+        assertFalse(context.hasOutstandingSuspensions());
+
+        context.update(toolCallStatus("c-1", "waiting"));
+        context.update(toolCallStatus("c-2", "uncertain"));
+
+        assertEquals(List.of("c-1"), context.getWaitingCallIds());
+        assertEquals(List.of("c-2"), context.getUncertainCallIds());
+        assertTrue(context.hasOutstandingSuspensions());
+    }
+
+    @Test
+    void resolvedStatusRemovesOutstandingSuspension() throws Exception {
+        RunContext context = startedContext();
+        context.update(toolCallStatus("c-1", "waiting"));
+        context.update(toolCallStatus("c-1", "success"));
+        assertFalse(context.hasOutstandingSuspensions());
+        assertEquals(List.of(), context.getWaitingCallIds());
+
+        context.update(toolCallStatus("c-2", "uncertain"));
+        context.update(toolCallStatus("c-2", "error"));
+        assertFalse(context.hasOutstandingSuspensions());
+    }
+
+    @Test
+    void agentLoopWaitingReplacesCallIdSets() throws Exception {
+        RunContext context = startedContext();
+        context.update(toolCallStatus("c-old", "waiting"));
+
+        context.update(new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"agent_loop_waiting\",\"run_id\":\"run-1\",\"checkpoint_id\":\"cp-1\","
+                        + "\"run_status\":\"waiting\",\"waiting_call_ids\":[\"c-1\",\"c-2\"],"
+                        + "\"uncertain_call_ids\":[\"c-3\"]}")));
+
+        assertEquals(List.of("c-1", "c-2"), context.getWaitingCallIds());
+        assertEquals(List.of("c-3"), context.getUncertainCallIds());
+        assertEquals("cp-1", context.getCheckpointId());
+    }
+
+    @Test
+    void eventsFromAnotherRunDoNotPolluteSuspensions() throws Exception {
+        RunContext context = startedContext();
+        context.update(new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"tool_call_status\",\"run_id\":\"run-other\",\"tool_call\":"
+                        + "{\"call_id\":\"c-x\",\"status\":\"waiting\"}}")));
+        assertFalse(context.hasOutstandingSuspensions());
+    }
+
+    @Test
+    void beginResetsSuspensions() throws Exception {
+        RunContext context = startedContext();
+        context.update(toolCallStatus("c-1", "waiting"));
+        assertTrue(context.hasOutstandingSuspensions());
+
+        ChatRequest next = new ChatRequest("again", "session-1");
+        next.setRunId("run-2");
+        context.begin(next);
+        assertFalse(context.hasOutstandingSuspensions());
+        assertEquals(List.of(), context.getWaitingCallIds());
+        assertEquals(List.of(), context.getUncertainCallIds());
+    }
 }

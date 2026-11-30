@@ -16,6 +16,13 @@ public enum SessionState {
     PAUSING,
     /** Execution paused at a server-side checkpoint */
     PAUSED,
+    /**
+     * Execution frozen at a tool-suspend checkpoint: waiting for external tool results.
+     * Unlike {@link #PAUSED} the wake-up source is the platform (checkpoint becomes ready and
+     * a resume notification arrives), unfinished tool calls are NOT cancelled, and late tool
+     * results remain reportable.
+     */
+    WAITING,
     /** Resume stream is being established */
     RESUMING,
     /** Session cancelled on the server */
@@ -29,5 +36,14 @@ public enum SessionState {
     /** Session was interrupted */
     INTERRUPTED,
     /** Session failed with error */
-    ERROR
+    ERROR;
+
+    /**
+     * Durable server-side freeze shared by PAUSED (user resume required) and WAITING
+     * (external tool results pending): await() returns, stream close/error handlers exit
+     * early, and the session still occupies an execution slot.
+     */
+    public boolean isFrozen() {
+        return this == PAUSED || this == WAITING;
+    }
 }

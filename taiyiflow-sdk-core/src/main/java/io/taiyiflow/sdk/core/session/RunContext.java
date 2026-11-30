@@ -33,6 +33,10 @@ public class RunContext {
     private ChatRequest optionsSnapshot;
     private long recoveryGeneration;
     private boolean persisted;
+    // Calls observed as explicitly suspended (tool_call_status status=waiting) or listed by an
+    // agent_loop_waiting event; used as the missed-checkpoint-event fallback at stream close.
+    private final Set<String> waitingCallIds = new LinkedHashSet<>();
+    private final Set<String> uncertainCallIds = new LinkedHashSet<>();
 
     public synchronized void begin(ChatRequest request) {
         runId = request.getRunId();
@@ -52,6 +56,8 @@ public class RunContext {
         optionsSnapshot = new ChatRequest();
         optionsSnapshot.copyOptionsFrom(request);
         persisted = false;
+        waitingCallIds.clear();
+        uncertainCallIds.clear();
     }
 
     public synchronized void update(StreamEvent event) {
@@ -83,6 +89,75 @@ public class RunContext {
         if (version != null && version.canConvertToInt()) {
             checkpointVersion = version.intValue();
         }
+        if (event.isToolCallStatus()) {
+            JsonNode toolCall = data.get("tool_call");
+            if (toolCall != null && toolCall.isObject()) {
+                String callId = text(toolCall, "call_id");
+                String status = text(toolCall, "status");
+                if (callId != null) {
+                    if ("waiting".equals(status)) {
+                        waitingCallIds.add(callId);
+                    } else if ("uncertain".equals(status)) {
+                        uncertainCallIds.add(callId);
+                    } else if (status != null) {
+                        // Any other status (success/error/cancelled/...) resolves the wait.
+                        waitingCallIds.remove(callId);
+                        uncertainCallIds.remove(callId);
+                    }
+                }
+            }
+        } else if (event.isAgentLoopWaiting()) {
+            replaceIds(waitingCallIds, data.get("waiting_call_ids"));
+            replaceIds(uncertainCallIds, data.get("uncertain_call_ids"));
+        }
+    }
+
+    private static void replaceIds(Set<String> target, JsonNode array) {
+        if (array == null || !array.isArray()) {
+            return;
+        }
+        target.clear();
+        for (JsonNode item : array) {
+            if (item.isTextual() && !item.asText().isBlank()) {
+                target.add(item.asText());
+            }
+        }
+    }
+
+    /** Calls observed as explicitly suspended and not yet resolved by a later status event. */
+    public synchronized List<String> getWaitingCallIds() {
+        return List.copyOf(waitingCallIds);
+    }
+
+    /** Calls whose side effects may have happened but whose result is unknown. */
+    public synchronized List<String> getUncertainCallIds() {
+        return List.copyOf(uncertainCallIds);
+    }
+
+    /** True when any suspended/uncertain call is still outstanding for this run. */
+    public synchronized boolean hasOutstandingSuspensions() {
+        return !waitingCallIds.isEmpty() || !uncertainCallIds.isEmpty();
+    }
+
+    /**
+     * Restart reconciliation of a platform-confirmed waiting freeze: the run identity and the
+     * waiting call ids come from a trusted platform query (tool-calls/waiting), not from a
+     * replayed local declaration. Only valid while no run identity is known locally.
+     */
+    public synchronized boolean adoptWaitingRun(String runId, List<String> waitingCallIds) {
+        if (this.runId != null || runId == null || runId.isBlank()) {
+            return false;
+        }
+        this.runId = runId;
+        this.waitingCallIds.clear();
+        if (waitingCallIds != null) {
+            for (String callId : waitingCallIds) {
+                if (callId != null && !callId.isBlank()) {
+                    this.waitingCallIds.add(callId);
+                }
+            }
+        }
+        return true;
     }
 
     public synchronized boolean update(AgentLoopControlResult result, long expectedGeneration) {

@@ -226,7 +226,7 @@ class AgentSessionRecoveryTest {
         streamBehaviors.add((exchange, request) -> complete(exchange));
         checkpointResponse = """
                 [{"id":"checkpoint-2","session_id":"session-1","run_id":"run-1",
-                  "status":"waiting","version":4,"waiting_call_ids":["call-1"]}]
+                  "status":"ready","version":4}]
                 """;
         sessionResponse = """
                 {"run_status":"running","executing":true,"executing_run_id":"run-1"}
@@ -239,6 +239,29 @@ class AgentSessionRecoveryTest {
         assertEquals("resume", streamRequests.get(1).required("execution_mode").asText());
         assertEquals("checkpoint-2", streamRequests.get(1).required("checkpoint_id").asText());
         assertFalse(streamRequests.get(1).has("tool_results"));
+    }
+
+    @Test
+    void autoReconnectHoldsWaitingCheckpointWithoutResume() throws Exception {
+        // TS-B: a checkpoint still waiting for external tool results must NOT be resumed
+        // (backend answers agent_loop_waiting + close; state unknown, no replay). The session
+        // lands WAITING and the platform drives the wake-up once the checkpoint becomes ready.
+        streamBehaviors.add(this::initialRunAndEof);
+        checkpointResponse = """
+                [{"id":"checkpoint-2","session_id":"session-1","run_id":"run-1",
+                  "status":"waiting","version":4,"waiting_call_ids":["call-1"]}]
+                """;
+        sessionResponse = """
+                {"run_status":"waiting","executing":false}
+                """;
+        agent = newAgent(RecoveryPolicy.AUTO, 2);
+
+        AgentSession session = agent.newSession("session-1").chat("hello");
+
+        assertTrue(session.await(Duration.ofSeconds(5)));
+        assertEquals(SessionState.WAITING, session.getState());
+        assertEquals(1, streamRequests.size());
+        assertEquals("checkpoint-2", session.getRunContext().getCheckpointId());
     }
 
     @Test

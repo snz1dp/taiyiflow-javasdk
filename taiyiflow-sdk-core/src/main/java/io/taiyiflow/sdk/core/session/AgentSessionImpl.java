@@ -31,6 +31,7 @@ import io.taiyiflow.sdk.transport.envelope.LicenseExpiredException;
 import io.taiyiflow.sdk.transport.envelope.ResumableCheckpoint;
 import io.taiyiflow.sdk.transport.envelope.StreamEvent;
 import io.taiyiflow.sdk.transport.envelope.ToolCall;
+import io.taiyiflow.sdk.transport.envelope.ToolCallStatus;
 import io.taiyiflow.sdk.transport.envelope.ToolResult;
 import io.taiyiflow.sdk.transport.rest.RestClient;
 import io.taiyiflow.sdk.transport.rest.ToolResultReporter;
@@ -220,6 +221,25 @@ public class AgentSessionImpl implements AgentSession {
     }
 
     @Override
+    public AgentSession attachWaiting(String runId, java.util.List<String> waitingCallIds) {
+        synchronized (executionLock) {
+            SessionState current = state.get();
+            if (current != SessionState.IDLE) {
+                throw new IllegalStateException("Waiting adoption requires a fresh session: " + current);
+            }
+            if (!runContext.adoptWaitingRun(runId, waitingCallIds)) {
+                throw new IllegalStateException("A run identity is already known; cannot adopt waiting run");
+            }
+            // Passive freeze: no stream, no replay. The platform resume notification (ready
+            // checkpoint) drives resume(checkpoint) later; cancel() still reaches the server.
+            completionLatch = new CountDownLatch(1);
+            sessionManager.registerSession(this);
+            state.set(SessionState.WAITING);
+            return this;
+        }
+    }
+
+    @Override
     public AgentSession resume() {
         synchronized (executionLock) {
             SessionState previous = requireRecoverableState();
@@ -265,11 +285,11 @@ public class AgentSessionImpl implements AgentSession {
     public AgentSession repeat() {
         synchronized (executionLock) {
             SessionState previous = requireRestartableState(true);
-            if (previous == SessionState.PAUSED) {
+            if (previous.isFrozen()) {
                 try {
                     cancel();
                 } catch (Exception e) {
-                    throw new IllegalStateException("Failed to cancel paused run before repeat", e);
+                    throw new IllegalStateException("Failed to cancel frozen run before repeat", e);
                 }
                 previous = state.get();
             }
@@ -287,11 +307,11 @@ public class AgentSessionImpl implements AgentSession {
         return approvalBroker.deny(toolCallId, reason);
     }
 
-    private SessionState requireRestartableState(boolean allowPaused) {
+    private SessionState requireRestartableState(boolean allowFrozen) {
         SessionState current = state.get();
         boolean allowed = current == SessionState.DONE || current == SessionState.ERROR
                 || current == SessionState.CANCELLED || current == SessionState.DISCONNECTED
-                || (allowPaused && current == SessionState.PAUSED);
+                || (allowFrozen && current.isFrozen());
         if (!allowed) {
             throw new IllegalStateException("Session cannot start a new run: " + current);
         }
@@ -419,7 +439,7 @@ public class AgentSessionImpl implements AgentSession {
 
     private SessionState requireRecoverableState() {
         SessionState current = state.get();
-        if (current != SessionState.PAUSED && current != SessionState.DISCONNECTED
+        if (!current.isFrozen() && current != SessionState.DISCONNECTED
                 && current != SessionState.ERROR) {
             throw new IllegalStateException("Session cannot be recovered: " + current);
         }
@@ -429,7 +449,7 @@ public class AgentSessionImpl implements AgentSession {
     /** A specific checkpoint carries the full run identity, so a fresh session may adopt it. */
     private SessionState requireCheckpointResumeState() {
         SessionState current = state.get();
-        if (current != SessionState.IDLE && current != SessionState.PAUSED
+        if (current != SessionState.IDLE && !current.isFrozen()
                 && current != SessionState.DISCONNECTED && current != SessionState.ERROR) {
             throw new IllegalStateException("Session cannot be recovered: " + current);
         }
@@ -754,7 +774,7 @@ public class AgentSessionImpl implements AgentSession {
         toolCancellation.cancel();
         SessionState current = state.get();
         if (current == SessionState.DONE || current == SessionState.ERROR
-                || current == SessionState.CANCELLED || current == SessionState.PAUSED) {
+                || current == SessionState.CANCELLED || current.isFrozen()) {
             return;
         }
         log.info("Interrupting session: {}", sessionId);
@@ -818,7 +838,7 @@ public class AgentSessionImpl implements AgentSession {
     }
 
     private static boolean isCancellable(SessionState current) {
-        return isPausable(current) || current == SessionState.PAUSING || current == SessionState.PAUSED
+        return isPausable(current) || current == SessionState.PAUSING || current.isFrozen()
                 || current == SessionState.RESUMING || current == SessionState.DISCONNECTED
                 || current == SessionState.RESTARTING;
     }
@@ -1031,6 +1051,19 @@ public class AgentSessionImpl implements AgentSession {
                     handleStreamClose(generation, item.closeReason());
                 }
                 if (item.isTerminal()) {
+                    if (state.get().isFrozen()) {
+                        // A tool-suspend freeze keeps unfinished calls alive: tool events that
+                        // arrived between the freeze and the terminal close must still execute
+                        // and report (late results stay reportable). Drain them before exiting.
+                        SessionEventQueue.Item pending;
+                        while ((pending = queue.poll()) != null) {
+                            StreamEvent event = pending.event();
+                            if (event != null
+                                    && (event.isClientTool() || event.isMcpTool() || event.isBuiltIn())) {
+                                handleClientToolEvent(generation, event, dispatcher, resultReporter);
+                            }
+                        }
+                    }
                     return;
                 }
             }
@@ -1144,7 +1177,7 @@ public class AgentSessionImpl implements AgentSession {
         }
         SessionState current = state.get();
         if (current == SessionState.INTERRUPTED || current == SessionState.CANCELLED
-                || current == SessionState.PAUSED
+                || current.isFrozen()
                 || current == SessionState.DISCONNECTED || current == SessionState.DONE
                 || current == SessionState.ERROR) {
             return;
@@ -1155,6 +1188,13 @@ public class AgentSessionImpl implements AgentSession {
             // accepted, so the durable pause is confirmed by this close: finalize PAUSED instead
             // of misreading it as normal completion.
             finalizeUserPause();
+            return;
+        }
+        if (serverCloseReceived && runContext.hasOutstandingSuspensions()) {
+            // Missed-event fallback: the checkpoint-created event may be lost (cross-instance
+            // publish failure), but tool_call_status / agent_loop_waiting already proved the run
+            // is frozen waiting for external results. Never misread this close as DONE.
+            finalizeToolSuspend();
             return;
         }
         log.info("Session {} stream closed: {}", sessionId, reason);
@@ -1183,7 +1223,7 @@ public class AgentSessionImpl implements AgentSession {
         failResumeSubmission(error);
         SessionState current = state.get();
         if (current == SessionState.INTERRUPTED || current == SessionState.CANCELLED
-                || current == SessionState.PAUSED
+                || current.isFrozen()
                 || current == SessionState.DISCONNECTED || current == SessionState.DONE
                 || current == SessionState.ERROR) {
             return;
@@ -1201,7 +1241,7 @@ public class AgentSessionImpl implements AgentSession {
             return;
         }
         SessionState current = state.get();
-        if (current == SessionState.PAUSED
+        if (current.isFrozen()
                 || current == SessionState.INTERRUPTED || current == SessionState.CANCELLED
                 || current == SessionState.DONE || current == SessionState.ERROR
                 || !state.compareAndSet(current, SessionState.DISCONNECTED)) {
@@ -1286,6 +1326,11 @@ public class AgentSessionImpl implements AgentSession {
                         if (checkpoint.isRequiresUserResume()) {
                             runContext.update(checkpoint, disconnectedGeneration);
                             pauseForUser(disconnectedGeneration);
+                        } else if (isWaitingCheckpoint(checkpoint)) {
+                            // Still waiting for external tool results: never resume or replay;
+                            // the platform drives the wake-up once the checkpoint becomes ready.
+                            runContext.update(checkpoint, disconnectedGeneration);
+                            finalizeToolSuspend();
                         } else {
                             holdResumeLease(checkpoint.getId());
                             try {
@@ -1301,6 +1346,12 @@ public class AgentSessionImpl implements AgentSession {
                     }
 
                     String runStatus = text(session, "run_status");
+                    if ("waiting".equals(runStatus) && runContext.hasOutstandingSuspensions()) {
+                        // Waiting checkpoints are not listed by /checkpoints/resumable; the
+                        // session run_status plus observed suspensions prove the durable freeze.
+                        finalizeToolSuspend();
+                        return;
+                    }
                     if (runContext.getRunId() == null && session != null
                             && (session.path("executing").asBoolean(false)
                             || ACTIVE_RUN_STATUSES.contains(runStatus))) {
@@ -1385,6 +1436,17 @@ public class AgentSessionImpl implements AgentSession {
         return Set.of("ready", "paused", "waiting").contains(checkpoint.getStatus());
     }
 
+    /**
+     * A checkpoint still waiting for external tool results must not be resumed: the backend
+     * resume path answers such attempts with agent_loop_waiting + close, and replaying suspend
+     * declarations or submitting results blindly is forbidden (state unknown, no replay).
+     */
+    private static boolean isWaitingCheckpoint(ResumableCheckpoint checkpoint) {
+        return "waiting".equals(checkpoint.getStatus())
+                || !checkpoint.getWaitingCallIds().isEmpty()
+                || !checkpoint.getUncertainCallIds().isEmpty();
+    }
+
     private boolean canRestart(ResumableCheckpoint checkpoint) {
         if (!agent.isAutoRestartOnExecutionLoss() || runContext.getLastInputValue() == null
                 || toolExecutionObserved || !agent.getToolRuntime().isAutomaticRecoverySafe(sessionId)) {
@@ -1448,10 +1510,56 @@ public class AgentSessionImpl implements AgentSession {
      */
     private void finalizeUserPause() {
         state.set(SessionState.PAUSED);
-        releaseResumeLease();
         toolCancellation.cancel();
         closeLocalResources();
-        notifyStreamClose("Paused");
+        finalizeFrozen("Paused");
+    }
+
+    /**
+     * Finalize a tool-suspend freeze (checkpoint pause_reason=tool_suspend, status waiting).
+     * Must be called under executionLock. Unlike a user pause the server keeps unfinished calls
+     * alive: in-flight tools are NOT cancelled, the result report channel stays usable for late
+     * results, and the platform drives the wake-up once external results make the checkpoint
+     * ready. Only the (already server-closed) stream resources are torn down.
+     * <p>
+     * The event loop is intentionally NOT cancelled here: the server may still deliver tool
+     * events after the freeze event on the same stream (unfinished calls stay alive), and those
+     * late events must still execute and report. The loop exits on its own at the terminal
+     * close/error item, which handleStreamClose/handleStreamError early-return for WAITING.
+     */
+    private void finalizeToolSuspend() {
+        state.set(SessionState.WAITING);
+        stopStreamWatchdog();
+        closeTransportOnly();
+        finalizeFrozen("Waiting for external tool results");
+    }
+
+    /**
+     * Tear down only the transport (stream handle / SSE client / reader task) without touching
+     * the event queue or the event-loop task, so events already buffered or still arriving can
+     * be consumed. Used by the tool-suspend freeze where late tool events remain legitimate.
+     */
+    private void closeTransportOnly() {
+        StreamClient.StreamHandle handle = streamHandle;
+        if (handle != null) {
+            handle.abort();
+        }
+        SseStreamClient sse = sseClient;
+        if (sse != null) {
+            sse.close();
+        }
+        streamHandle = null;
+        sseClient = null;
+        Future<?> streamTask = runningTask;
+        if (streamTask != null) {
+            streamTask.cancel(true);
+        }
+    }
+
+    /** Shared tail of the durable frozen transitions (PAUSED / WAITING). */
+    private void finalizeFrozen(String reason) {
+        releaseResumeLease();
+        notifyStreamClose(reason);
         completionLatch.countDown();
         sessionManager.detachSession(sessionId, this);
     }
@@ -1655,6 +1763,31 @@ public class AgentSessionImpl implements AgentSession {
             }
         }
 
+        if (event.isToolSuspendCheckpoint()) {
+            synchronized (executionLock) {
+                SessionState current = state.get();
+                if (current != SessionState.WAITING && current != SessionState.PAUSED
+                        && current != SessionState.CANCELLED && current != SessionState.INTERRUPTED) {
+                    // 工具挂起冻结：服务端保留其余在途调用，不取消本地工具、保留迟到结果回传通道
+                    finalizeToolSuspend();
+                }
+            }
+            return;
+        }
+        if (event.isAgentLoopWaiting()) {
+            synchronized (executionLock) {
+                SessionState current = state.get();
+                if (current != SessionState.WAITING && current != SessionState.PAUSED
+                        && current != SessionState.CANCELLED && current != SessionState.INTERRUPTED) {
+                    // resume 触达仍在等待外部结果的检查点：服务端随后 close，落 WAITING 而非 DONE
+                    finalizeToolSuspend();
+                }
+            }
+            return;
+        }
+        if (event.isToolCallStatus()) {
+            notifyToolCallStatus(event);
+        }
         if (event.isUserPauseCheckpoint()) {
             synchronized (executionLock) {
                 SessionState current = state.get();
@@ -1662,7 +1795,7 @@ public class AgentSessionImpl implements AgentSession {
                     // pause() 已受理（pause_requested），服务端检查点在此落地：终态化 PAUSED
                     runContext.update(event);
                     finalizeUserPause();
-                } else if (current != SessionState.PAUSED
+                } else if (current != SessionState.PAUSED && current != SessionState.WAITING
                         && current != SessionState.CANCELLED && current != SessionState.INTERRUPTED) {
                     // 观察端/远端发起的暂停：服务端在暂停检查点把未完成的调用标记为取消
                     toolCancellation.cancel();
@@ -1697,6 +1830,20 @@ public class AgentSessionImpl implements AgentSession {
         }
     }
 
+    private void notifyToolCallStatus(StreamEvent event) {
+        ToolCallStatus status = event.getToolCallStatus();
+        if (status == null) {
+            return;
+        }
+        for (StreamHook hook : getStreamHooks()) {
+            try {
+                hook.onToolCallStatus(sessionId, status);
+            } catch (Exception e) {
+                log.warn("StreamHook.onToolCallStatus failed", e);
+            }
+        }
+    }
+
     private void handleClientToolEvent(long generation, StreamEvent event, ToolDispatcher dispatcher,
                                        ToolResultReporter resultReporter) {
         SessionState current = state.get();
@@ -1704,7 +1851,12 @@ public class AgentSessionImpl implements AgentSession {
                 || current == SessionState.CANCELLED || current == SessionState.INTERRUPTED) {
             return;
         }
-        state.set(SessionState.TOOL_CALLING);
+        // WAITING 不在此列：tool_suspend 冻结保留其余在途调用，新到/迟到的工具事件仍执行并回传。
+        // 冻结期间不改写状态（WAITING 是持久事实，不能被 TOOL_CALLING→STREAMING 覆盖）。
+        boolean frozen = current.isFrozen();
+        if (!frozen) {
+            state.set(SessionState.TOOL_CALLING);
+        }
         toolExecutionObserved = true;
         onStreamToolStarted();
         try {
@@ -1720,7 +1872,8 @@ public class AgentSessionImpl implements AgentSession {
                     .build();
             ToolResult result = dispatcher.dispatch(context, call);
             // Late results after abort/pause must not drive a terminated run; the server marks
-            // unfinished calls cancelled at its cancel/pause checkpoint.
+            // unfinished calls cancelled at its cancel/pause checkpoint. WAITING is exempt:
+            // a tool-suspend freeze keeps unfinished calls alive and late results reportable.
             SessionState afterDispatch = state.get();
             if (!isGenerationCurrent(generation) || toolCancellation.isCancellationRequested()
                     || afterDispatch == SessionState.PAUSING || afterDispatch == SessionState.PAUSED
@@ -1741,7 +1894,32 @@ public class AgentSessionImpl implements AgentSession {
             notifyStreamError(e);
         } finally {
             onStreamToolFinished();
-            state.compareAndSet(SessionState.TOOL_CALLING, SessionState.STREAMING);
+            if (!state.compareAndSet(SessionState.TOOL_CALLING, SessionState.STREAMING)
+                    && state.get() == SessionState.TOOL_CALLING) {
+                // The stream was already closed/frozen while this tool was still running:
+                // settle the durable state instead of leaving TOOL_CALLING behind.
+                synchronized (executionLock) {
+                    if (state.get() == SessionState.TOOL_CALLING) {
+                        settleAfterStreamClose();
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Settle the state when the stream ended while a tool was still executing. Mirrors the
+     * close-handler precedence: server close + accepted pause → PAUSED; server close +
+     * outstanding suspensions → WAITING (late results stay reportable); otherwise delegate
+     * to the normal close handling. Must be called under executionLock.
+     */
+    private void settleAfterStreamClose() {
+        if (serverCloseReceived && state.get() == SessionState.PAUSING) {
+            finalizeUserPause();
+        } else if (serverCloseReceived && runContext.hasOutstandingSuspensions()) {
+            finalizeToolSuspend();
+        } else {
+            handleStreamClose(runContext.getRecoveryGeneration(), "stream-closed-during-tool-execution");
         }
     }
 }

@@ -151,7 +151,7 @@ public class SessionManager {
                 || state == SessionState.STREAMING
                 || state == SessionState.TOOL_CALLING
                 || state == SessionState.PAUSING
-                || state == SessionState.PAUSED
+                || state.isFrozen()
                 || state == SessionState.RESUMING
                 || state == SessionState.RESTARTING;
     }

@@ -91,4 +91,116 @@ class StreamEventTest {
         assertNull(event.getMessageText());
         assertTrue(event.isMessage());
     }
+
+    // ---- TS-B: tool-suspend checkpoint / tool_call_status / agent_loop_waiting ----
+    // Payloads mirror the backend publishers verbatim:
+    //   checkpoint.py::_publish_checkpoint_created_event
+    //   events.py::publish_agent_loop_tool_call_status
+    //   process.py::_waiting_events (agent_loop_waiting)
+
+    private static final String TOOL_SUSPEND_CHECKPOINT_JSON =
+            "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_checkpoint_created\","
+                    + "\"session_id\":\"s-1\",\"run_id\":\"r-1\",\"flow_id\":\"f-1\","
+                    + "\"checkpoint_id\":\"cp-1\",\"checkpoint_status\":\"waiting\","
+                    + "\"pause_reason\":\"tool_suspend\",\"requires_user_resume\":false}}";
+
+    private static final String USER_PAUSE_CHECKPOINT_JSON =
+            "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_checkpoint_created\","
+                    + "\"session_id\":\"s-1\",\"run_id\":\"r-1\",\"flow_id\":\"f-1\","
+                    + "\"checkpoint_id\":\"cp-2\",\"checkpoint_status\":\"paused\","
+                    + "\"pause_reason\":\"user\",\"requires_user_resume\":true}}";
+
+    @Test
+    void toolSuspendCheckpointIsRecognizedAndNotUserPause() throws Exception {
+        StreamEvent event = mapper.readValue(TOOL_SUSPEND_CHECKPOINT_JSON, StreamEvent.class);
+        assertTrue(event.isCheckpointCreated());
+        assertTrue(event.isToolSuspendCheckpoint());
+        assertFalse(event.isUserPauseCheckpoint());
+        assertEquals("waiting", event.getCheckpointStatus());
+        assertEquals("tool_suspend", event.getPauseReason());
+        assertEquals("cp-1", event.getCheckpointId());
+    }
+
+    @Test
+    void userPauseCheckpointSemanticsUnchanged() throws Exception {
+        StreamEvent event = mapper.readValue(USER_PAUSE_CHECKPOINT_JSON, StreamEvent.class);
+        assertTrue(event.isUserPauseCheckpoint());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertEquals("paused", event.getCheckpointStatus());
+        assertEquals("user", event.getPauseReason());
+    }
+
+    @Test
+    void networkCheckpointIsNeitherUserPauseNorToolSuspend() throws Exception {
+        StreamEvent event = mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_checkpoint_created\","
+                        + "\"checkpoint_id\":\"cp-3\",\"checkpoint_status\":\"ready\","
+                        + "\"pause_reason\":\"network\",\"requires_user_resume\":false}}",
+                StreamEvent.class);
+        assertFalse(event.isUserPauseCheckpoint());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertEquals("network", event.getPauseReason());
+    }
+
+    @Test
+    void plainChunkIsNotAnyNamedEvent() throws Exception {
+        StreamEvent event = mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"chunk\":\"hi\"}}", StreamEvent.class);
+        assertFalse(event.isCheckpointCreated());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertFalse(event.isToolCallStatus());
+        assertFalse(event.isAgentLoopWaiting());
+        assertNull(event.getCheckpointStatus());
+        assertNull(event.getPauseReason());
+        assertNull(event.getCheckpointId());
+        assertNull(event.getToolCall());
+    }
+
+    @Test
+    void toolCallStatusEventExposesToolCallObject() throws Exception {
+        StreamEvent event = mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"name\":\"tool_call_status\",\"run_id\":\"r-1\","
+                        + "\"execution_attempt_id\":\"a-1\",\"tool_call\":{\"call_id\":\"c-1\","
+                        + "\"status\":\"waiting\",\"tool_name\":\"approve_me\"}}}",
+                StreamEvent.class);
+        assertTrue(event.isToolCallStatus());
+        assertFalse(event.isCheckpointCreated());
+        assertNotNull(event.getToolCall());
+        assertEquals("c-1", event.getToolCall().get("call_id").asText());
+        assertEquals("waiting", event.getToolCall().get("status").asText());
+    }
+
+    @Test
+    void agentLoopWaitingEventIsRecognized() throws Exception {
+        StreamEvent event = mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_waiting\",\"run_id\":\"r-1\","
+                        + "\"checkpoint_id\":\"cp-1\",\"run_status\":\"waiting\","
+                        + "\"waiting_call_ids\":[\"c-1\"],\"uncertain_call_ids\":[]}}",
+                StreamEvent.class);
+        assertTrue(event.isAgentLoopWaiting());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertEquals("cp-1", event.getCheckpointId());
+    }
+
+    @Test
+    void namedEventsRequireMessageEventType() throws Exception {
+        // Same data.name under a different event type must not match.
+        StreamEvent event = mapper.readValue(
+                "{\"event\":\"custom\",\"data\":{\"name\":\"agent_loop_checkpoint_created\","
+                        + "\"pause_reason\":\"tool_suspend\"}}",
+                StreamEvent.class);
+        assertFalse(event.isCheckpointCreated());
+        assertFalse(event.isToolSuspendCheckpoint());
+    }
+
+    @Test
+    void nullDataNamedHelpersAreSafe() {
+        StreamEvent event = new StreamEvent("message", null);
+        assertFalse(event.isCheckpointCreated());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertFalse(event.isToolCallStatus());
+        assertFalse(event.isAgentLoopWaiting());
+        assertNull(event.getCheckpointStatus());
+        assertNull(event.getToolCall());
+    }
 }

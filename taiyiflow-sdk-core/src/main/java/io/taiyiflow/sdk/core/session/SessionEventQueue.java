@@ -45,6 +45,10 @@ final class SessionEventQueue {
         return queue.take();
     }
 
+    Item poll() {
+        return queue.poll();
+    }
+
     void clear() {
         queue.clear();
     }

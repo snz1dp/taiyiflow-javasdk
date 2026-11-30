@@ -1,6 +1,7 @@
 package io.taiyiflow.sdk.hooks;
 
 import io.taiyiflow.sdk.transport.envelope.StreamEvent;
+import io.taiyiflow.sdk.transport.envelope.ToolCallStatus;
 
 /**
  * Hook for observing stream events.
@@ -24,6 +25,18 @@ public interface StreamHook {
      * @param event the stream event
      */
     default void onEvent(String sessionId, StreamEvent event) {
+    }
+
+    /**
+     * Called when a tool call record status change is observed
+     * ({@code tool_call_status} stream event), including explicit suspension
+     * ({@link ToolCallStatus#isSuspended()}) and approval tally updates.
+     * Observation only: submitting results or decisions must go through the platform clients.
+     *
+     * @param sessionId the session identifier
+     * @param status the tool call status snapshot (public suspend metadata, no credentials)
+     */
+    default void onToolCallStatus(String sessionId, ToolCallStatus status) {
     }
 
     /**

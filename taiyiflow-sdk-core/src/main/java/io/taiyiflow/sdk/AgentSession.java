@@ -71,6 +71,17 @@ public interface AgentSession {
     AgentSession attach();
 
     /**
+     * Adopt a platform-confirmed waiting freeze after a restart (TS-D reconciliation): the run
+     * is frozen on the platform with suspended tool calls. No execution is started locally and
+     * nothing is replayed; the session sits in WAITING until the platform resume notification
+     * arrives with a ready checkpoint. Only valid on a fresh session with no known run.
+     *
+     * @param runId the waiting run id reported by the platform
+     * @param waitingCallIds suspended call ids reported by the platform
+     */
+    AgentSession attachWaiting(String runId, java.util.List<String> waitingCallIds);
+
+    /**
      * Discover and resume the current resumable checkpoint.
      */
     AgentSession resume();
