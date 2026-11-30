@@ -3,6 +3,8 @@ target/
 dependency-reduced-pom.xml
 *.class
 *.jar
+# mvn dependency:build-classpath 临时输出
+cp.txt
 *.war
 *.ear
 .idea/

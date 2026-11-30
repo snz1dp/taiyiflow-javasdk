@@ -98,6 +98,7 @@ taiyiflow-javasdk/
 - `.github/prompts/acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md` — R5 批次 1 远程 CDP 验收报告（2026-11-29）：CDP-1~9 全过；safeError origin/cause 链脱敏加固；全仓 286 项 + 真实 IT 3 项全过
 - `.github/prompts/review-taiyiflowJavaSdk-capability-gap.prompt.md` — 能力差距审查报告（2026-11-19 审查 + 11-21 复核）：差异清单行动 #1–#21 已落入对齐计划 Phase AH–AL，非实施计划
 - `.github/prompts/proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md` — 跨 SDK 安全对齐提案（H1 READONLY 白名单化 / M2 高危守卫补 find/git alias 盲区）：源自 Python SDK 14.3 审计决策 Q13，2026-11-29 提交，**待决策（D1/D2/D3）**，定案后 Python 按 P4 模式跟随
+- `.github/prompts/plan-taiyiflowJavaSdk-tool-suspend-approval.prompt.md` — 工具挂起与外部审批对接计划（2026-11-30）：后端 SUSPEND→冻结→回填→恢复机制已逐行核实；差距 G1–G7（含 tool_suspend 冻结误判 DONE 的高危缺陷）；**Phase TS-A–TS-D 已完成、TS-E 示例已交付**（协议模型/挂起声明/补偿防重放 + 挂起管理与外部回填客户端 + WAITING 状态机/冻结识别 + Worker onTaskWaiting/重启对账 attachWaiting，811 项回归通过；G1/G2/G3/G5/G6 闭环）；TS-E 真实验收 7 组 9 项 PASS，TS-3/TS-7/TS-9 待网关环境联调（外部令牌匿名豁免路由），决策点 D1–D4 已定案
 
 ## 参考工程
 

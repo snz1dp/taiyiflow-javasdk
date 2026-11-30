@@ -179,12 +179,21 @@ public interface TaskReporter {
 DigitalWorker 订阅协同 WS 的 `agent_loop.resume_requested`，在虚拟线程中处理并回执（`agent_loop.resume_notification_ack`）：
 
 1. worker 处于 PAUSED/OFFLINE → 回执 `ignored_stopped`；
-2. 同 flow + session 已有执行在跑 → 回执 `already_running`；
+2. 同 flow + session 已有执行在跑 → 回执 `already_running`（**WAITING 例外**：tool_suspend 冻结虽属执行中，但平台 resume 通知正是其唤醒源，继续走检查点匹配恢复）；
 3. 查询平台可续跑检查点，按 `checkpointId + checkpointVersion` 精确匹配；无匹配 → 回执 `ignored_stale`；
 4. 复用现有会话（当前 runId 与检查点不一致时回执 `ignored_stale`）或新建会话执行 `resume(checkpoint)`；
 5. **仅在收到首个流事件后**回执 `accepted`（证明服务端已处理恢复首帧）；恢复失败不回执，由平台重投。
 
 通知投递与 REST 兜底（`NotificationClient`）见 [collaboration.md](collaboration.md)。
+
+### 工具挂起冻结（WAITING）与任务回报
+
+工具声明 SUSPEND 后会话进入 WAITING（区别于用户 PAUSED，见 [execution-control.md](execution-control.md)）。worker 侧语义：
+
+- **任务保持 RUNNING**：不回报 success/failure，等待平台在外部结果回填、检查点 ready 后下发 resume 通知恢复执行；冻结期间其余在途工具不被取消，迟到结果正常回传。
+- **零平台进度（D4 定案）**：WAITING 期间不调用 `TaskProgress.report`，平台侧展示与普通长任务无异；等待事实仅经 `WorkerHook.onTaskWaiting(taskId, waitingCallIds)` 本地观察（每次冻结通知一次，观察者异常不影响任务执行）。
+- **取消**：冻结任务的 cancel 会发起远端 cancel（服务端在取消检查点标记未完成调用），任务以取消结束，绝不回报 success。
+- **重启对账**：对平台快照为 `running` 的 agent-session 任务，只读探查 `GET /run/tool-calls/waiting`；命中本会话则被动采纳为 WAITING 会话（`AgentSession.attachWaiting`，不开流、不重放挂起声明或回填、不回报任务状态），等待平台 resume 通知在本实例恢复；探查失败仅告警留待下轮。本地回填必须走 `TaiyiAgent.suspendedToolCalls()` / `externalToolResults()` 客户端形成平台审计，worker 不内置本地审批决策。
 
 ### 重连恢复轮
 
@@ -271,6 +280,7 @@ public interface WorkerHook {
     default void onReady(DigitalWorker worker) {}
     default void onTaskStart(CollaborationPlugin.TaskDispatch task) {}
     default void onTaskFinish(CollaborationPlugin.TaskDispatch task, TaskExecutionState state) {}
+    default void onTaskWaiting(String taskId, java.util.List<String> waitingCallIds) {} // tool_suspend 冻结，本地观察
     default void onError(String stage, Throwable error) {}   // stage: start / task / report-outbox
     default void onStop() {}
 }

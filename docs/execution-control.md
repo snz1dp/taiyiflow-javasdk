@@ -181,6 +181,8 @@ Map<String, ToolCallRecordClient.Record> byCallId =
 
 ## 会话状态机
 
-`SessionState`：`IDLE → CONNECTING → STREAMING ⇄ TOOL_CALLING → DONE`，控制分支 `PAUSING → PAUSED → RESUMING`，异常分支 `DISCONNECTED / RESTARTING / CANCELLED / INTERRUPTED / ERROR`。
+`SessionState`：`IDLE → CONNECTING → STREAMING ⇄ TOOL_CALLING → DONE`，控制分支 `PAUSING → PAUSED → RESUMING`，工具挂起分支 `WAITING`（tool_suspend 冻结），异常分支 `DISCONNECTED / RESTARTING / CANCELLED / INTERRUPTED / ERROR`。
+
+WAITING 与 PAUSED 同属冻结态但语义不同：WAITING 由工具 SUSPEND 声明触发，唤醒源是外部结果回填后平台的 resume 通知（waiting 检查点不在 `listResumable` 返回集，ready 后可见）；冻结期间其余在途工具不被取消，迟到结果正常回传；`cancel()` 对冻结态同样发起远端取消。worker 重启对账可经 `AgentSession.attachWaiting(runId, waitingCallIds)` 被动采纳平台确认的 waiting run（仅 IDLE 新会话、不开流不重放），详见 [digital-worker.md](digital-worker.md)。
 
 流空闲看门狗：无工具执行时默认 1200s 空闲超时（`streamIdleTimeout`，0 禁用）；有工具执行时放宽到 `toolExecutionTimeout`（缺省自动推导 = 注册工具最大时长 + 60s，且不低于 31min），见 [agent-and-session.md](agent-and-session.md)。
