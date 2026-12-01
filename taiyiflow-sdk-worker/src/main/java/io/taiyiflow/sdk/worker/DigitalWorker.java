@@ -141,6 +141,19 @@ public final class DigitalWorker {
         this.agentSessionTaskHandler.onControl(taskExecutor::registerControl, taskExecutor::unregisterControl);
         this.agentSessionTaskHandler.onTaskWaiting((taskId, waitingCallIds) ->
                 notifyHooks(hook -> hook.onTaskWaiting(taskId, waitingCallIds)));
+        // TS-7c: adopted tasks report their terminal outcome through the same TaskExecutor
+        // path (idempotent, never re-executes) and surface onTaskFinish to observers.
+        this.agentSessionTaskHandler.onAdoptedTaskOutcome(
+                (task, result) -> {
+                    taskExecutor.completeAdopted(task, result, null);
+                    TaskExecutionState state = taskExecutor.stateOf(task);
+                    notifyHooks(hook -> hook.onTaskFinish(task, state));
+                },
+                (task, error) -> {
+                    taskExecutor.completeAdopted(task, null, error);
+                    TaskExecutionState state = taskExecutor.stateOf(task);
+                    notifyHooks(hook -> hook.onTaskFinish(task, state));
+                });
         this.identityValidator = builder.identityValidator;
         this.configuredClientId = builder.clientId;
         this.configuredDeviceId = builder.deviceId;
@@ -296,11 +309,17 @@ public final class DigitalWorker {
             if (current != null) {
                 current.stop();
             }
+            // Local-only detach BEFORE draining (constraint 8): stopping/restarting the single
+            // container instance must NOT cancel platform tasks, and frozen (WAITING/PAUSED)
+            // runs would never finish on their own — waiting for them to drain would deadlock.
+            // Detached runs stay RUNNING server-side and are re-adopted after restart; active
+            // runs recover via attach/resume. User-requested cancels still go through the
+            // task.cancel channel.
+            taskExecutor.detachAll();
             if (!runtime.drain(drainTimeout)) {
                 throw new IllegalStateException("Digital worker did not drain before timeout");
             }
         } finally {
-            taskExecutor.cancelAll("worker-stop");
             runtime.offline();
             if (subtaskOrchestrator != null) {
                 subtaskOrchestrator.close();

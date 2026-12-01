@@ -869,6 +869,51 @@ class AgentSessionTaskHandlerTest {
     }
 
     @Test
+    void adoptedTaskReportsTerminalSuccessAfterPlatformResume() throws Exception {
+        // TS-7c: the original execute() loop unwound during the previous instance's local
+        // detach. After adoption + platform resume drives the session to DONE, the adopted
+        // outcome watch must report success exactly once with the resumed text.
+        AtomicBoolean backfilled = new AtomicBoolean();
+        server.createContext("/api/v1/run/tool-calls/waiting", exchange ->
+                respond(exchange, 200, backfilled.get() ? "[]"
+                        : "[{\"run_id\":\"run-1\",\"call_id\":\"call-1\",\"session_id\":\"client-session\","
+                            + "\"flow_id\":\"flow-1\",\"tool_name\":\"approve_me\",\"status\":\"waiting\"}]"));
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, backfilled.get()
+                        ? "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                            + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"
+                        : "[]"));
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"adopted-done\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+        List<Object> successes = new CopyOnWriteArrayList<>();
+        List<String> failures = new CopyOnWriteArrayList<>();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> agent(flowId, () -> "token"))) {
+            handler.onAdoptedTaskOutcome((task, result) -> successes.add(result),
+                    (task, error) -> failures.add(error));
+            CollaborationPlugin.TaskDispatch snapshotTask = task("run");
+            snapshotTask.taskId = "task-adopted";
+            handler.adoptWaitingTask(snapshotTask);
+            awaitValue(() -> handler.countSessionsInState(SessionState.WAITING) == 1);
+            assertTrue(successes.isEmpty(), "No outcome before the platform resume");
+
+            backfilled.set(true);
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), ack -> { });
+            awaitValue(() -> !successes.isEmpty());
+            assertEquals(1, successes.size());
+            assertTrue(failures.isEmpty());
+            JsonNode result = mapper.valueToTree(successes.get(0));
+            assertEquals("adopted-done", result.path("text").asText());
+            assertEquals("run-1", result.path("run_id").asText());
+            // Repeated resume notifications must not double-report.
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), ack -> { });
+            Thread.sleep(300);
+            assertEquals(1, successes.size());
+        }
+    }
+
+    @Test
     void restartReconciliationLeavesNonWaitingRunningTaskUntouched() throws Exception {
         AtomicInteger waitingQueries = new AtomicInteger();
         server.createContext("/api/v1/run/tool-calls/waiting", exchange -> {

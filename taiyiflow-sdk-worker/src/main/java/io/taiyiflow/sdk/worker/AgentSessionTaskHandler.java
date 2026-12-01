@@ -43,6 +43,13 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     // Local-only observation of tool_suspend freezes (TS-D / decision D4): no platform
     // progress is reported; hook exceptions must never break task execution.
     private volatile BiConsumer<String, List<String>> taskWaiting = (taskId, waitingCallIds) -> { };
+    // Terminal completion of an adopted (restart-reconciled) task: the original execute()
+    // unwound during the previous instance's local detach, so only this path can report the
+    // final outcome after the platform resume drives the adopted session to DONE/ERROR.
+    private volatile BiConsumer<CollaborationPlugin.TaskDispatch, Object> adoptedTaskSuccess =
+            (task, result) -> { };
+    private volatile BiConsumer<CollaborationPlugin.TaskDispatch, String> adoptedTaskFailure =
+            (task, error) -> { };
 
     public AgentSessionTaskHandler(Function<String, TaiyiAgent> agentFactory) {
         this.agentFactory = agentFactory;
@@ -60,6 +67,12 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
 
     void onTaskWaiting(BiConsumer<String, List<String>> observer) {
         this.taskWaiting = observer == null ? (taskId, waitingCallIds) -> { } : observer;
+    }
+
+    void onAdoptedTaskOutcome(BiConsumer<CollaborationPlugin.TaskDispatch, Object> success,
+                              BiConsumer<CollaborationPlugin.TaskDispatch, String> failure) {
+        this.adoptedTaskSuccess = success == null ? (task, result) -> { } : success;
+        this.adoptedTaskFailure = failure == null ? (task, error) -> { } : failure;
     }
 
     @Override
@@ -194,6 +207,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 execution.session.attachWaiting(runId, List.of());
                 sessions.put(key, execution);
                 notifyTaskWaiting(task.taskId, callIds);
+                execution.watchAdoptedOutcome(task);
                 log.info("Adopted waiting session {} for RUNNING task {} after restart",
                         task.sessionId, task.taskId);
             } catch (Exception exception) {
@@ -400,6 +414,52 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             resumeAck.set(ack);
             session.resume(checkpoint);
         }
+
+        /**
+         * Adopted-task terminal watch (TS-7c): the original execute() loop unwound during the
+         * previous instance's local detach, so after the platform resume drives this adopted
+         * session to a terminal state, this watch reports the outcome exactly once. WAITING
+         * re-freezes keep watching; DISCONNECTED/ERROR transport states stay pending for the
+         * recovery round rather than reporting a false failure.
+         */
+        private void watchAdoptedOutcome(CollaborationPlugin.TaskDispatch task) {
+            Thread.ofVirtual().name("adopted-task-watch-" + task.taskId).start(() -> {
+                try {
+                    while (true) {
+                        session.await(java.time.Duration.ofMillis(500));
+                        SessionState state = session.getState();
+                        if (state == SessionState.WAITING || state == SessionState.PAUSED
+                                || state == SessionState.CONNECTING || state == SessionState.STREAMING
+                                || state == SessionState.TOOL_CALLING || state == SessionState.PAUSING
+                                || state == SessionState.RESUMING || state == SessionState.RESTARTING
+                                || state == SessionState.DISCONNECTED) {
+                            continue;
+                        }
+                        if (state == SessionState.CANCELLED || state == SessionState.INTERRUPTED) {
+                            // Platform-side cancel already reconciles the task; nothing to report.
+                            return;
+                        }
+                        String error = protocolError.get();
+                        if (state == SessionState.DONE && error == null) {
+                            ObjectNode result = mapper.createObjectNode();
+                            result.put("session_id", session.getSessionId());
+                            result.put("run_id", session.getRunContext().getRunId());
+                            result.put("text", text.toString());
+                            adoptedTaskSuccess.accept(task, result);
+                        } else {
+                            adoptedTaskFailure.accept(task, error != null ? error
+                                    : "Adopted session ended in state " + state);
+                        }
+                        return;
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                } catch (Exception exception) {
+                    log.warn("Adopted-task outcome watch failed for task {}: {}",
+                            task.taskId, exception.getMessage());
+                }
+            });
+        }
     }
 
     private static final class SessionControl implements TaskControl {
@@ -407,6 +467,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         private final Object monitor = new Object();
         private volatile boolean valid = true;
         private volatile boolean cancelRequested;
+        private volatile boolean detached;
 
         private SessionControl(AgentSession session) {
             this.session = session;
@@ -446,14 +507,34 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             }
         }
 
+        /**
+         * Local-only shutdown detach (constraint 8): release the local slot without touching
+         * the platform run. interrupt() is a no-op on frozen states, so WAITING/PAUSED runs
+         * stay frozen server-side for restart re-adoption; active runs are interrupted locally
+         * only (no server cancel), letting attach/resume recover them after restart.
+         */
+        @Override
+        public void detach() {
+            detached = true;
+            session.interrupt();
+            synchronized (monitor) {
+                monitor.notifyAll();
+            }
+        }
+
         private void awaitResume() throws InterruptedException {
             synchronized (monitor) {
-                while (valid && (session.getState() == SessionState.PAUSED
+                while (valid && !detached && (session.getState() == SessionState.PAUSED
                         || session.getState() == SessionState.WAITING)) {
                     // WAITING 由平台 resume 通知唤醒（resumeAgentLoop → session.resume(checkpoint)
                     // 使状态离开 WAITING）；轮询兜底覆盖不经 monitor 通知的状态迁移。
                     monitor.wait(200);
                 }
+            }
+            if (detached) {
+                // Unwind the run loop; TaskExecutor.detachAll marks the execution
+                // REPORT_UNKNOWN so no terminal status is reported to the platform.
+                throw new TaskDetachedException();
             }
         }
 

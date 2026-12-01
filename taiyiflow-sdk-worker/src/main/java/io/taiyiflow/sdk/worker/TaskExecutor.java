@@ -157,6 +157,14 @@ public final class TaskExecutor {
             result = handler.execute(execution.task, progress -> reportProgress(execution, progress));
         } catch (TaskCancelledException exception) {
             return completeCancellation(execution);
+        } catch (TaskDetachedException exception) {
+            // Local shutdown detach: never report a terminal status; the platform run stays
+            // RUNNING for restart re-adoption (constraint 8).
+            synchronized (execution) {
+                execution.state = TaskExecutionState.REPORT_UNKNOWN;
+                execution.pendingStatus = null;
+            }
+            return execution.state;
         } catch (Exception exception) {
             if (execution.cancelRequested) {
                 return completeCancellation(execution);
@@ -324,6 +332,64 @@ public final class TaskExecutor {
                 cancel.cancelRequestId = requestPrefix + ":" + execution.key;
                 cancel(cancel);
             }
+        }
+    }
+
+    /**
+     * Local-only shutdown detach (single-instance container restart, AGENTS.md constraint 8):
+     * release local execution slots without cancelling or reporting to the platform. The task
+     * stays RUNNING server-side; a restarted instance re-adopts frozen runs via waiting-task
+     * reconciliation and active runs via attach/resume. Never use for user-requested cancels.
+     */
+    void detachAll() {
+        for (Execution execution : new ArrayList<>(executions.values())) {
+            if (execution.isTerminal()) {
+                continue;
+            }
+            TaskControl control = execution.control;
+            try {
+                if (control != null) {
+                    control.detach();
+                }
+            } catch (Exception exception) {
+                log.warn("Local detach failed for {}: {}", execution.key, exception.getMessage());
+            }
+            Future<?> future = execution.future;
+            if (future != null) {
+                future.cancel(true);
+            }
+            synchronized (execution) {
+                // REPORT_UNKNOWN is non-terminal and never reported; restart reconciliation
+                // re-establishes the authoritative state from the platform snapshot.
+                execution.state = TaskExecutionState.REPORT_UNKNOWN;
+                execution.pendingStatus = null;
+            }
+        }
+    }
+
+    /**
+     * Terminal outcome for an adopted (restart-reconciled) task whose original execute() loop
+     * unwound during the previous instance's local detach. Reuses the snapshot-built execution
+     * from reconcile(); reports exactly once and never re-executes the task.
+     */
+    void completeAdopted(CollaborationPlugin.TaskDispatch task, Object result, String error) {
+        Execution execution = executions.get(keyOf(task));
+        if (execution == null) {
+            execution = new Execution(keyOf(task), task);
+            Execution previous = executions.putIfAbsent(execution.key, execution);
+            if (previous != null) {
+                execution = previous;
+            }
+        }
+        synchronized (execution) {
+            if (execution.isTerminal() || execution.cancelRequested) {
+                return;
+            }
+        }
+        if (error == null) {
+            completeSuccess(execution, result);
+        } else {
+            completeFailure(execution, error);
         }
     }
 
