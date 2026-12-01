@@ -53,6 +53,7 @@ class WorkerConfigLoaderTest {
         WorkerConfig loaded = new WorkerConfigLoader().load(config);
 
         assertEquals("http://localhost:8080", loaded.baseUrl());
+        assertNull(loaded.serviceBaseUrl());
         assertEquals(WorkerConfig.AuthType.API_KEY, loaded.auth().type());
         assertEquals("TAIYIFLOW_API_KEY", loaded.auth().tokenSecret());
         assertEquals("worker-1", loaded.identity().workerId());
@@ -73,6 +74,20 @@ class WorkerConfigLoaderTest {
         assertEquals("example.BusinessTaskHandler", loaded.extensions().taskHandler());
         assertEquals("example.BusinessTaskReporter", loaded.extensions().taskReporter());
         assertTrue(loaded.tools().skills().toleratePlatformFailure());
+    }
+
+    @Test
+    void serviceBaseUrlBindsFromKebabCaseYaml(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: http://gw/taiyi/composer
+                service-base-url: https://svc.example.com/taiyi/backend
+                """);
+
+        WorkerConfig loaded = new WorkerConfigLoader().load(config);
+
+        assertEquals("http://gw/taiyi/composer", loaded.baseUrl());
+        assertEquals("https://svc.example.com/taiyi/backend", loaded.serviceBaseUrl());
     }
 
     @Test

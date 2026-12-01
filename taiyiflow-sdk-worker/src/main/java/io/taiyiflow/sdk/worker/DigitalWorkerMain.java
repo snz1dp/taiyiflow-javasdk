@@ -45,6 +45,7 @@ public final class DigitalWorkerMain {
         Ability[] abilities = identity.abilities().stream().map(Ability::of).toArray(Ability[]::new);
         DigitalWorker.Builder builder = DigitalWorker.builder()
                 .baseUrl(config.baseUrl())
+                .serviceBaseUrl(config.serviceBaseUrl())
                 .auth(auth)
                 .displayName(identity.displayName())
                 .role(identity.role())

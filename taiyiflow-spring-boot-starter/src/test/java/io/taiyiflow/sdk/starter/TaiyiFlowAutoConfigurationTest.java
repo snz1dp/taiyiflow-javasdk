@@ -305,6 +305,27 @@ class TaiyiFlowAutoConfigurationTest {
         });
     }
 
+    @Test
+    void serviceBaseUrlPropertyOverridesDerivedDefault(@TempDir Path sandbox) {
+        runner(sandbox)
+                .withPropertyValues(
+                        "taiyiflow.base-url=http://gw/taiyi/composer",
+                        "taiyiflow.service-base-url=https://svc.example.com/taiyi/backend")
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    TaiyiAgent agent = context.getBean(TaiyiAgent.class);
+                    assertEquals("http://gw/taiyi/composer", agent.getBaseUrl());
+                    assertEquals("https://svc.example.com/taiyi/backend", agent.getServiceBaseUrl());
+                });
+        runner(sandbox)
+                .withPropertyValues("taiyiflow.base-url=http://gw/taiyi/composer")
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals("http://gw/taiyi/backend",
+                            context.getBean(TaiyiAgent.class).getServiceBaseUrl());
+                });
+    }
+
     private static ApplicationContextRunner runner(Path sandbox) {
         return runnerWithoutFlow(sandbox).withPropertyValues("taiyiflow.flow-id=flow-1");
     }

@@ -68,6 +68,7 @@ public class TaiyiAgent {
     private static final Logger log = LoggerFactory.getLogger(TaiyiAgent.class);
 
     private final String baseUrl;
+    private final String serviceBaseUrl;
     private final Supplier<String> accessToken;
     private final Supplier<String> externalCredential;
     private final String flowId;
@@ -122,6 +123,8 @@ public class TaiyiAgent {
 
     private TaiyiAgent(Builder builder) {
         this.baseUrl = builder.baseUrl;
+        this.serviceBaseUrl = io.taiyiflow.sdk.transport.rest.ServiceEndpoints
+                .resolveServiceBaseUrl(builder.baseUrl, builder.serviceBaseUrl);
         this.accessToken = builder.accessToken;
         this.externalCredential = builder.externalCredential != null ? builder.externalCredential : builder.accessToken;
         this.flowId = builder.flowId;
@@ -225,6 +228,17 @@ public class TaiyiAgent {
         return baseUrl;
     }
 
+    /**
+     * Service-channel base URL (gateway {@code jwt: /taiyi/backend/api} route).
+     * Explicitly configured via {@link Builder#serviceBaseUrl(String)}, otherwise
+     * derived from {@link #getBaseUrl()} by replacing a trailing
+     * {@code /taiyi/composer} with {@code /taiyi/backend}; non-gateway base URLs
+     * are reused unchanged.
+     */
+    public String getServiceBaseUrl() {
+        return serviceBaseUrl;
+    }
+
     public String getApiKey() {
         return accessToken.get();
     }
@@ -281,6 +295,9 @@ public class TaiyiAgent {
 
     /**
      * External-system backfill client (result-token / service-account channels).
+     * Requests go to the service-channel address ({@link #getServiceBaseUrl()} —
+     * gateway {@code jwt: /taiyi/backend/api} route), never the user-channel
+     * {@code /taiyi/composer} route which the gateway JWT cannot pass.
      * Uses the dedicated {@link Builder#externalCredential(Supplier)} supplier when
      * configured (gateway JWT for the backend JWT route, or a service-account Bearer);
      * otherwise falls back to this agent's credential supplier. The result token is
@@ -288,7 +305,7 @@ public class TaiyiAgent {
      */
     public io.taiyiflow.sdk.transport.rest.ExternalToolResultClient externalToolResults() {
         return new io.taiyiflow.sdk.transport.rest.ExternalToolResultClient(
-                baseUrl, externalCredential, requestTimeout);
+                serviceBaseUrl, externalCredential, requestTimeout);
     }
 
     public io.taiyiflow.sdk.transport.rest.NotificationClient notifications() {
@@ -607,6 +624,7 @@ public class TaiyiAgent {
      */
     public static class Builder {
         private String baseUrl;
+        private String serviceBaseUrl;
         private Supplier<String> accessToken;
         private Supplier<String> externalCredential;
         private String flowId;
@@ -656,6 +674,20 @@ public class TaiyiAgent {
 
         public Builder baseUrl(String baseUrl) {
             this.baseUrl = baseUrl;
+            return this;
+        }
+
+        /**
+         * Service-channel base URL for {@link #externalToolResults()} — the gateway
+         * backend JWT route ({@code origin + /taiyi/backend}), paired with
+         * {@link #externalCredential(Supplier)}. Optional: when unset, derived from
+         * {@link #baseUrl(String)} by replacing a trailing {@code /taiyi/composer}
+         * with {@code /taiyi/backend}; non-gateway base URLs (direct backend access)
+         * are reused unchanged. Set explicitly when the gateway prefix differs or
+         * the service channel lives on another origin.
+         */
+        public Builder serviceBaseUrl(String serviceBaseUrl) {
+            this.serviceBaseUrl = serviceBaseUrl;
             return this;
         }
 

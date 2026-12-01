@@ -45,6 +45,7 @@ public class DigitalWorkerAutoConfiguration {
         Ability[] abilities = properties.getAbilities().stream().map(Ability::of).toArray(Ability[]::new);
         DigitalWorker.Builder builder = DigitalWorker.builder()
                 .baseUrl(platform.getBaseUrl())
+                .serviceBaseUrl(platform.getServiceBaseUrl())
                 .auth(auth)
                 .displayName(properties.getDisplayName())
                 .role(properties.getRole())

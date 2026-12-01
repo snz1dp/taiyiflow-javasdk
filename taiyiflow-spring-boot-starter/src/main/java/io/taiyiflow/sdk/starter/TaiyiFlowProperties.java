@@ -16,9 +16,18 @@ public class TaiyiFlowProperties {
             new com.fasterxml.jackson.databind.ObjectMapper();
 
     /**
-     * Base URL of the TaiyiFlow platform.
+     * Base URL of the TaiyiFlow platform (user channel, gateway sso
+     * {@code /taiyi/composer/api} route).
      */
     private String baseUrl;
+
+    /**
+     * Service-channel base URL for external tool-result backfill (gateway jwt
+     * {@code /taiyi/backend/api} route). Optional: when unset, derived from
+     * {@link #baseUrl} by replacing a trailing {@code /taiyi/composer} with
+     * {@code /taiyi/backend}; non-gateway base URLs are reused unchanged.
+     */
+    private String serviceBaseUrl;
 
     /**
      * API key for authentication.
@@ -346,6 +355,8 @@ public class TaiyiFlowProperties {
     // Getters and Setters
     public String getBaseUrl() { return baseUrl; }
     public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+    public String getServiceBaseUrl() { return serviceBaseUrl; }
+    public void setServiceBaseUrl(String serviceBaseUrl) { this.serviceBaseUrl = serviceBaseUrl; }
     public String getApiKey() { return apiKey; }
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public String getFlowId() { return flowId; }

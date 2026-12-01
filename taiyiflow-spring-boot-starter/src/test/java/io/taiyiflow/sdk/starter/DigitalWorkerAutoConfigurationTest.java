@@ -143,6 +143,27 @@ class DigitalWorkerAutoConfigurationTest {
                 });
     }
 
+    @Test
+    void passesServiceBaseUrlThroughToWorker(@TempDir Path workspace) {
+        runner(workspace)
+                .withPropertyValues("taiyiflow.service-base-url=https://svc.example.com/taiyi/backend")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals("https://svc.example.com/taiyi/backend",
+                            field(context.getBean(DigitalWorker.class), "serviceBaseUrl"));
+                });
+        runner(workspace)
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    // Unset: derivation happens inside TaiyiAgent at agent creation time.
+                    assertNull(field(context.getBean(DigitalWorker.class), "serviceBaseUrl"));
+                });
+    }
+
     private static Object field(DigitalWorker worker, String name) throws Exception {
         java.lang.reflect.Field field = DigitalWorker.class.getDeclaredField(name);
         field.setAccessible(true);

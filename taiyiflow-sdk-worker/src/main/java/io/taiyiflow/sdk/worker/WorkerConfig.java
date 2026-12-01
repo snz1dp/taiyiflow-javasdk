@@ -23,7 +23,8 @@ public record WorkerConfig(
         Outbox outbox,
         Tools tools,
         Request request,
-        Permission permission) {
+        Permission permission,
+        String serviceBaseUrl) {
 
     public WorkerConfig {
         recoveryPolicy = recoveryPolicy == null ? RecoveryPolicy.AUTO : recoveryPolicy;
@@ -43,7 +44,16 @@ public record WorkerConfig(
                         Approval approval, Execution execution, Extensions extensions, Path stateDir, Outbox outbox,
                         Tools tools, Request request) {
         this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
-                approval, execution, extensions, stateDir, outbox, tools, request, null);
+                approval, execution, extensions, stateDir, outbox, tools, request, null, null);
+    }
+
+    /** Source-compatible constructor for callers predating the service-channel base URL. */
+    public WorkerConfig(String baseUrl, Auth auth, Identity identity, Path workspace, String clientId,
+                        String deviceId, RecoveryPolicy recoveryPolicy, PermissionPolicy permissionPolicy,
+                        Approval approval, Execution execution, Extensions extensions, Path stateDir, Outbox outbox,
+                        Tools tools, Request request, Permission permission) {
+        this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
+                approval, execution, extensions, stateDir, outbox, tools, request, permission, null);
     }
 
     /** Source-compatible constructor for callers predating transient outbox configuration. */

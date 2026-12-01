@@ -327,7 +327,7 @@ public class CollaborationPlugin {
         log.debug("Connecting collaboration WS for client {}", clientId);
         WebSocket.Builder builder = httpClient.newWebSocketBuilder();
         credentialHeaders.forEach(builder::header);
-        // R5 缺陷修复：生产网关（appgateway/Kong）对 WS 握手只认 Authorization: Bearer 头，
+        // R5 缺陷修复：生产网关（长沙慧码至一AI服务融合网关）对 WS 握手只认 Authorization: Bearer 头，
         // 不识别 __TOKEN__ query（未带头时 302 重定向到登录页，SDK 侧表现为 403）。
         // 与 REST 通道一致携带 Bearer 头；每次连接动态取最新 token，重连不缓存过期凭证。
         // __TOKEN__ query 保留以兼容直连后端（无网关）场景。

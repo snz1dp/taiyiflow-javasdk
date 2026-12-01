@@ -45,6 +45,7 @@ public class TaiyiFlowAutoConfiguration {
 
         TaiyiAgent.Builder builder = TaiyiAgent.builder()
                 .baseUrl(properties.getBaseUrl())
+                .serviceBaseUrl(properties.getServiceBaseUrl())
                 .apiKey(properties.getApiKey())
                 .flowId(properties.getFlowId())
                 .connectTimeout(properties.getConnectTimeout())

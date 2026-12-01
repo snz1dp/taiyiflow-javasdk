@@ -38,6 +38,7 @@ public final class DigitalWorker {
     private static final Logger log = LoggerFactory.getLogger(DigitalWorker.class);
 
     private final String baseUrl;
+    private final String serviceBaseUrl;
     private final WorkerAuth auth;
     private volatile WorkerIdentity identity;
     private final WorkerRegistrar workerRegistrar;
@@ -92,6 +93,7 @@ public final class DigitalWorker {
 
     private DigitalWorker(Builder builder) {
         this.baseUrl = builder.baseUrl;
+        this.serviceBaseUrl = builder.serviceBaseUrl;
         this.auth = builder.auth;
         this.identity = builder.identity;
         this.workerRegistrar = builder.workerRegistrar;
@@ -451,6 +453,7 @@ public final class DigitalWorker {
     private TaiyiAgent newAgent(String flowId) {
         TaiyiAgent.Builder agentBuilder = TaiyiAgent.builder()
                 .baseUrl(baseUrl)
+                .serviceBaseUrl(serviceBaseUrl)
                 .accessToken(auth::accessToken)
                 .flowId(flowId)
                 .clientId(clientId)
@@ -586,6 +589,7 @@ public final class DigitalWorker {
 
     public static final class Builder {
         private String baseUrl;
+        private String serviceBaseUrl;
         private WorkerAuth auth;
         private WorkerIdentity identity;
         private WorkerRegistrar workerRegistrar;
@@ -633,6 +637,18 @@ public final class DigitalWorker {
 
         public Builder baseUrl(String value) {
             this.baseUrl = value;
+            return this;
+        }
+
+        /**
+         * Service-channel base URL (worker.yml {@code service-base-url}) for external
+         * tool-result backfill — gateway {@code jwt: /taiyi/backend/api} route. Optional:
+         * when unset, derived from {@link #baseUrl(String)} (trailing
+         * {@code /taiyi/composer} → {@code /taiyi/backend}); see
+         * {@code TaiyiAgent.Builder#serviceBaseUrl(String)}.
+         */
+        public Builder serviceBaseUrl(String value) {
+            this.serviceBaseUrl = value;
             return this;
         }
 

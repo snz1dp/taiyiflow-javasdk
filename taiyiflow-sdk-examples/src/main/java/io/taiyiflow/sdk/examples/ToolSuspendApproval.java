@@ -48,6 +48,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * wired via {@code Builder.externalCredential} and used only by {@code externalToolResults()}.
  * Without it the example falls back to the agent credential — fine for direct-backend
  * development, but the gateway will reject it in production.
+ *
+ * <p>Service-channel address: {@code externalToolResults()} targets the service base URL,
+ * derived from TAIYIFLOW_BASE_URL by replacing a trailing {@code /taiyi/composer} with
+ * {@code /taiyi/backend}. Override with TAIYIFLOW_SERVICE_BASE_URL when the gateway prefix
+ * differs or the service channel lives on another origin.
  */
 public class ToolSuspendApproval {
 
@@ -112,6 +117,12 @@ public class ToolSuspendApproval {
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .flowId(flowId);
+        // Service-channel address for external backfill; unset = derive from baseUrl
+        // (trailing /taiyi/composer → /taiyi/backend).
+        String serviceBaseUrl = System.getenv("TAIYIFLOW_SERVICE_BASE_URL");
+        if (serviceBaseUrl != null && !serviceBaseUrl.isBlank()) {
+            builder.serviceBaseUrl(serviceBaseUrl);
+        }
         // Dedicated gateway JWT for external backfill (backend JWT route); the agent's
         // own SSO credential cannot pass the gateway jwtauth plugin on that route.
         String externalJwt = System.getenv("TAIYIFLOW_EXTERNAL_JWT");
