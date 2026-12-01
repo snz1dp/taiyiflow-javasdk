@@ -8,10 +8,12 @@ import java.util.Map;
 
 /**
  * Notification REST fallback for restart unread pull
- * (GET /api/v1/agents/client/notifications/recent, POST /api/v1/agents/client/notifications/{id}/read).
+ * (GET /api/v1/client/notifications/recent, POST /api/v1/client/notifications/{id}/read).
+ * Backend authority: api/v1/client_notification.py (prefix "/client/notifications");
+ * Electron uses the same path (src/stores/notification-sync.js).
  */
 public class NotificationClient {
-    private static final String BASE_PATH = "/api/v1/agents/client/notifications";
+    private static final String BASE_PATH = "/api/v1/client/notifications";
 
     private final RestClient rest;
 

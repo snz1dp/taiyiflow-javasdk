@@ -23,7 +23,7 @@ class NotificationClientTest {
     void recentParsesDeliveryPayloadsWithLimitContract() throws Exception {
         List<String> queries = new CopyOnWriteArrayList<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v1/agents/client/notifications/recent", exchange -> {
+        server.createContext("/api/v1/client/notifications/recent", exchange -> {
             queries.add(exchange.getRequestURI().getRawQuery());
             ObjectNode delivery = MAPPER.createObjectNode()
                     .put("notification_id", "n-1")
@@ -87,7 +87,7 @@ class NotificationClientTest {
     void markReadPostsNotificationIdAndSurfacesMissingNotification() throws Exception {
         List<String> requests = new CopyOnWriteArrayList<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v1/agents/client/notifications", exchange -> {
+        server.createContext("/api/v1/client/notifications", exchange -> {
             requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getRawPath());
             if (exchange.getRequestURI().getRawPath().endsWith("/missing/read")) {
                 byte[] body = MAPPER.writeValueAsBytes(MAPPER.createObjectNode().put("detail", "客户端通知不存在或已过期"));
@@ -111,7 +111,7 @@ class NotificationClientTest {
 
             NotificationClient.ReadResult result = client.markRead("n-1");
 
-            assertEquals(List.of("POST /api/v1/agents/client/notifications/n-1/read"), requests);
+            assertEquals(List.of("POST /api/v1/client/notifications/n-1/read"), requests);
             assertEquals("n-1", result.notificationId());
             assertEquals("2026-11-21T11:00:00+00:00", result.readAt());
 
