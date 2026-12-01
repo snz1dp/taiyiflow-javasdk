@@ -50,7 +50,10 @@ class AgentSessionClientToolBindingTest {
         });
         server.start();
         TaiyiAgent agent = TaiyiAgent.builder().baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
-                .apiKey("key").flowId("flow").streamProtocol(StreamProtocol.SSE).build();
+                .apiKey("key").flowId("flow").streamProtocol(StreamProtocol.SSE)
+                // H1 fail-closed READONLY hides unclassified custom tools; this test exercises
+                // tool binding/execution, so run under AUTO like an executing digital worker.
+                .permissionPolicy(io.taiyiflow.sdk.hooks.PermissionPolicy.AUTO).build();
         var schema = MAPPER.createObjectNode();
         schema.put("type", "object");
         schema.putObject("properties").putObject("text").put("type", "string");
@@ -104,7 +107,10 @@ class AgentSessionClientToolBindingTest {
         });
         server.start();
         TaiyiAgent agent = TaiyiAgent.builder().baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
-                .apiKey("key").flowId("flow").streamProtocol(StreamProtocol.SSE).build();
+                .apiKey("key").flowId("flow").streamProtocol(StreamProtocol.SSE)
+                // H1 fail-closed READONLY hides unclassified custom tools; this test exercises
+                // tool binding/execution, so run under AUTO like an executing digital worker.
+                .permissionPolicy(io.taiyiflow.sdk.hooks.PermissionPolicy.AUTO).build();
         try {
             AgentSession session = agent.newSession("session");
             CountDownLatch closed = new CountDownLatch(1);

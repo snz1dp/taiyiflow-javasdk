@@ -109,11 +109,13 @@ public interface PermissionHook {
 
 `PermissionPolicy` 是三档兼容枚举（`AUTO`/`CONFIRM`/`READONLY`），通过 `builder.permissionPolicy(...)` 配置，默认 `READONLY`。未显式配置 `permissionSettings` 时，SDK 以该档位构造默认 `PermissionGate`（见下节），行为与旧版一致：
 
-| 策略 | 只读工具 | 写操作工具 |
+| 策略 | 只读白名单内工具 | 白名单外工具（含写操作、MCP `c_*`、自定义注册工具） |
 |------|---------|-----------|
-| `AUTO` | ALLOW | ALLOW |
-| `CONFIRM` | ALLOW | ASK（进入审批等待） |
-| `READONLY`（默认） | ALLOW | DENY |
+| `AUTO` | ALLOW | ALLOW（高危命令仍过守卫） |
+| `CONFIRM` | ALLOW | 写名单内 ASK（进入审批等待），其余 ALLOW |
+| `READONLY`（默认） | ALLOW | **DENY（fail-closed 白名单制，跨 SDK 提案 H1/D1-A）** |
+
+> **READONLY 白名单化（2026-12-01，破坏性收紧）**：READONLY 档从"写操作黑名单"改为"只读白名单"——白名单外的工具（MCP `c_*` 工具、自定义注册工具、`run_subtask` 等）一律 DENY，与 Electron/Python 口径一致。存量 READONLY + MCP/自定义工具部署可通过**显式 allow 规则**豁免（白名单 DENY 位于规则匹配之后，D3-A），或改用 CONFIRM/AUTO 档。`isMutating` 黑名单语义保留给 CONFIRM 档与 ask/plan 请求模式过滤。
 
 ### 写操作（mutating）判定规则
 
@@ -123,11 +125,18 @@ public interface PermissionHook {
 - 文件与其他本地状态：`write_file`、`file_edit`、`todo_write`、`document_unstructured`。
 - 定时任务：`schedule_create`、`schedule_update`、`schedule_delete`、`schedule_toggle`。
 - 技能：`skill_create`、`skill_upload`、`skill_delete`。
+- 子任务：`run_subtask`（H1 收紧时补入写名单）。
 - `taiyiflow-in-chrome__*` 前缀：除 `tabs_context`、`read_text`、`read_console` 外全部视为写。
 - `taiyiflow-computer__*` 前缀：除 `displays_context`、`windows_context`、`screenshot` 外全部视为写。
-- 其余工具名一律视为只读。
+- 其余工具名在 `isMutating` 黑名单语义下视为只读（用于 CONFIRM 档与 ask/plan 过滤）。
 
-> 注意：`process_list`、`process_output`、`read_file`、`list_files`、`search`、`grep` 等属于只读；`run_subtask` 不在固定写名单中，按只读处理。
+### READONLY 只读白名单（isReadOnly）
+
+READONLY 档使用独立的 fail-closed 白名单 `PermissionPolicy.isReadOnly(toolName)`：
+
+- 内置只读工具：`read_file`、`glob_files`、`search_files`、`list_files`、`search`、`grep`、`task_list`、`task_output`、`process_list`、`process_output`、`ask_user`、`skill_list`、`skill_fetch`、`image_understanding`、`audio_understanding`、`video_understanding`、`schedule_list`、`schedule_runs`、`session_context`。
+- 浏览器/计算机前缀沿用只读后缀白名单（`tabs_context`/`read_text`/`read_console` 等）。
+- **其余一律非只读**：MCP `c_*` 工具、自定义注册工具、桌面专属工具（`terminal_capture`/`terminal_read`/`get_sso_token`）在 READONLY 档 DENY，可经显式 allow 规则豁免。
 
 ### 细粒度权限 PermissionGate
 
@@ -148,9 +157,9 @@ public interface PermissionHook {
 3. 写确认工具（`file_edit`/`write_file`）：deny 规则→DENY，DIRECT→ALLOW，否则 ASK。
 4. 显式 deny → 显式 ask。
 5. **opaque 命令**（静态分析无法完全解析：命令替换/变量展开/未闭合引号/heredoc/超深度嵌套）：AUTO 档仍过高危守卫（deny/allow 清单），其余档位 ASK 并附解析失败原因——显式 deny/ask 规则先于 AUTO 豁免。
-6. 显式 allow → AUTO 档高危守卫 → 非写操作 ALLOW → ASK。
+6. 显式 allow → **READONLY 白名单 DENY（H1/D3-A：白名单外工具在规则匹配之后拒绝，显式 allow 是豁免通道）** → AUTO 档高危守卫 → 非写操作 ALLOW → ASK。
 
-高危守卫清单对照 Electron `security.js`：shutdown/reboot/killall/sudo/halt/poweroff/mkfs*、`dd of=/dev/`、rm 根/家目录/含未展开变量、fork bomb、反向 shell、敏感文件读写、下载落盘、破坏性操作、eval 与 `env -S` 嵌套、深层 `shell -c` 剥离等；命令前缀规则按 `ShellCommandAnalysis` 的候选命令逐一匹配。
+高危守卫清单对照 Electron `security.js`：shutdown/reboot/killall/sudo/halt/poweroff/mkfs*、`dd of=/dev/`、rm 根/家目录/含未展开变量、fork bomb、反向 shell、敏感文件读写、下载落盘、破坏性操作、eval 与 `env -S` 嵌套、深层 `shell -c` 剥离等；命令前缀规则按 `ShellCommandAnalysis` 的候选命令逐一匹配。**M2 补盲（2026-12-01，跨 SDK 提案 D2-A）**：间接执行载荷一律 DENY——`find/gfind -exec/-execdir/-ok/-okdir/-delete`、`git -c/--config-env` 注入可执行配置键（`alias.*`、`core.pager/editor/sshcommand/fsmonitor`、`diff.external`、`credential.helper`、`filter.*.clean/smudge/process`）；Electron 守卫同样存在此盲区，Java/Python 已先行加固，Electron 同步待桌面团队排期。
 
 **与 Electron 的已记录偏差**（Java 取更严格一侧）：
 

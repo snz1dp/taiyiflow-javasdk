@@ -92,6 +92,25 @@ class SubtaskOrchestratorTest {
     }
 
     @Test
+    void reconcilesLostCreateResponseWithBackendDataPage() {
+        // R5 D-AK3-RECONCILE 回归：后端分页字段是 data（ClientCollaborationTaskPage），
+        // 原实现只读 items 导致创建结果未知时对账恒失败（真实平台 AK-3 验收发现）。
+        FakeRest rest = new FakeRest();
+        rest.failCreateAfterPersist = true;
+        rest.pageUsesDataField = true;
+        SubtaskOrchestrator orchestrator = orchestrator(rest, null);
+
+        ToolResult result = orchestrator.execute(context("agent", SubtaskCapabilitySnapshot.empty(), null),
+                call(MAPPER.createObjectNode().put("prompt", "recover").put("delivery_policy", "remote")));
+
+        assertTrue(result.isSuccess(), result.getError());
+        assertEquals(1, rest.createCount.get());
+        assertEquals(1, rest.listCount.get());
+        assertEquals("task-1", result.getResult().path("results").get(0).path("task_id").asText());
+        assertEquals("success", result.getResult().path("results").get(0).path("status").asText());
+    }
+
+    @Test
     void timeoutCancelsWithRequestIdAndExpectedVersion() {
         FakeRest rest = new FakeRest();
         rest.terminalImmediately = false;
@@ -505,6 +524,8 @@ class SubtaskOrchestratorTest {
         private final Map<String, ObjectNode> tasks = new LinkedHashMap<>();
         private volatile boolean failCreateAfterPersist;
         private volatile boolean terminalImmediately = true;
+        // R5 D-AK3-RECONCILE：真实后端 ClientCollaborationTaskPage 用 data 字段分页。
+        private volatile boolean pageUsesDataField;
         private volatile java.util.concurrent.CountDownLatch createGate;
 
         private FakeRest() {
@@ -547,6 +568,13 @@ class SubtaskOrchestratorTest {
                 listCount.incrementAndGet();
                 ArrayNode result = MAPPER.createArrayNode();
                 tasks.values().forEach(task -> result.add(task.deepCopy()));
+                if (pageUsesDataField) {
+                    ObjectNode page = MAPPER.createObjectNode();
+                    page.put("offset", 0);
+                    page.put("total", result.size());
+                    page.set("data", result);
+                    return page;
+                }
                 return result;
             }
             if (path.startsWith(BASE + "/")) {

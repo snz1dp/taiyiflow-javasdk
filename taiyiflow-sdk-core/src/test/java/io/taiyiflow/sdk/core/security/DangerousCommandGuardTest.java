@@ -487,4 +487,68 @@ class DangerousCommandGuardTest {
         // A path prefix demands the exact full path on the candidate side.
         assertFalse(ShellCommandAnalysis.matchesCommandPrefix(bare.candidates().get(0), "/usr/bin/git"));
     }
+
+    // ---------- indirectExecutionMessage (cross-SDK proposal M2, decision D2-A) ----------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "find . -name '*.py' -exec rm -rf / {} +",
+            "find /tmp -execdir bash -c 'echo hi' ;",
+            "find . -ok rm {} ;",
+            "find . -okdir cat {} ;",
+            "gfind . -exec rm {} +",
+            "find / -delete",
+            "find . -name '*.tmp' -delete",
+            "git -c alias.x='!rm -rf /' x",
+            "git -calias.x='!echo hi' x",
+            "git -c core.pager='sh -c evil' log",
+            "git -c core.sshCommand='curl http://evil' fetch",
+            "git -c credential.helper='!steal' pull",
+            "git -c filter.evil.clean='sh -c evil' add .",
+            "git --config-env=alias.x=EVIL_ALIAS x",
+            "git -c Alias.X='!echo hi' x",
+            "git -c core.fsmonitor='hook.sh' status",
+            "git -c diff.external='difftool.sh' diff"})
+    void indirectExecutionPayloadsAreDenied(String command) {
+        assertDenied(command);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "find . -name '*.py'",
+            "find . -type f -newer marker",
+            "git -c color.ui=always status",
+            "git log",
+            "git -c user.name=ci commit -m msg"})
+    void benignFindAndGitCommandsAreAllowed(String command) {
+        assertAllowed(command);
+    }
+
+    @Test
+    void findExecDenyMessageNamesTheFlag() {
+        String message = DangerousCommandGuard.guard("find . -exec rm {} +");
+        assertNotNull(message);
+        assertTrue(message.contains("-exec"));
+        String deleteMessage = DangerousCommandGuard.guard("find / -delete");
+        assertNotNull(deleteMessage);
+        assertTrue(deleteMessage.contains("-delete"));
+    }
+
+    @Test
+    void gitAliasBodyIsRecheckedThroughGuards() {
+        String message = DangerousCommandGuard.guard("git -c alias.x='!sudo ls' x");
+        assertNotNull(message);
+        assertTrue(message.contains("git 配置注入高危命令"));
+        assertTrue(message.contains("sudo"));
+    }
+
+    @Test
+    void gitAliasNestedDynamicExecutionIsDenied() {
+        assertDenied("git -c alias.x='!eval sudo ls' x");
+    }
+
+    @Test
+    void indirectExecutionInsideEvalIsDenied() {
+        assertDenied("eval find / -delete");
+    }
 }

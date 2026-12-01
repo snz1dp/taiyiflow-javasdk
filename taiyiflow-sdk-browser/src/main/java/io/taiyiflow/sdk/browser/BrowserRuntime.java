@@ -289,7 +289,9 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
         int deltaX = bounded(intValue(arguments, "delta_x", 0), -100_000, 100_000);
         int deltaY = bounded(intValue(arguments, "delta_y", 300), -100_000, 100_000);
         String selector = selector(tab, arguments, false);
-        int[] delta = {deltaX, deltaY};
+        // Playwright Java cannot serialize a primitive int[] across the driver protocol
+        // ("Unsupported type of argument: [I@..."); pass a List so the JS side receives an array.
+        java.util.List<Integer> delta = java.util.List.of(deltaX, deltaY);
         if (selector.isBlank()) {
             tab.page.evaluate("delta => window.scrollBy(delta[0], delta[1])", delta);
         } else {

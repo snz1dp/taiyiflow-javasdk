@@ -15,14 +15,31 @@ public enum PermissionPolicy implements PermissionHook {
             "task_stop", "task_delete", "task_cleanup", "todo_write", "file_edit",
             "document_unstructured", "write_file", "schedule_create", "schedule_update",
             "skill_create", "skill_upload", "skill_delete",
-            "schedule_delete", "schedule_toggle");
+            "schedule_delete", "schedule_toggle", "run_subtask");
+
+    /**
+     * Read-only whitelist for the READONLY policy (cross-SDK proposal H1, decision D1-A).
+     * Collected from the tools actually registered by the SDK plugins; desktop-only names
+     * (terminal_capture/terminal_read/get_sso_token) are intentionally not included.
+     */
+    private static final Set<String> READONLY_TOOLS = Set.of(
+            "read_file", "glob_files", "search_files", "list_files", "search", "grep",
+            "task_list", "task_output", "process_list", "process_output", "ask_user",
+            "skill_list", "skill_fetch", "image_understanding", "audio_understanding",
+            "video_understanding", "schedule_list", "schedule_runs", "session_context");
 
     @Override
     public CompletableFuture<Decision> onPermission(String sessionId, ToolCall toolCall) {
-        if (!isMutating(toolCall.getName()) || this == AUTO) {
+        if (this == AUTO) {
             return CompletableFuture.completedFuture(Decision.ALLOW);
         }
-        Decision decision = this == CONFIRM ? Decision.ASK : Decision.DENY;
+        if (this == READONLY) {
+            // Fail-closed whitelist (cross-SDK proposal H1, decision D1-A): tools outside
+            // READONLY_TOOLS (MCP, custom registrations, run_subtask) are denied.
+            Decision decision = isReadOnly(toolCall.getName()) ? Decision.ALLOW : Decision.DENY;
+            return CompletableFuture.completedFuture(decision);
+        }
+        Decision decision = isMutating(toolCall.getName()) ? Decision.ASK : Decision.ALLOW;
         return CompletableFuture.completedFuture(decision);
     }
 
@@ -36,6 +53,26 @@ public enum PermissionPolicy implements PermissionHook {
             return !Set.of("displays_context", "windows_context", "screenshot").contains(suffix);
         }
         return MUTATING_TOOLS.contains(toolName);
+    }
+
+    /**
+     * Whitelist classification for the READONLY policy (fail-closed).
+     *
+     * <p>Browser/computer tools reuse the existing prefix + read-only suffix whitelist;
+     * built-in tools must appear in {@code READONLY_TOOLS}. Unknown names (MCP {@code c_*}
+     * tools, custom registrations) are not read-only. {@link #isMutating(String)} keeps its
+     * blacklist semantics for CONFIRM and ask/plan request-mode filtering.
+     */
+    public static boolean isReadOnly(String toolName) {
+        if (toolName != null && toolName.startsWith("taiyiflow-in-chrome__")) {
+            String suffix = toolName.substring("taiyiflow-in-chrome__".length());
+            return Set.of("tabs_context", "read_text", "read_console").contains(suffix);
+        }
+        if (toolName != null && toolName.startsWith("taiyiflow-computer__")) {
+            String suffix = toolName.substring("taiyiflow-computer__".length());
+            return Set.of("displays_context", "windows_context", "screenshot").contains(suffix);
+        }
+        return READONLY_TOOLS.contains(toolName);
     }
 
     /** Parses a configuration value (auto/confirm/readonly); unknown keys return null. */

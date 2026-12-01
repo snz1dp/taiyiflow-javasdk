@@ -16,6 +16,9 @@ import java.util.concurrent.CompletableFuture;
  * <ul>
  *   <li>Java has no "unclassified → confirm" bucket; classification reuses
  *       {@link PermissionPolicy#isMutating(String)} (non-mutating → allow).</li>
+ *   <li>READONLY is fail-closed (cross-SDK proposal H1, decision D1-A): tools outside
+ *       {@link PermissionPolicy#isReadOnly(String)} are denied unless an explicit allow
+ *       rule matches (decision D3-A: the whitelist DENY sits after rule matching).</li>
  *   <li>READONLY also denies mutating browser/computer tools (stricter than Electron).</li>
  *   <li>The dangerous-command guard always applies: the Java shell runtime is always sandboxed,
  *       so Electron's sandbox-off networkDownload exemption does not exist here.</li>
@@ -61,7 +64,9 @@ public final class PermissionGate implements PermissionHook {
         }
 
         PermissionPolicy effective = effectivePolicy(name);
-        if (effective == PermissionPolicy.READONLY && mutating) {
+        boolean readonlyBlocked = effective == PermissionPolicy.READONLY
+                && !PermissionPolicy.isReadOnly(name);
+        if (readonlyBlocked && mutating) {
             return deny("只读模式禁止执行该工具 (" + name + ")");
         }
 
@@ -93,6 +98,12 @@ public final class PermissionGate implements PermissionHook {
 
         if (matched == PermissionRule.Action.ALLOW) {
             return allow();
+        }
+
+        if (readonlyBlocked) {
+            // H1/D3-A: unclassified tools are denied under READONLY after rule matching,
+            // so an explicit allow rule remains the escape hatch.
+            return deny("只读模式仅允许白名单内的只读工具 (" + name + ")，可通过显式 allow 规则豁免");
         }
 
         if (effective == PermissionPolicy.AUTO) {

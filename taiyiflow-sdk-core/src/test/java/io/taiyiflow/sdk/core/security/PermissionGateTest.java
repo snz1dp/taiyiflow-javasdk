@@ -203,6 +203,37 @@ class PermissionGateTest {
         assertTrue(result.reason().contains("只读模式"));
     }
 
+    // --- H1 fail-closed READONLY whitelist (D1-A / D3-A) ---
+
+    @Test
+    void readonlyDeniesUnclassifiedToolsAfterRuleMatching() {
+        PermissionGate gate = gate(PermissionPolicy.READONLY);
+        for (String name : new String[]{"c_local_shell_exec", "mcp_custom_tool"}) {
+            PermissionHook.PermissionResult result = decide(gate, call(name, null));
+            assertEquals(PermissionHook.Decision.DENY, result.decision(), name);
+            assertTrue(result.reason().contains("白名单"), name);
+        }
+        // run_subtask is classified mutating: denied by the earlier mutating branch.
+        PermissionHook.PermissionResult subtask = decide(gate, call("run_subtask", null));
+        assertEquals(PermissionHook.Decision.DENY, subtask.decision());
+        assertTrue(subtask.reason().contains("只读模式"));
+    }
+
+    @Test
+    void readonlyExplicitAllowRuleExemptsWhitelist() {
+        // D3-A: the whitelist DENY sits after rule matching, allow rules stay the escape hatch.
+        PermissionGate gate = gate(PermissionPolicy.READONLY,
+                PermissionRule.of("allow", "c_local_shell_exec", null));
+        assertEquals(PermissionHook.Decision.ALLOW,
+                decide(gate, call("c_local_shell_exec", null)).decision());
+        // deny/ask rules still take precedence over allow.
+        PermissionGate denyGate = gate(PermissionPolicy.READONLY,
+                PermissionRule.of("allow", "c_local_shell_exec", null),
+                PermissionRule.of("deny", "c_local_shell_exec", null));
+        assertEquals(PermissionHook.Decision.DENY,
+                decide(denyGate, call("c_local_shell_exec", null)).decision());
+    }
+
     // --- browser / computer branch ---
 
     @Test

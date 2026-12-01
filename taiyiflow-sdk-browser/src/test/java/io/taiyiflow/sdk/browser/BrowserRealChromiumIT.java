@@ -133,6 +133,17 @@ class BrowserRealChromiumIT {
                     MAPPER.createObjectNode().put("path", workspace.resolve("custom.png").toString()));
             assertFalse(rejected.isSuccess());
             assertTrue(rejected.getError().contains("does not accept a custom path"));
+
+            // R5 batch-4 AK-1 regression: scroll must serialize its delta across the Playwright
+            // driver protocol. A primitive int[] failed with "Unsupported type of argument: [I@..."
+            // on real Chromium; the fix passes a List. Cover both page-level and element-level scroll.
+            ToolResult pageScroll = execute(plugins, context, "scroll",
+                    MAPPER.createObjectNode().put("delta_y", 120));
+            assertTrue(pageScroll.isSuccess(), pageScroll::getError);
+            assertTrue(pageScroll.getResult().path("delta_y").asInt() == 120);
+            ToolResult elementScroll = execute(plugins, context, "scroll",
+                    MAPPER.createObjectNode().put("selector", "#editable").put("delta_y", 40));
+            assertTrue(elementScroll.isSuccess(), elementScroll::getError);
         } finally {
             if (runtime != null) runtime.close();
             server.stop(0);

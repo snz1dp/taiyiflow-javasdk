@@ -335,7 +335,11 @@ public final class SubtaskOrchestrator implements PluginManager.ContextualToolHa
                                  String childSessionId, String childRunId) throws Exception {
         JsonNode listed = tasks.list(Map.of("source_run_id", sourceRunId,
                 "task_kind", "dialogue_subtask", "active_only", false, "limit", 100));
-        JsonNode values = listed != null && listed.isArray() ? listed : listed == null ? null : listed.get("items");
+        // R5 缺陷修复（D-AK3-RECONCILE）：后端 ClientCollaborationTaskPage 的分页字段是 data
+        // （api/v1/schemas.py），不是 items；原实现只读 items 导致创建结果未知时对账恒失败。
+        JsonNode values = listed != null && listed.isArray() ? listed
+                : listed == null ? null
+                : listed.has("data") ? listed.get("data") : listed.get("items");
         if (values == null || !values.isArray()) return null;
         for (JsonNode value : values) {
             if (idempotencyKey.equals(text(value, "idempotency_key"))

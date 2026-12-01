@@ -1,8 +1,9 @@
 # R5 边界验收报告（批次 3–5：AH–AL）
 
-> 状态：**执行中**（2026-11-29 起）
+> 状态：**批次 3/4/5 SDK 侧全部完成**（2026-11-29 起，2026-12-01 批次 4/5 收口）
 > 前置：批次 1（AD 远程 CDP）与批次 2（AG 容器形态）已各自出报告并通过。
 > 本报告按计划 §十 要求逐项记录"通过/失败/待环境"三态；本地单测通过不计入真实验收。
+> 待环境项：AL-4 真实网关 401 矩阵（需用户 Dashserv 网关环境）；TS-9 网关回填联调（另见工具挂起计划）。
 
 ## 一、批次 3 进度总览
 
@@ -15,6 +16,28 @@
 | AI-2 tool-calls 对账（Outbox 补传） | ✅ 通过（2026-12-01，attach→resume 全链路 + resume 对照各 13/13） | attach 模式 `/tmp/tyf_r5/b3/ai2-attach-run33.log`（TOTAL 13 PASS 13）、resume 对照 `/tmp/tyf_r5/b3/ai2-resume-run7.log`（TOTAL 13 PASS 13）。修复 SDK 缺陷 D-AI2-SNAPSHOT（attach 到 ready 快照误判 DONE）后，attach（回放+Outbox 冲刷，落 DISCONNECTED）→ 探测 ready checkpoint → `resume(cp)` 全链路：不重执行（executions=1/redispatches=0）、run DONE、模型回传 marker、平台记录 success/payload 一致、Outbox drain 全过。原 D-AI2-ATTACH"后端重派发缺陷"定性作废（见 §二），全链路下未复现重执行 |
 | AI-3 notification.v1 闭环 | ✅ 通过（2026-12-01，16/16） | online `/tmp/tyf_r5/b3/ai3-online-run2.log`（8/8）、backlog `/tmp/tyf_r5/b3/ai3-backlog-run2.log`（4/4）、read `/tmp/tyf_r5/b3/ai3-read-run1.log`（4/4）。在线：真实任务终态触发 `notification.v1` deliver（category=task/event_type=task.finished，payload 含 task_id/status）→ SDK 自动 ack（`notification.ack`）→ 平台 `acked_at` 落库；离线积压：worker 离线期间产生通知，重连后 REST recent 兜底拉取 + deliver 补投 + ack 闭环；已读：`POST notifications/read` 后 `read_at` 落库、recent 不再返回未读。capability `notification.v1` 与实现一致。观察项 OBS-2：REST recent 兜底仅覆盖 unread，已 ack 未 read 的通知不重复投递（符合契约，非缺陷） |
 | AI-4 子任务取消契约 | ✅ 通过（2026-12-01，7/7 + 幂等/pending 对照） | running 场景 `/tmp/tyf_r5/b3/ai4-fixed-run1.log`（TOTAL 7 PASS 7）：平台真实派单（REST create→WS task.dispatch）→ handler 阻塞执行 → REST `POST /collaborations/{id}/cancel`（request_id）→ WS `task.cancel` 送达 → handler 被 interrupt → cancelled 确认恰一次 → 平台终态 cancelled（version 5）、无 success/failed 回报、executions=1。重复 cancel 幂等：同 request_id 与异 request_id 二次 cancel 均不改终态（仍 cancelled/version 5/原 request_id）。pending 对照：先 cancel 后 worker 上线，平台 `cancelled_before_dispatch` 终态、重连后不派发（NO_DISPATCH）。修复 SDK 缺陷 D-AI4-CANCEL（见 §二）后复验通过；`TaskExecutorTest` 15/15 |
+
+## 一之二、批次 4 进度总览（AJ/AK，2026-12-01）
+
+| 用例 | 状态 | 证据 |
+|---|---|---|
+| AJ-1 AUTO 档高危 deny 矩阵 | ✅ 通过 | `/tmp/tyf_r5/b4/aj-perm-run1.log`（TOTAL 47 PASS 47，与 AJ-2/AJ-3 同驱动）。M2 守卫补盲逐项对照：`find -exec/-delete`、git alias 注入（`alias.*=!sh`）、`eval` 嵌套、rm 危险形态全部 DENY；模型文本诱导不能绕过（工具参数才是判定面）；READONLY 白名单化（H1）口径一致 |
+| AJ-2 审批超时≠DENY | ✅ 通过 | 同上；CONFIRM 档不回应审批直至超时 → 显式 `timeout` 结果（非静默 DENY），会话可继续 |
+| AJ-3 PermissionRule 细粒度 | ✅ 通过 | 同上；yml rules deny rm / ask schedule_delete 生效，优先级 deny>ask>allow；规则列表不可变（技能文本不可反向修改）；READONLY 只读豁免 ALLOW、写操作仍 DENY |
+| AJ-4 多会话并行 resume | ✅ 通过 | `/tmp/tyf_r5/b4/aj4-run6.log`（TOTAL 10 PASS 10）：两会话同时暂停→并行恢复 6ms 内先后启动、互不阻塞；租约锁拒绝重复 resume（第二请求 lease busy）；checkpoint 身份与原 run 一致；终态后租约释放可再获取 |
+| AK-1 浏览器参数别名 + search_files schema 别名 | ✅ 通过 | `/tmp/tyf_r5/b4/ak1-run4.log`（TOTAL 16 PASS 16）：真实 Chromium（BrowserRuntime HEADLESS）下 type/press_key/select_option/hover/scroll 等别名映射成功；跨会话隔离（foreign session 拒绝）；私网地址导航拦截不放宽 |
+| AK-2 白板技能过滤 | ✅ 通过 | `/tmp/tyf_r5/b4/ak2-run1.log`（TOTAL 7 PASS 7）：真实 Electron 内置 whiteboard SKILL.md 复制到 workspace 技能根 + 真实平台技能供应（19 项）参与。白板关闭（仅 whiteboard_open 入口工具）→ 白板技能被过滤、控制技能保留（选择性过滤）；无任何白板工具 → 过滤；白板打开（含 whiteboard_write 等非入口工具）→ 供应；availableTools=null → 不过滤。与 Electron `assits-skill-filter.js`/`assits-tool-filter.js` 口径逐项对照一致 |
+| AK-3 run_subtask 远程 detached | ✅ 通过 | `/tmp/tyf_r5/b4/ak3-run4.log`（TOTAL 12 PASS 12）：orchestrator（parent client）→ 真实平台 create → WS task.dispatch 派发到另一在线 client（dialogue_subtask 能力协商）→ 目标经生产 PlatformTaskReporter 回报 running→success。detached 立即返回（108ms，本地恒等待语义不适用远端）、detached=true + child/source 身份齐全；父取消不达 detached 任务（AI-4 联动）；平台终态 success + marker payload 一致；幂等对账：重放原 create payload 返回同一 taskId（后端 request_hash 去重）、按 source_run_id+idempotency_key 列表对账命中恰 1 条。修复 SDK 缺陷 D-AK3-RECONCILE（见 §二） |
+
+## 一之三、批次 5 进度总览（AL，2026-12-01）
+
+| 用例 | 状态 | 证据 |
+|---|---|---|
+| AL-1 /config 配额消费 | ✅ 通过 | `/tmp/tyf_r5/b4/al-run7.log`（TOTAL 20 PASS 20，与 AL-2/3/5 同驱动）。真实 `/config max_parallelism_subtask=0` → `createSubtaskOrchestrator` 返回 null（run_subtask 不供应）；D4 授权临时改 2：local=4/server=2 → 2（只收紧）、local=1/server=2 → 1（不放宽）；验后已恢复 0 并复核 |
+| AL-2 新键容忍 | ✅ 通过 | 同上；真实 /config 55 键含 `ontology=true` 等新键解析无错，default_flow_id/stream_protocol/client_max_session_concurrency 均正确落值 |
+| AL-3 三层配置矩阵 | ✅ 通过 | 同上；Builder / worker.yml（WorkerConfigLoader→DigitalWorkerMain.build）/ starter（真实 Spring ApplicationContextRunner 装配 DigitalWorkerAutoConfiguration）三层同值对照：clientType=desktop、shellCommandTimeout=PT45S、subtaskMaxTasks=8、subtaskMaxParallelism=2、subtaskTimeout=PT30M 全矩阵一致 |
+| AL-4 Dashserv 网关身份文档审查 | ✅ 文档审查通过；真实 401 矩阵**待用户环境** | `docs/deployment.md` §经 Dashserv 网关接入 与后端逐项对照一致：`gateway_dashserv_api_url/access_algorithm/token/private_key/token_expires` 默认值（settings/base.py:311-323）、consumer 校验链（enabled=true + app_code 非空 → 服务账号四级校验，dashserv_util.py:182-195）、缓存 60s 含负缓存（CONSUMER_CACHE_TTL_SECONDS=60）、管理接口超时 5s（REQUEST_TIMEOUT_SECONDS=5）。文档不伪装支持（明确 SDK 不伪造身份、网关不可达非 401 按连接失败退避）。真实网关 401 矩阵需用户 Dashserv 环境，标注待环境 |
+| AL-5 REST 配套冒烟 | ✅ 通过 | 同 al-run7.log；health/health_check（storage/chat/db 全 ok）/version（1.2.0）/quotas usage（unlimited）/credits balance（accounts 结构）/online-desktops（online=true）真实响应与封装一致 |
 
 ## 二、缺陷修复记录
 
@@ -99,6 +122,15 @@
 - **真实复验**：`ai4-fixed-run1.log` 7/7 全过，平台终态 cancelled（version 5，cancel_request_id 一致）；重复 cancel（同/异 request_id）与 pending 先取消场景均幂等一致。
 - **文档**：`docs/execution-control.md` 子任务取消契约"执行方确认"条目已更新为 WS 通道口径。
 
+### D-AK3-RECONCILE：findCreated 对账只读 items，后端分页字段是 data（AK-3 发现，已修复 2026-12-01）
+
+- **现象**：AK-3 首轮真实验收中，按 `source_run_id + idempotency_key` 列表对账命中 0 条（`AK-3-reconcile-by-idempotency-key` FAIL）；重放 create 的幂等去重本身正常（后端 request_hash 返回同一 taskId）。
+- **根因**（前后端代码双向核实）：后端 `GET /agents/client/collaborations` 返回 `ClientCollaborationTaskPage`（taiyiflow-dev `api/v1/schemas.py:4929`），分页数据字段是 **`data`**；SDK `SubtaskOrchestrator.findCreated` 只读 `listed.get("items")` → 真实平台恒返回 null。影响面：**创建结果未知时的对账恢复路径**（create 抛异常或 200 无效 body 后走 findCreated），在真实平台上必然失败并回报 `unknown`——违反"状态未知时不得重放副作用"的补偿设计意图（对账本应避免盲目重建）。既有单测 FakeRest 返回裸数组掩盖了该缺陷。
+- **修复**：`findCreated` 依次接受裸数组 / `data`（后端真实契约）/ `items`（兼容旧假实现）；注释标注后端 schema 出处。
+- **对照单测**：`SubtaskOrchestratorTest` 新增 `reconcilesLostCreateResponseWithBackendDataPage`（FakeRest 增加 `pageUsesDataField` 开关模拟真实分页信封）；既有 `reconcilesLostCreateResponseWithoutRepeatingPost`（裸数组）保持通过，20/20。
+- **真实复验**：`ak3-run4.log` 12/12 全过，对账命中恰 1 条且 taskId 一致。
+- **附带澄清（非缺陷）**：目标 worker 回报生命周期必须镜像 `TaskExecutor.executePrepared`（D-STATE 口径）——插件 WS `task.ack` 已把平台置为 acknowledged，执行方只 REST 回报 running→success；驱动若再 REST 回报 acknowledged 会 409（acknowledged→acknowledged 非法）。首轮驱动的 409 系驱动接线错误，非 SDK 缺陷。
+
 ## 三、遗留观察项
 
 - **OBS-1（间歇零事件 + 看门狗超时）**：ai1-run5/6/8 出现首帧后 5–8s 内零流事件即触发 `Stream idle watchdog timed out`（executions=0）。run7/run9 同配置正常。初步归类为平台侧首事件延迟（模型思考期无 heartbeat 到达）与 5s 极短 idle 的叠加，非工具期误杀（AI-1 验收目标本身已通过）。后续若复现，需核对看门狗"注册工具时长下限"是否应在 run 开始即生效，而非仅在工具执行期生效；暂不阻塞批次 3。
@@ -106,6 +138,7 @@
 
 ## 四、环境口径
 
-- 平台：本机 taiyiflow-dev（127.0.0.1:7861），直连后端（X-Credential-* 身份），flow `cc0d4d2f-bb23-49e0-9166-e9c9700ec361`。
-- 验收程序：`/tmp/tyf_r5/b3/B3AhVerify.java`、`B3Ai1Verify.java`、`B3Ai2Verify.java`、`B3Ai3Verify.java`（+`ai3_platform.py` 驱动）、`B3Ai4Verify.java`（+`ai4_platform.py` 驱动）；日志 `ah-run6.log`、`ai1-run9.log`、`ai2-attach-run33.log`、`ai2-resume-run7.log`、`ai3-online-run2.log`、`ai3-backlog-run2.log`、`ai3-read-run1.log`、`ai4-fixed-run1.log`。
-- 副作用控制：独立会话前缀 `r5-b3-`，探针工具无业务副作用。
+- 平台：本机 taiyiflow-dev，直连后端（X-Credential-* 身份），flow `cc0d4d2f-bb23-49e0-9166-e9c9700ec361`。批次 3 经 127.0.0.1:7861（故障代理/直连），批次 4/5 经 127.0.0.1:7860 直连。
+- 批次 3 验收程序：`/tmp/tyf_r5/b3/B3AhVerify.java`、`B3Ai1Verify.java`、`B3Ai2Verify.java`、`B3Ai3Verify.java`（+`ai3_platform.py` 驱动）、`B3Ai4Verify.java`（+`ai4_platform.py` 驱动）；日志 `ah-run6.log`、`ai1-run9.log`、`ai2-attach-run33.log`、`ai2-resume-run7.log`、`ai3-online-run2.log`、`ai3-backlog-run2.log`、`ai3-read-run1.log`、`ai4-fixed-run1.log`。
+- 批次 4/5 验收程序：`/tmp/tyf_r5/b4/B4AjPermVerify.java`（AJ-1/2/3）、`B4Aj4Verify.java`、`B4Ak1Verify.java`（本地 fixture 127.0.0.1:7863 + 真实 Chromium）、`B4Ak2Verify.java`、`B4Ak3Verify.java`、`B4AlVerify.java`；日志 `aj-perm-run1.log`、`aj4-run6.log`、`ak1-run4.log`、`ak2-run1.log`、`ak3-run4.log`、`al-run7.log`。
+- 副作用控制：独立会话前缀 `r5-b3-`/`r5-b4-`，探针工具无业务副作用；AL-1/D4 临时配额变更（max_parallelism_subtask 0→2→0）已恢复并复核；AK-3 派单任务均达终态 success，无遗留活跃任务。

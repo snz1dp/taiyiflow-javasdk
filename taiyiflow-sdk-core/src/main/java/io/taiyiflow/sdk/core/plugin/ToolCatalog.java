@@ -127,7 +127,14 @@ public final class ToolCatalog {
             return false;
         }
         boolean readOnlyRequest = "ask".equals(requestMode) || "plan".equals(requestMode);
-        return !(readOnlyRequest || permissionPolicy == PermissionPolicy.READONLY)
-                || !PermissionPolicy.isMutating(definition.getName());
+        if (readOnlyRequest) {
+            return !PermissionPolicy.isMutating(definition.getName());
+        }
+        if (permissionPolicy == PermissionPolicy.READONLY) {
+            // Catalog visibility mirrors the gate's fail-closed whitelist (proposal H1):
+            // unclassified tools must not be offered to the model under READONLY.
+            return PermissionPolicy.isReadOnly(definition.getName());
+        }
+        return true;
     }
 }

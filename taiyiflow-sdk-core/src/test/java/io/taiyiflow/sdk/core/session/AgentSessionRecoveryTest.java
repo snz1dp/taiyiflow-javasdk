@@ -708,6 +708,9 @@ class AgentSessionRecoveryTest {
                 .clientId("client-1")
                 .deviceId("device-1")
                 .streamProtocol(StreamProtocol.SSE)
+                // H1 fail-closed READONLY hides unclassified custom tools; recovery tests
+                // execute probe tools, so run under AUTO like an executing digital worker.
+                .permissionPolicy(io.taiyiflow.sdk.hooks.PermissionPolicy.AUTO)
                 .recoveryPolicy(policy)
                 .recoveryBackoff(Duration.ofMillis(1), Duration.ofMillis(2))
                 .recoveryMaxAttempts(attempts)

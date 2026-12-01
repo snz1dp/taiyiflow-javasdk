@@ -97,6 +97,9 @@ class AgentSessionToolSuspendTest {
                 .clientId("client-1")
                 .deviceId("device-1")
                 .streamProtocol(StreamProtocol.SSE)
+                // H1 fail-closed READONLY hides unclassified custom tools; suspend tests
+                // execute probe tools, so use AUTO like an executing digital worker.
+                .permissionPolicy(io.taiyiflow.sdk.hooks.PermissionPolicy.AUTO)
                 .build();
     }
 

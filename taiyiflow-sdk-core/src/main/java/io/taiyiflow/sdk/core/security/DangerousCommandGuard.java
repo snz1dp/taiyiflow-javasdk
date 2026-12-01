@@ -130,6 +130,9 @@ public final class DangerousCommandGuard {
             message = destructiveActionMessage(analysis, preview);
         }
         if (message == null) {
+            message = indirectExecutionMessage(analysis);
+        }
+        if (message == null) {
             message = scriptDestructiveMessage(analysis, preview);
         }
         if (message == null) {
@@ -566,6 +569,115 @@ public final class DangerousCommandGuard {
         return false;
     }
 
+    private static final Set<String> FIND_EXECUTABLES = Set.of("find", "gfind");
+    private static final Set<String> FIND_EXEC_FLAGS = Set.of("-exec", "-execdir", "-ok", "-okdir");
+    /** git -c/--config-env keys whose values are executed by git itself (proposal M2, D2-A). */
+    private static final List<String> GIT_INJECTION_KEYS = List.of(
+            "alias.", "core.pager", "core.editor", "core.sshcommand", "core.fsmonitor",
+            "diff.external", "credential.helper");
+    private static final Pattern GIT_FILTER_INJECTION =
+            Pattern.compile("^filter\\..+\\.(?:clean|smudge|process)(?:=.*)?$");
+
+    /**
+     * Deny indirect execution payloads the argv[0] analysis cannot see (proposal M2, D2-A).
+     *
+     * <p>Conservative granularity: find -exec/-execdir/-ok/-okdir and -delete are denied
+     * outright (predicate scope cannot be verified statically); git configuration injection
+     * keys are denied, and {@code !}-prefixed alias bodies are additionally re-checked through
+     * the existing guards with the dynamic-execution nesting budget.
+     */
+    private static String indirectExecutionMessage(Result analysis) {
+        return indirectExecutionMessage(analysis, 0);
+    }
+
+    private static String indirectExecutionMessage(Result analysis, int depth) {
+        for (Candidate candidate : analysis.candidates()) {
+            String base = candidate.executableBase();
+            List<String> args = lowerArgs(candidate);
+            if (FIND_EXECUTABLES.contains(base)) {
+                if (args.stream().anyMatch(FIND_EXEC_FLAGS::contains)) {
+                    return "检测到 find 间接执行子命令（-exec/-execdir/-ok/-okdir），"
+                            + "无法核实实际执行内容，当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
+                }
+                if (args.contains("-delete")) {
+                    return "检测到 find -delete 批量删除，删除范围由谓词决定、无法静态核实，"
+                            + "当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
+                }
+            }
+            if (base.equals("git")) {
+                String message = gitConfigInjectionMessage(candidate.args(), depth);
+                if (message != null) {
+                    return message;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String gitConfigInjectionMessage(List<String> args, int depth) {
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            String value = null;
+            if ((arg.equals("-c") || arg.equals("--config-env")) && i + 1 < args.size()) {
+                value = args.get(i + 1);
+            } else if (arg.startsWith("-c") && arg.length() > 2 && !arg.startsWith("--")) {
+                value = arg.substring(2);
+            } else if (arg.startsWith("--config-env=")) {
+                value = arg.substring("--config-env=".length());
+            }
+            if (value == null) {
+                continue;
+            }
+            int eq = value.indexOf('=');
+            String key = (eq >= 0 ? value.substring(0, eq) : value).trim();
+            String keyLower = key.toLowerCase(Locale.ROOT);
+            String body = eq >= 0 ? value.substring(eq + 1) : null;
+            boolean injectable = GIT_INJECTION_KEYS.stream().anyMatch(keyLower::startsWith)
+                    || GIT_FILTER_INJECTION.matcher(keyLower).matches();
+            if (!injectable) {
+                continue;
+            }
+            if (body != null && body.stripLeading().startsWith("!") && depth < MAX_DYNAMIC_NESTING) {
+                String script = body.stripLeading().substring(1);
+                Result nested = ShellCommandAnalysis.analyze(script);
+                String nestedPreview = script.toLowerCase(Locale.ROOT);
+                String inner = dangerousMessageForNested(nested, nestedPreview);
+                if (inner == null) {
+                    inner = indirectExecutionMessage(nested, depth + 1);
+                }
+                if (inner != null) {
+                    return "检测到 git 配置注入高危命令：" + inner;
+                }
+                if (depth + 1 < MAX_DYNAMIC_NESTING) {
+                    String deeper = dynamicExecutionMessage(nested, depth + 1);
+                    if (deeper != null) {
+                        return "检测到 git 配置注入高危命令：" + deeper;
+                    }
+                }
+            }
+            return "检测到 git 配置注入可执行键（" + key + "），当前为自动模式，拒绝执行。"
+                    + "请切换到确认模式后再执行。";
+        }
+        return null;
+    }
+
+    private static String dangerousMessageForNested(Result analysis, String preview) {
+        for (Candidate candidate : analysis.candidates()) {
+            String message = dangerousCommandMessage(candidate);
+            if (message != null) {
+                return message;
+            }
+        }
+        String message = destructiveActionMessage(analysis, preview);
+        if (message == null) {
+            message = reverseShellMessage(analysis, preview);
+        }
+        if (message == null) {
+            message = networkDownloadMessage(analysis);
+        }
+        return message;
+    }
+
     private static String dynamicExecutionMessage(Result analysis) {
         return dynamicExecutionMessage(analysis, 0);
     }
@@ -605,6 +717,10 @@ public final class DangerousCommandGuard {
             String destructive = destructiveActionMessage(nested, nestedPreview);
             if (destructive != null) {
                 return "检测到 " + label + "高危命令：" + destructive;
+            }
+            String indirect = indirectExecutionMessage(nested, depth);
+            if (indirect != null) {
+                return "检测到 " + label + "高危命令：" + indirect;
             }
             String reverseShell = reverseShellMessage(nested, nestedPreview);
             if (reverseShell != null) {
