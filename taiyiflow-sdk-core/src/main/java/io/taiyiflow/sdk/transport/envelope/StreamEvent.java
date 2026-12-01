@@ -157,6 +157,29 @@ public class StreamEvent {
         return isNamedMessage("agent_loop_waiting");
     }
 
+    /**
+     * {@code message} event with {@code data.name=run_snapshot}: the authoritative run state
+     * delivered on attach (run_status + latest checkpoint). Used to distinguish a run that is
+     * merely frozen at a resumable checkpoint from one that genuinely finished.
+     */
+    public boolean isRunSnapshot() {
+        return isNamedMessage("run_snapshot");
+    }
+
+    /** {@code run_status} of a run_snapshot event (ready/running/network_freezing/...), or null. */
+    public String getRunStatus() {
+        return namedDataText("run_status");
+    }
+
+    /** The {@code checkpoint} object of a run_snapshot event, or null when the run has none. */
+    public JsonNode getSnapshotCheckpoint() {
+        if (!isRunSnapshot() || data == null) {
+            return null;
+        }
+        JsonNode checkpoint = data.get("checkpoint");
+        return checkpoint != null && checkpoint.isObject() ? checkpoint : null;
+    }
+
     /** {@code checkpoint_status} of a checkpoint-created event (waiting/paused/ready/...). */
     public String getCheckpointStatus() {
         return namedDataText("checkpoint_status");

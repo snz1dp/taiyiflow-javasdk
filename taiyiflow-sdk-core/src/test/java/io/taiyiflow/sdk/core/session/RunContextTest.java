@@ -163,4 +163,84 @@ class RunContextTest {
         assertEquals(List.of(), context.getWaitingCallIds());
         assertEquals(List.of(), context.getUncertainCallIds());
     }
+
+    private StreamEvent runSnapshot(String runStatus, String checkpointJson) throws Exception {
+        return new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"run_snapshot\",\"run_id\":\"run-1\",\"run_status\":\"" + runStatus
+                        + "\",\"checkpoint\":" + checkpointJson + "}"));
+    }
+
+    @Test
+    void readySnapshotWithResumableCheckpointIsRecoverableNotDone() throws Exception {
+        RunContext context = startedContext();
+        assertFalse(context.isSnapshotResumable());
+
+        context.update(runSnapshot("ready",
+                "{\"id\":\"cp-1\",\"version\":1,\"status\":\"ready\",\"resume_stage\":\"request_model\","
+                        + "\"waiting_call_ids\":[],\"uncertain_call_ids\":[],\"requires_user_resume\":false}"));
+
+        assertTrue(context.isSnapshotResumable());
+        assertEquals("cp-1", context.getCheckpointId());
+        assertEquals(1, context.getCheckpointVersion());
+    }
+
+    @Test
+    void snapshotNotResumableWhenRunStillRunning() throws Exception {
+        RunContext context = startedContext();
+        context.update(runSnapshot("running",
+                "{\"id\":\"cp-1\",\"version\":1,\"status\":\"ready\",\"waiting_call_ids\":[],"
+                        + "\"uncertain_call_ids\":[],\"requires_user_resume\":false}"));
+        assertFalse(context.isSnapshotResumable());
+    }
+
+    @Test
+    void snapshotNotResumableWhenCheckpointStillWaiting() throws Exception {
+        RunContext context = startedContext();
+        context.update(runSnapshot("ready",
+                "{\"id\":\"cp-1\",\"version\":1,\"status\":\"waiting\",\"waiting_call_ids\":[\"c-1\"],"
+                        + "\"uncertain_call_ids\":[],\"requires_user_resume\":false}"));
+        assertFalse(context.isSnapshotResumable());
+    }
+
+    @Test
+    void snapshotNotResumableWhenUserResumeRequired() throws Exception {
+        RunContext context = startedContext();
+        context.update(runSnapshot("ready",
+                "{\"id\":\"cp-1\",\"version\":1,\"status\":\"ready\",\"waiting_call_ids\":[],"
+                        + "\"uncertain_call_ids\":[],\"requires_user_resume\":true}"));
+        assertFalse(context.isSnapshotResumable());
+    }
+
+    @Test
+    void snapshotWithoutCheckpointIsNotResumable() throws Exception {
+        RunContext context = startedContext();
+        context.update(runSnapshot("ready", "null"));
+        assertFalse(context.isSnapshotResumable());
+    }
+
+    @Test
+    void consumeSnapshotMakesResumedCloseAuthoritative() throws Exception {
+        RunContext context = startedContext();
+        context.update(runSnapshot("ready",
+                "{\"id\":\"cp-1\",\"version\":1,\"status\":\"ready\",\"waiting_call_ids\":[],"
+                        + "\"uncertain_call_ids\":[],\"requires_user_resume\":false}"));
+        assertTrue(context.isSnapshotResumable());
+
+        context.consumeSnapshot();
+        assertFalse(context.isSnapshotResumable());
+    }
+
+    @Test
+    void beginResetsSnapshot() throws Exception {
+        RunContext context = startedContext();
+        context.update(runSnapshot("ready",
+                "{\"id\":\"cp-1\",\"version\":1,\"status\":\"ready\",\"waiting_call_ids\":[],"
+                        + "\"uncertain_call_ids\":[],\"requires_user_resume\":false}"));
+        assertTrue(context.isSnapshotResumable());
+
+        ChatRequest next = new ChatRequest("again", "session-1");
+        next.setRunId("run-2");
+        context.begin(next);
+        assertFalse(context.isSnapshotResumable());
+    }
 }

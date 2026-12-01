@@ -37,6 +37,15 @@ public class RunContext {
     // agent_loop_waiting event; used as the missed-checkpoint-event fallback at stream close.
     private final Set<String> waitingCallIds = new LinkedHashSet<>();
     private final Set<String> uncertainCallIds = new LinkedHashSet<>();
+    // Authoritative run state from the attach run_snapshot: a run frozen at a resumable
+    // checkpoint reports run_status=ready with a ready checkpoint even though the attach
+    // stream closes with run_finished=true. The close handler must not misread that as DONE.
+    private String snapshotRunStatus;
+    private boolean snapshotCheckpointResumable;
+    // The run_snapshot is an attach-time observation. Once a resume(checkpoint) begins it is
+    // stale: the resumed run's own terminal close must finalize DONE, not re-trigger the
+    // attach-snapshot DISCONNECTED fallback. Cleared when a new execution begins.
+    private boolean snapshotConsumed;
 
     public synchronized void begin(ChatRequest request) {
         runId = request.getRunId();
@@ -58,6 +67,9 @@ public class RunContext {
         persisted = false;
         waitingCallIds.clear();
         uncertainCallIds.clear();
+        snapshotRunStatus = null;
+        snapshotCheckpointResumable = false;
+        snapshotConsumed = false;
     }
 
     public synchronized void update(StreamEvent event) {
@@ -109,7 +121,43 @@ public class RunContext {
         } else if (event.isAgentLoopWaiting()) {
             replaceIds(waitingCallIds, data.get("waiting_call_ids"));
             replaceIds(uncertainCallIds, data.get("uncertain_call_ids"));
+        } else if (event.isRunSnapshot()) {
+            snapshotRunStatus = event.getRunStatus();
+            JsonNode checkpoint = event.getSnapshotCheckpoint();
+            snapshotCheckpointResumable = checkpoint != null
+                    && "ready".equals(text(checkpoint, "status"))
+                    && !checkpoint.path("requires_user_resume").asBoolean(false)
+                    && isEmptyArray(checkpoint.get("waiting_call_ids"))
+                    && isEmptyArray(checkpoint.get("uncertain_call_ids"));
+            if (checkpoint != null) {
+                String snapshotCheckpointId = text(checkpoint, "id");
+                if (snapshotCheckpointId != null) {
+                    checkpointId = snapshotCheckpointId;
+                }
+                JsonNode snapshotVersion = checkpoint.get("version");
+                if (snapshotVersion != null && snapshotVersion.canConvertToInt()) {
+                    checkpointVersion = snapshotVersion.intValue();
+                }
+            }
         }
+    }
+
+    private static boolean isEmptyArray(JsonNode array) {
+        return array == null || !array.isArray() || array.isEmpty();
+    }
+
+    /**
+     * True when the attach run_snapshot proved the run is frozen at a ready, auto-resumable
+     * checkpoint (run_status=ready). The attach stream's run_finished=true close only means the
+     * subscription ended; the model still needs an explicit resume(checkpoint) to continue.
+     */
+    public synchronized boolean isSnapshotResumable() {
+        return snapshotCheckpointResumable && "ready".equals(snapshotRunStatus) && !snapshotConsumed;
+    }
+
+    /** Mark the attach snapshot consumed: a resume has begun, so its terminal close is authoritative. */
+    public synchronized void consumeSnapshot() {
+        snapshotConsumed = true;
     }
 
     private static void replaceIds(Set<String> target, JsonNode array) {

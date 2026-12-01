@@ -187,6 +187,66 @@ class AgentSessionRecoveryTest {
     }
 
     @Test
+    void attachToReadySnapshotSettlesDisconnectedNotDone() throws Exception {
+        // Network-frozen run: attach replays a run_snapshot with run_status=ready and a ready
+        // auto-resumable checkpoint, then closes with run_finished=true (subscription ended).
+        // The model has NOT continued; the session must settle DISCONNECTED (recoverable),
+        // never a false DONE, so the caller can discover the checkpoint and resume.
+        streamBehaviors.add(this::initialRunAndEof);
+        streamBehaviors.add(AgentSessionRecoveryTest::readySnapshotThenClose);
+        agent = newAgent(RecoveryPolicy.MANUAL, 1);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+
+        session.attach();
+
+        assertTrue(session.await(Duration.ofSeconds(5)));
+        assertEquals(SessionState.DISCONNECTED, session.getState());
+        assertEquals("attach", streamRequests.get(1).required("execution_mode").asText());
+    }
+
+    @Test
+    void attachToRunningSnapshotStillCompletesDone() throws Exception {
+        // A run_snapshot with run_status=running (producer loop still executing) is NOT a frozen
+        // checkpoint; the attach close is a normal completion and must settle DONE.
+        streamBehaviors.add(this::initialRunAndEof);
+        streamBehaviors.add(AgentSessionRecoveryTest::runningSnapshotThenClose);
+        agent = newAgent(RecoveryPolicy.MANUAL, 1);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+
+        session.attach();
+
+        assertTrue(session.await(Duration.ofSeconds(5)));
+        assertEquals(SessionState.DONE, session.getState());
+    }
+
+    @Test
+    void resumeAfterReadySnapshotCompletesDone() throws Exception {
+        // attach settles DISCONNECTED via the ready snapshot; the subsequent resume(checkpoint)
+        // consumes the snapshot so its own run_finished=true close is authoritative -> DONE.
+        streamBehaviors.add(this::initialRunAndEof);
+        streamBehaviors.add(AgentSessionRecoveryTest::readySnapshotThenClose);
+        streamBehaviors.add((exchange, request) -> complete(exchange));
+        agent = newAgent(RecoveryPolicy.MANUAL, 1);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+        checkpointResponse = """
+                [{"id":"checkpoint-1","session_id":"session-1","run_id":"run-1",
+                  "status":"ready","version":1}]
+                """;
+
+        session.attach();
+        awaitValue(() -> session.getState() == SessionState.DISCONNECTED);
+        session.resume();
+
+        assertTrue(session.await(Duration.ofSeconds(5)), () -> "state=" + session.getState());
+        assertEquals(SessionState.DONE, session.getState());
+        assertEquals("resume", streamRequests.get(2).required("execution_mode").asText());
+        assertEquals("checkpoint-1", streamRequests.get(2).required("checkpoint_id").asText());
+    }
+
+    @Test
     void cancelledSessionCannotBeResumedOrAttached() throws Exception {
         streamBehaviors.add(this::initialRunAndHold);
         agent = newAgent(RecoveryPolicy.MANUAL, 1);
@@ -739,6 +799,30 @@ class AgentSessionRecoveryTest {
         openSse(exchange);
         sendWorking(exchange);
         pauseForUser(exchange);
+    }
+
+    private static void readySnapshotThenClose(HttpExchange exchange, JsonNode request) throws Exception {
+        openSse(exchange);
+        sendEvent(exchange, "message", """
+                {"name":"run_snapshot","session_id":"session-1","run_id":"run-1","run_status":"ready",
+                 "checkpoint":{"id":"checkpoint-1","version":1,"status":"ready",
+                   "resume_stage":"request_model","waiting_call_ids":[],"uncertain_call_ids":[],
+                   "requires_user_resume":false}}
+                """);
+        sendEvent(exchange, "close", "{\"run_finished\":true}");
+        exchange.close();
+    }
+
+    private static void runningSnapshotThenClose(HttpExchange exchange, JsonNode request) throws Exception {
+        openSse(exchange);
+        sendEvent(exchange, "message", """
+                {"name":"run_snapshot","session_id":"session-1","run_id":"run-1","run_status":"running",
+                 "checkpoint":{"id":"checkpoint-1","version":1,"status":"ready",
+                   "resume_stage":"request_model","waiting_call_ids":[],"uncertain_call_ids":[],
+                   "requires_user_resume":false}}
+                """);
+        sendEvent(exchange, "close", "{\"run_finished\":true}");
+        exchange.close();
     }
 
     private static void userPausedStream(HttpExchange exchange, JsonNode request) throws Exception {

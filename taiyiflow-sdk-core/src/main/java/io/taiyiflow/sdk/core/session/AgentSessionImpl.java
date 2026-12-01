@@ -598,6 +598,11 @@ public class AgentSessionImpl implements AgentSession {
         serverCloseReceived = false;
         firstEventGeneration = -1;
         terminalStreamError = null;
+        // A real resume/restart supersedes the attach snapshot; its terminal close is authoritative.
+        // attach() keeps the snapshot observable so its run_finished=true close is not misread DONE.
+        if ("resume".equals(request.getExecutionMode()) || "restart".equals(request.getExecutionMode())) {
+            runContext.consumeSnapshot();
+        }
         if (notifyStart) {
             toolExecutionObserved = false;
         }
@@ -1195,6 +1200,16 @@ public class AgentSessionImpl implements AgentSession {
             // publish failure), but tool_call_status / agent_loop_waiting already proved the run
             // is frozen waiting for external results. Never misread this close as DONE.
             finalizeToolSuspend();
+            return;
+        }
+        if (serverCloseReceived && runContext.isSnapshotResumable()) {
+            // Attach to a network-frozen run: the run_snapshot proved run_status=ready with a
+            // ready auto-resumable checkpoint, and the attach stream closes with run_finished=true
+            // merely because the subscription ended (the producer loop is not executing). The
+            // model has NOT continued — only an explicit resume(checkpoint) drives it forward.
+            // Settle DISCONNECTED (recoverable) instead of a false DONE so the caller/worker can
+            // discover the checkpoint and resume; AUTO recovery resumes it directly.
+            beginDisconnect(generation, "attach-snapshot-resumable", null);
             return;
         }
         log.info("Session {} stream closed: {}", sessionId, reason);
