@@ -292,7 +292,7 @@ worker.stop();  // 停止接新活→drain→离线通知→关连接
 - WorkerAuth 统一向 REST/SSE/WS/协同提供凭证；REST/SSE 用 Bearer，WS 按协议用 `__TOKEN__`。
 - 慧码至一服务融合网关 jwtauth 支持 query/Cookie/Header 提取；Java 后台默认只用 Authorization Header 和 WS query，不引入浏览器 Cookie 登录态。
 - 普通 JWT 以 key claim（默认 iss）定位平台凭证，由网关校验算法、签名、exp/nbf 和最大有效期；`sk-` SECRET 令牌解密出 key/secret 并与登记凭证比对。consumer/key 由平台管理，SDK 不自行签发。
-  证据：慧码至一服务融合网关 `kong/plugins/jwtauth/handler.lua:32-67,161-225,228-313`、`schema.lua:11-41`。
+  证据：长沙慧码至一AI服务融合网关 `plugins/jwtauth/handler.lua:32-67,161-225,228-313`、`schema.lua:11-41`。
 
 **用户持久化登录令牌：**
 

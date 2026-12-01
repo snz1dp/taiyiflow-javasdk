@@ -1,4 +1,6 @@
 .snz1dp/cli-instance.*
+# 网关管理员私钥等本地凭证，禁止提交
+.snz1dp/credentials/
 target/
 dependency-reduced-pom.xml
 *.class

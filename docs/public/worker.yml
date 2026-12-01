@@ -1,4 +1,8 @@
 base-url: http://taiyiflow-platform:8080
+# Service-channel base URL for external tool-result backfill (gateway jwt /taiyi/backend/api).
+# Optional: unset derives from base-url (trailing /taiyi/composer → /taiyi/backend);
+# non-gateway base URLs are reused unchanged. Set explicitly for custom gateway prefixes.
+# service-base-url: http://gateway/taiyi/backend
 auth:
   type: API_KEY
   token-secret: TAIYIFLOW_API_KEY

@@ -91,6 +91,28 @@ session.await();
 agent.shutdown();
 ```
 
+### 网关双通道地址（用户 / 服务帐号）
+
+平台网关将同一后端暴露为两条 ingress 路由（后端 BUILD.yaml）：
+
+| 通道 | 网关前缀 | 鉴权 | SDK 配置 |
+|---|---|---|---|
+| 用户帐号 | `/taiyi/composer/api`（SSO） | composer accessToken | `baseUrl` = `origin + /taiyi/composer` |
+| 服务帐号 | `/taiyi/backend/api`（JWT） | 网关 JWT / 服务帐号 Bearer | `serviceBaseUrl` = `origin + /taiyi/backend` |
+
+`serviceBaseUrl` 目前只影响外部审批回填通道 `externalToolResults()`（配 `externalCredential` 提供网关 JWT）；对话流、会话、协同 WS 等仍走 `baseUrl`。**可省略**：未配置时自动从 `baseUrl` 推导（尾段 `/taiyi/composer` → `/taiyi/backend`）；直连后端（无网关）时两通道同址。网关前缀改名或服务通道独立域名时显式覆盖：
+
+```java
+TaiyiAgent agent = TaiyiAgent.builder()
+    .baseUrl("http://gateway/taiyi/composer")
+    .serviceBaseUrl("http://gateway/taiyi/backend")   // 可选，缺省自动推导
+    .apiKey(ssoToken)
+    .externalCredential(gatewayJwtSupplier)           // 外部回填专用凭证
+    .build();
+```
+
+对应配置入口：`worker.yml` 的 `service-base-url`、Spring 属性 `taiyiflow.service-base-url`、示例环境变量 `TAIYIFLOW_SERVICE_BASE_URL`。
+
 ### 注册本地工具插件
 
 `TaiyiAgent` 默认不注册任何本地工具。需要执行 shell/文件/搜索工具时，显式注册内置插件：
