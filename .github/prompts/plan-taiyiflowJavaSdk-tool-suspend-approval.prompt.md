@@ -171,9 +171,20 @@ SubmitResult submitAsServiceAccount(SubmitRequest req);                    // �
 
 **TS-E 真实验收记录（2026-11-30，harness=/tmp/tyf_ts/TsVerify.java，经网关 http://localhost/taiyi/composer，后端已含 start 路径挂起终态修复与空 chunk 重试防误伤修复）**：
 - **PASS（7 组 9 项）**：TS-1 冻结（state=WAITING、callStatus=waiting、检查点 waiting/tool_suspend）；TS-2a/2b 用户通道回填→ready→resume→DONE 且 marker 进上下文；TS-4a all 会签（直接回填 409/approval_vote_required、投票 approved、DONE）；TS-4b quorum 会签（min=1 单票达标 approved）；TS-4c reject 终局（rejected、失败上下文）；TS-5 deadline 服务端自动失败回填（callStatus=error、cpReady、失败 ToolMessage）；TS-6 幂等（重放 changed=false、异内容 409/agent_loop_submit_rejected）；TS-8 在途工具（冻结期 12s 慢工具存活、迟到结果归档 success、resume 后进上下文）；TS-9 服务账号通道部分验收（无凭证 fail-fast 通过；真实通道需网关注入 x-app-id，**待网关环境联调**）。
-- **待网关环境联调（2 组）**：TS-3 外部令牌通道、TS-7 worker 挂起闭环（含重启对账）。阻塞根因已定位：本机 Kong ingress 的 ssoauth 插件对 `/taiyi/composer/api` 路由强制登录（anonymous=false），匿名+`X-Taiyi-Result-Token` 请求在网关层被 401「请登录后重试」拦截，未达后端；后端直连 7860 验证匿名+结果令牌通道本身可达（错误 token 正确进入 result_token_invalid 分支）。SDK 侧 `ExternalToolResultClient` 令牌通道按 D3 定案不发 Authorization（正确行为，不改）；需网关为 `/api/v1/external/agent-loop/tool-results` 配置匿名豁免路由（用户自行处理网关配置，处理后重跑 ts3/ts7 组）。
+- **待网关环境联调（2 组，已于 2026-12-01 经 JWT 路由方案闭环，见下方补记）**：TS-3 外部令牌通道、TS-7 worker 挂起闭环（含重启对账）。阻塞根因已定位：本机 Kong ingress 的 ssoauth 插件对 `/taiyi/composer/api` 路由强制登录（anonymous=false），匿名+`X-Taiyi-Result-Token` 请求在网关层被 401「请登录后重试」拦截，未达后端；后端直连 7860 验证匿名+结果令牌通道本身可达（错误 token 正确进入 result_token_invalid 分支）。SDK 侧 `ExternalToolResultClient` 令牌通道按 D3 定案不发 Authorization（正确行为，不改）；需网关为 `/api/v1/external/agent-loop/tool-results` 配置匿名豁免路由（用户自行处理网关配置，处理后重跑 ts3/ts7 组）。
 - 验收环境注意：网关 Bearer 令牌时效短（约数分钟），长验收组需刷新令牌分段执行；TS-4b 首跑 FAIL 系 harness 参数误置（quorum(min=2) 仅 root 一票必然 pending），修正为 quorum(min=1, rejectMin=1) 后 PASS，后端 decide_outcome 语义无误。
 - 结论：TS-E 用户通道/会签/超时/幂等/在途工具链路真实验收通过；TS-3/TS-7/TS-9 真实通道维持「待网关环境联调」标注，不得视为已完成。
+
+**TS-3/TS-7 真实验收补记（2026-12-01，网关 JWT 路由方案，harness=/tmp/tyf_ts/TsVerify.java）**：
+- 通道方案变更：不再等待匿名豁免路由；外部回填改走后端 BUILD.yaml 注册的网关 JWT 路由 `http://localhost/taiyi/backend`（jwtauth，RS256 iss=gatewayadmin，本机 kong_admin_key.pem 现签 5 分钟 JWT），`ExternalToolResultClient` 令牌通道仍按 D3 不发 Authorization、结果令牌走 `X-Taiyi-Result-Token`。门面新增 `Builder.externalCredential(Supplier)` 承载该独立凭证（b6eb836）。
+- **TS-3 PASS**：stripped=true（result_token 不出现在任何公开视图）、错误 token 401/result_token_invalid、正确 token ready=true、resume 后 DONE、marker 进上下文、全文无 token 泄漏。
+- **TS-7 PASS（a/b/c 三项）**：7a 冻结期任务保持 running、onTaskWaiting 单次通知、不回报 success；7b worker1 冻结中停机→worker2 同 clientId 重启，只读对账收养 WAITING 会话零重放（任务仍 running、waiting 调用仍在）；7c 外部令牌回填 ready→平台 resume 通知唤醒 worker2→任务 success、result_payload 含 marker。
+- 本轮修复的 SDK 缺陷（真实验收发现，均已补对照单测）：
+  1. **stop() 误取消平台任务**：`DigitalWorker.stop()` 原走 `cancelAll("worker-stop")`，把冻结中的平台任务取消，违反约束 8。改为 drain 前 `TaskExecutor.detachAll()` 本地脱离（新增 `TaskControl.detach()`/`TaskDetachedException`），WAITING/PAUSED 用 `interrupt()` no-op 语义保持服务端冻结，平台任务保持 RUNNING 供重启收养；用户取消仍走 task.cancel 通道。
+  2. **收养任务无终态回报（TS-7c）**：原 execute() 循环已随上一实例 detach  unwind，收养会话被平台 resume 驱动到 DONE 后无人回报。新增 `SessionExecution.watchAdoptedOutcome` 虚拟线程终态观察 + `TaskExecutor.completeAdopted`（幂等、绝不重执行）+ `DigitalWorker` 装配 onAdoptedTaskOutcome→onTaskFinish。
+- harness 修正（非 SDK 缺陷）：任务创建需显式 `delivery_policy=fail_if_offline`（后端 local_default 只建记录不下发）；onTaskFinish 观察需过滤本地 detach 的 REPORT_UNKNOWN。
+- 回归：worker 94（新增 adoptedTaskReportsTerminalSuccessAfterPlatformResume）、全仓 813 项通过（1 项既有 skip）。
+- 结论：**TS-3/TS-7 真实验收通过**；TS-9 真实服务账号通道仍待 Dashserv 网关环境（x-app-id 注入），维持待联调标注。
 
 ## 四、安全与约束红线
 
