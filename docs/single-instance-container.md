@@ -35,11 +35,11 @@ java -cp 'taiyiflow-sdk-worker/target/*-all.jar:build/adapters/*' \
 ## 心跳、停机与重启
 
 1. 配置容器平台在进程退出时立即重启，并保留单个副本。应用未监听 HTTP 端口，不用伪造 HTTP 健康端点；在线就绪状态以协同 `connection.ready` 和平台在线状态（presence）为准。
-2. 停止时发送 SIGTERM。`DigitalWorkerMain` 的停机钩子（shutdown hook）停止接新任务，按 `execution.drain-timeout` 等待在途任务，然后关闭协同连接。
-3. 重启后 SDK 先重建协同连接，再分页执行 `tasks.fetch_recent`。只有明确 `pending` 且未取消的任务会自动执行；`dispatched/acknowledged/running` 和结果未知任务不会重放。
+2. 停止时发送 SIGTERM。`DigitalWorkerMain` 的停机钩子（shutdown hook）停止接新任务，先**本地脱离（detach）全部在途执行**——不取消平台任务，冻结中的 WAITING/PAUSED run 保持服务端冻结供重启收养——再按 `execution.drain-timeout` 排空，然后关闭协同连接。用户显式取消仍走 task.cancel 通道。
+3. 重启后 SDK 先重建协同连接，再分页执行 `tasks.fetch_recent`。只有明确 `pending` 且未取消的任务会自动执行；`dispatched/acknowledged/running` 和结果未知任务不会重放。running 的 agent-session 任务另经 `tool-calls/waiting` 只读探查被动收养（WAITING 冻结等平台 resume 通知唤醒，终态由本实例回报，绝不重执行）。
 4. 进程内的活动会话优先重接（attach）/恢复（resume）。跨容器恢复需要平台提供 taskId 与 session/run/checkpoint 的权威关联、跨实例共享状态和幂等结果查询；能力不足时保持 `REPORT_UNKNOWN` 并人工对账，不自动启动新执行。
 5. 容器快速拉起不等于任务必然不丢不重。P-RECOVERY、P-RESULT、P-APPROVAL 的真实后端能力与联调仍是可靠恢复和平台审批的前置条件。
 
 ## 观测
 
-通过 `WorkerHook.onReady/onTaskStart/onTaskFinish/onError/onStop` 接日志、指标或追踪系统。钩子（Hook）异常会被隔离，不改变任务执行结果。建议至少记录 workerId、taskId、执行状态、回报未知数量和重连失败次数，不在日志中记录令牌或完整业务结果。
+通过 `WorkerHook.onReady/onTaskStart/onTaskWaiting/onTaskFinish/onError/onStop` 接日志、指标或追踪系统。钩子（Hook）异常会被隔离，不改变任务执行结果。建议至少记录 workerId、taskId、执行状态、回报未知数量和重连失败次数，不在日志中记录令牌或完整业务结果。

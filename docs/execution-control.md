@@ -148,10 +148,47 @@ Map<String, ToolCallRecordClient.Record> byCallId =
 | 裁决 | 条件 | 处理 |
 |------|------|------|
 | `RECEIVED` | 全部调用平台已有终态 success/error 记录 | 删除本地条目，不重放 |
-| `DISCARD_PAUSED` | 全部调用已收到或暂停冻结（tool_call_paused） | 丢弃条目，不重放 |
+| `DISCARD_PAUSED` | 全部调用已收到、暂停冻结（tool_call_paused）或已取消（cancelled） | 丢弃条目，不重放 |
 | `UNKNOWN` | 记录缺失、非终态或查询失败 | 保留条目等待人工对账 |
 
 死信（DEAD_LETTER）中的客户端结果由 `ToolResultReporter.reconcileDeadLetters()` 按同一口径清理；检查点批量提交的死信在 `flushResumeReports()` 时逐条对账。
+
+补充口径（与后端 `finish_client_call_result` 对齐）：
+
+- **cancelled 记录**：已取消 agent loop 的迟到回调被后端以 400 + 机器码 `tool_call_cancelled` 拒绝，SDK 与 `tool_call_paused` 同样直接丢弃不入队；对账时 cancelled 记录归入 `DISCARD_PAUSED`。
+- **run/call 键兜底查询**：message 维度查不到记录时（取消后悬空锚点收尾可能重绑 message_id），按 `GET /run/tool-calls/{run}/{call}` 兜底；仅 success/error/client_paused/cancelled/waiting/uncertain 等**确定性状态**用于对账，其余保持 UNKNOWN 不重放。
+- **挂起声明防重放**：`suspend` 载荷的死信经 `PlatformResultReconciler.suspendAccepted` 对账——平台记录 waiting/uncertain/终态即证明声明已受理，关闭死信绝不重发；waiting_result/缺记录/查询失败保持死信。挂起声明不进入 resume 的 `tool_results`。
+
+## 工具挂起与外部审批回填（SUSPEND → WAITING → 回填 → 恢复）
+
+工具经 `ToolResult.suspend(...)` 声明挂起（见 [hooks.md](hooks.md)）后，平台冻结检查点（`pause_reason=tool_suspend`、`status=waiting`），会话进入 `WAITING`。与用户暂停不同：**其余在途工具不被取消**，迟到结果正常回传；waiting 检查点**不在 `listResumable` 返回集**，挂起期间发现待办须走 `suspendedToolCalls().listWaiting()`。
+
+### 回填三通道
+
+| 通道 | 客户端 | 端点 | 鉴权 |
+|------|--------|------|------|
+| 用户/审批人直接回填 | `agent.suspendedToolCalls().submitResults(sessionId, req)` | `POST /run/sessions/{sid}/tool-results` | 用户 Bearer |
+| 多人会签投票 | `agent.suspendedToolCalls().castDecision(runId, callId, "approve"/"reject", comment, result)` | `POST /run/tool-calls/{run}/{call}/decisions` | 用户 Bearer；非 any 模式**只能**走投票 |
+| 外部系统回填 | `agent.externalToolResults().submitWithResultToken(req, token)` / `submitAsServiceAccount(req)` | `POST /external/agent-loop/tool-results` | `X-Taiyi-Result-Token` 头（平台比对 sha256）或服务账号 Bearer + 网关 x-app-id |
+
+```java
+// 外部系统按 correlation_id 回填；submission_id 是幂等键，重试必须复用同一标识
+SubmitRequest request = new SubmitRequest("release-approval-001",
+        List.of(SubmitItem.byCorrelationId(correlationId, true, finalResult, null)));
+SubmitResult submitted = agent.externalToolResults().submitWithResultToken(request, resultToken);
+if (submitted.ready()) {
+    session.resume();   // TaiyiAgent 形态：检查点 ready 后恢复；DigitalWorker 由平台 resume 通知唤醒
+}
+```
+
+- **幂等**：同 `submission_id` 同内容重放返回 `changed=false`；同标识异内容被拒（409 `agent_loop_submit_rejected`）。SDK 不自动生成随机标识重试。
+- **会签**：`ApprovalRule.any()`（缺省，任一通过即终局）/ `all(rejectMin)` / `quorum(min, rejectMin)`；reject 必填 comment（≤2000）。投票达标后 ready，驳回进入最终失败结果。
+- **deadline**：到期由服务端对账自动按失败回填，客户端无需自建超时。
+- **恢复**：全部 waiting 收齐 → 检查点 ready → 平台经协同 WS 下发 `agent_loop.resume_requested`（DigitalWorker 自动处理）；TaiyiAgent 形态在 `submitted.ready()` 后 `session.resume()`。
+- **安全**：result_token 为每次挂起的一次性密钥，按调用传入、不入日志/异常/workspace；`externalToolResults()` 请求发往服务通道地址 `serviceBaseUrl`（网关 JWT 路由），凭证用 `Builder.externalCredential`（见 [agent-and-session.md](agent-and-session.md)）。
+- **错误判别**：`SuspendedToolCallException(code, httpStatus)` 携带机器码（`tool_call_not_found`/`result_token_invalid`/`tool_call_forbidden`/`approval_vote_required`/`approval_already_voted` 等），服务端 message 文本被丢弃防敏感值回显。
+
+完整示例见 `ToolSuspendApproval`；worker 侧语义（任务保持 RUNNING、零平台进度、重启对账收养）见 [digital-worker.md](digital-worker.md)。
 
 ## 审批与恢复的关系
 

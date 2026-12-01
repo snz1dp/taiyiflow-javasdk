@@ -1,6 +1,6 @@
 # R5 遗留边界验收计划：远程 CDP、容器形态与 AH–AL 真实验收
 
-> 状态：**执行中**（2026-11-29）——批次 2（AG 容器形态）已完成：`acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md`；批次 1（AD 远程 CDP）已完成：`acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md`；批次 3–5（AH–AL）待执行。决策点 D1–D4 已定案（见 §十一）。
+> 状态：**执行中**（2026-11-29 起）——批次 2（AG 容器形态）已完成：`acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md`；批次 1（AD 远程 CDP）已完成：`acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md`；批次 3 进行中（AH-1~3、AI-1、AI-2 已通过；AI-2 于 2026-12-01 完成 attach→resume 全链路 + resume 对照各 13/13：修复 SDK 缺陷 D-AI2-SNAPSHOT（attach 到 network-freeze ready 快照误判 DONE）后，attach（回放+Outbox 冲刷，落 DISCONNECTED）→ resume（execution_mode=resume + checkpoint_id）全链路不重执行、run DONE、模型回传 marker、平台结果一致、Outbox drain 全过；原 D-AI2-ATTACH 后端缺陷定性撤销、提案 `proposal-taiyiflowJavaSdk-ai2-attach-redispatch.prompt.md` 维持观察项；AI-3~4 待执行，进度与缺陷修复记录见 `acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md`）；批次 4–5 待执行。决策点 D1–D4 已定案（见 §十一）。
 > 上游：`plan-taiyiflowJavaSdk-capability-alignment.prompt.md` §五真实环境验收 1–9 项；R4 报告 `acceptance-taiyiflowJavaSdk-r4-real-platform.prompt.md`（AA/AB/AC/AF 已通过，41 项）。
 > 本计划覆盖 R4 明确遗留的边界：**Phase AD（远程 CDP）、Phase AG（Docker/worker 容器形态）、Phase AH–AL（差距闭环真实验收）**。
 > 原则不变：本地 mock/单测不能替代真实验收；未通过前相关阶段维持"真实验收待执行"；状态未知不重放副作用。
@@ -85,7 +85,7 @@ Harness 沿用 R4 模式（独立 Java 程序走 SDK 公开 API，`BrowserSettin
 | AH-2 | client_instructions 目录供应：显式目录加载、不扫 home | 首帧只含批准目录内容 |
 | AH-3 | 同会话 attach/resume 首帧不漂移（复用 R4 会话） | available_tools/技能快照一致 |
 | AI-1 | 长工具不误判：真实媒体理解（视频 59min 上限口径）或长 shell（配置短 idle 验证推导） | watchdog 按注册工具时长推导，不误杀 |
-| AI-2 | tool-calls 对账：制造"已执行未回传"（回报前断连），重启后走 Outbox 补传 | 不重新执行工具，平台结果一致 |
+| AI-2 | tool-calls 对账：制造"已执行未回传"（回报前断连），重启后走 Outbox 补传。**口径修正（2026-12-01）**：网络冻结后 run 不会自行继续，attach 仅回放+冲刷 Outbox，必须再 `execution_mode=resume + checkpoint_id` 才驱动模型继续；正确顺序 attach（回放+Outbox 冲刷）→ resume。原"仅 attach 就能让模型继续"的期望作废 | attach→resume 全链路：不重新执行工具（executions=1）、平台结果一致、run 完成（DONE）、模型回传 marker |
 | AI-3 | notification.v1：平台侧产生通知（派单/审批事件），worker 收 deliver→ack；REST recent 兜底 | 事件闭环，capability 与实现一致 |
 | AI-4 | 子任务取消契约：派单后平台 cancel，worker 幂等短路、迟到结果不回报为成功 | 取消幂等、终态一致 |
 

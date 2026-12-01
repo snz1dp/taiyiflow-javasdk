@@ -35,4 +35,7 @@ features:
   - icon: 🚀
     title: 生产级可靠性
     details: 断线自动重接（attach）/ 检查点（checkpoint）恢复，结果补传发件箱（Outbox）只补传不重跑，单实例容器部署，Spring Boot 启动器（Starter）自动装配。
+  - icon: ⏸️
+    title: 工具挂起与外部审批
+    details: 工具声明 SUSPEND 后会话冻结为 WAITING，外部系统按结果令牌或审批人会签回填，平台驱动恢复；worker 任务保持在线、重启对账收养，全程幂等不重放。
 ---

@@ -85,7 +85,16 @@
 
 - 工具调用经流内 `client_tool` / `mcp_tool` / `built_in` 事件下发，由 `ClientToolCallParser` 解析为 `ToolCall`。
 - 结果回传：`POST /api/v1/agents/client/call/result`，载荷（payload）字段：`flow_id, session_id, message_id, run_id, call_id, success, result, error_message`。
-- 回传失败进入 ReportOutbox 补传发件箱补偿（见 [execution-control.md](execution-control.md)）。
+- **挂起声明**：payload 可携带 `suspend`（`ToolSuspendPayload`：`result`/`response`/`deadline`，仅非空字段落线）；suspend 非空时省略 success/result/error_message（平台忽略）。`result` 内元数据键由平台归一化：`correlation_id`（≤128）、`result_token`（平台只存 sha256）、`approvers`（≤64）、`approval`（any/all/quorum）、`notify`、`deadline`。
+- 回传失败进入 ReportOutbox 补传发件箱补偿（见 [execution-control.md](execution-control.md)）；400 + `tool_call_paused`/`tool_call_cancelled` 为确定性拒绝，直接丢弃不入队。
+
+### 挂起相关流内事件（message 事件，data.name 区分）
+
+| data.name | 判定方法 | 说明 |
+|-----------|----------|------|
+| `agent_loop_checkpoint_created` | `isCheckpointCreated()`；`isUserPauseCheckpoint()`（requires_user_resume=true 或 pause_reason=user）；`isToolSuspendCheckpoint()`（pause_reason=tool_suspend） | 检查点冻结；data 含 `checkpoint_id/checkpoint_status/pause_reason/requires_user_resume`，随后服务端 close 流。tool_suspend 冻结**不取消**其余在途调用 |
+| `tool_call_status` | `isToolCallStatus()` → `getToolCallStatus()` | 工具记录状态变化（status/wait_reason/公开版 suspend_metadata/approval_tally），映射 `ToolCallStatus`；经 `StreamHook.onToolCallStatus` 观察 |
+| `agent_loop_waiting` | `isAgentLoopWaiting()` | resume 尝试命中仍在等待外部结果的检查点；`getWaitingCallIds()/getUncertainCallIds()` 全量替换本地未决集合，随后服务端 close 流 |
 
 ## 执行控制 REST
 
@@ -93,7 +102,19 @@
 |------|------|
 | `POST /api/v1/run/sessions/{sessionId}/pause` | 暂停 run |
 | `POST /api/v1/run/sessions/{sessionId}/cancel` | 取消 run |
-| `GET /api/v1/run/checkpoints/resumable` | 查询可恢复检查点（flow_id/session_id 查询参数） |
+| `GET /api/v1/run/checkpoints/resumable` | 查询可恢复检查点（flow_id/session_id 查询参数；**只返回 paused/ready**，waiting 检查点不在其中） |
+
+### 挂起调用管理与回填 REST
+
+| 端点 | 客户端 | 说明 |
+|------|--------|------|
+| `GET /api/v1/run/tool-calls/waiting?limit&offset` | `SuspendedToolCallClient.listWaiting` | 当前用户可处理的挂起调用（limit 1–200，含会签 tally） |
+| `GET /api/v1/run/tool-calls/{run}/{call}` | `SuspendedToolCallClient.get` | 调用详情；无权 403 `tool_call_forbidden`；亦作对账的 run/call 键兜底查询 |
+| `POST /api/v1/run/sessions/{sid}/tool-results` | `SuspendedToolCallClient.submitResults` | 用户通道回填；`submission_id` 幂等（≤64），items 按 call_id/correlation_id 二选一 |
+| `POST /api/v1/run/tool-calls/{run}/{call}/decisions` | `SuspendedToolCallClient.castDecision` | 会签投票（approve/reject，驳回必填 comment ≤2000）；非 any 模式禁止直接回填 |
+| `POST /api/v1/external/agent-loop/tool-results` | `ExternalToolResultClient` | 外部系统回填，请求体与用户通道一致；鉴权二选一：`X-Taiyi-Result-Token` 头（比对 sha256，不发 Authorization）或服务账号 Bearer + 网关 x-app-id。**经网关时走服务通道地址 serviceBaseUrl（JWT 路由）** |
+
+回填响应 `SubmitResult`：`checkpoint_id/run_id/session_id/status/changed/ready/waiting_call_ids/uncertain_call_ids`；投票响应 `DecisionResult`：`decision/outcome(pending|approved|rejected)/tally/changed/ready`。错误统一 `{code,message}` → `SuspendedToolCallException(code, httpStatus)`（message 文本丢弃防敏感回显）。详见 [execution-control.md](execution-control.md)。
 
 ## 协同 WS
 
@@ -118,7 +139,7 @@
 | `ConfigClient` | `/api/v1/config` | 流协议、默认 Flow、媒体理解 Flow 与上传限制 |
 | `FlowMetadataClient` | `/api/v1/run/{flow}/metadata` | Flow 名称、能力特性、知识库与扩展字段 |
 | `FlowRunClient` | `/api/v1/run/{flow}`、`/api/v1/run/tasks/{taskId}` | 非流式同步/异步运行、任务轮询、等待与取消 |
-| `NotificationClient` | `/api/v1/agents/client/notifications` | `GET .../recent?limit=`（1–100，默认 100）、`POST .../{notification_id}/read`（通知 REST 兜底） |
+| `NotificationClient` | `/api/v1/client/notifications` | `GET .../recent?limit=`（1–100，默认 100）、`POST .../{notification_id}/read`（通知 REST 兜底；后端 `client_notification.py`，与 Electron 同径） |
 | `ToolCallRecordClient` | `/api/v1/agents/flows/{flow}/sessions/{session}/messages/{message}/tool-calls` | 平台工具调用记录查询（run_id/tool_type/via_client/order_by/offset/limit），补传对账权威来源 |
 | `ModelsClient` | `/api/v1/agents/flows/{flowId}/models` | Flow 可用模型列表（可带 client_type） |
 | `SessionGroupClient` | `/api/v1/agents/session-groups` | 会话分组 list/create/get/update（`POST {group}/update`）/delete |

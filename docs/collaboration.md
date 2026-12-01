@@ -98,7 +98,7 @@ plugin.sendResumeNotificationAck(notificationId, checkpointId,
 ## notification.v1 与恢复通知语义
 
 - 通知投递自动回执 `notification.ack`；已读走 `notification.read`（delivery_id）或 REST 兜底。
-- **REST 兜底**：`agent.notifications()`（NotificationClient）提供 `recent([limit])`（`GET /api/v1/agents/client/notifications/recent?limit=`，limit 1–100 默认 100）与 `markRead(notificationId)`（`POST /api/v1/agents/client/notifications/{notification_id}/read`），WS 不可用时对账补拉。
+- **REST 兜底**：`agent.notifications()`（NotificationClient）提供 `recent([limit])`（`GET /api/v1/client/notifications/recent?limit=`，limit 1–100 默认 100）与 `markRead(notificationId)`（`POST /api/v1/client/notifications/{notification_id}/read`），WS 不可用时对账补拉。后端权威路由为 `api/v1/client_notification.py`（prefix `/client/notifications`），与 Electron 同径。
 - `ResumeRequest` 字段：`notificationId, checkpointId, checkpointVersion, sessionId, runId, flowId, resumeStage, reason, expiresAt, payload`（前三项必填）。
 - 恢复回执 `agent_loop.resume_notification_ack` 携带 `notification_id/checkpoint_id/checkpoint_version`，result 与 Electron 一致：
   - `accepted`：仅在恢复后**收到首个流事件**时回执；

@@ -152,7 +152,7 @@ BuiltinPlugins.registerReadOnly(agent.getPluginManager(), Path.of("/tmp/taiyiflo
 
 > 注意：examples 模块未配置默认 mainClass，必须通过 `-Dexec.mainClass` 指定示例类。
 
-全部 12 个示例的说明见 [examples.md](examples.md)。
+全部 13 个示例的说明见 [examples.md](examples.md)。
 
 ## 下一步
 

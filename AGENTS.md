@@ -52,7 +52,7 @@ taiyiflow-javasdk/
 ├── taiyiflow-sdk-collaboration/   # 可选协同插件（默认不启用）：CollaborationPlugin、SchedulePlugin
 ├── taiyiflow-sdk-worker/          # 数字人运行时：DigitalWorker/Main、任务执行、认证、WorkerHook、worker.yml
 ├── taiyiflow-spring-boot-starter/ # TaiyiAgent 与 DigitalWorker 自动装配及生命周期
-└── taiyiflow-sdk-examples/        # Minimal / ToolTakeover / MultiSession / Collaboration 示例
+└── taiyiflow-sdk-examples/        # Minimal / ToolTakeover / MultiSession / Collaboration / ToolSuspendApproval 等 13 个示例
 ```
 
 ## 核心设计约束
@@ -85,7 +85,7 @@ taiyiflow-javasdk/
 - 修改协议模型（envelope/EventConstants/CloseCodes）必须同步更新对照单测，与后端字符串逐一比对。
 - 新增工具插件：实现 `PluginManager.ToolHandler`，在 `BuiltinPlugins` 提供注册入口，并补沙盒/白名单测试。
 - 测试文件放各模块 `src/test/java` 同包路径下；涉及文件系统用 `@TempDir`；涉及进程超时注意先 `waitFor` 再读输出（参考 ShellPlugin 修复）。
-- 示例通过环境变量配置：`TAIYIFLOW_BASE_URL` / `TAIYIFLOW_API_KEY` 必填，`TAIYIFLOW_FLOW_ID` 可选（缺省使用服务端默认 Flow）。
+- 示例通过环境变量配置：`TAIYIFLOW_BASE_URL` / `TAIYIFLOW_API_KEY` 必填，`TAIYIFLOW_FLOW_ID` 可选（缺省使用服务端默认 Flow）；`ToolSuspendApproval` 网关部署另需 `TAIYIFLOW_EXTERNAL_JWT`（外部回填网关 JWT，经 `Builder.externalCredential`），可选 `TAIYIFLOW_SERVICE_BASE_URL` 覆盖服务通道地址。
 
 ## 计划文档
 
@@ -93,11 +93,12 @@ taiyiflow-javasdk/
 - `.github/prompts/plan-taiyiflowJavaSdk-roadmap.prompt.md` — 后续运行时实施唯一权威总计划：协议纠偏、执行控制、数字人形态与运行时增强（Phase G–Z 已完成）
 - `.github/prompts/plan-taiyiflowJavaSdk-capability-alignment.prompt.md` — Electron 后台能力对齐独立计划：默认 Flow、Flow Metadata、媒体理解、浏览器与 SKILL 供应（Phase AA–AG SDK 侧完成；差距闭环 Phase AH–AL SDK 侧完成，决策点 10–16 已定案；AA/AB/AC/AF/AD/AG 真实验收已于 2026-11-29 通过，AH–AL 真实验收待执行）
 - `.github/prompts/acceptance-taiyiflowJavaSdk-r4-real-platform.prompt.md` — R4 真实平台验收报告（2026-11-29）：41 项通过；修复 h2c 升级、上传契约、新工作区首写、message_id 伪造 4 个缺陷
-- `.github/prompts/plan-taiyiflowJavaSdk-r5-boundary-acceptance.prompt.md` — R5 遗留边界验收计划（AD 远程 CDP / AG 容器形态 / AH–AL）：批次 1+2 已完成，批次 3–5 待执行；决策 D1–D4 已定案
+- `.github/prompts/plan-taiyiflowJavaSdk-r5-boundary-acceptance.prompt.md` — R5 遗留边界验收计划（AD 远程 CDP / AG 容器形态 / AH–AL）：批次 1+2 已完成；批次 3 进行中（AH-1~3、AI-1 已过，AI-2~4 待执行），批次 4–5 待执行；决策 D1–D4 已定案
+- `.github/prompts/acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md` — R5 批次 3–5 验收报告（执行中）：AH-1~3 首帧快照/指令目录/attach 不漂移 32 项 + AI-1 长工具 5 项 + AI-2 Outbox 对账 attach→resume 全链路 13 项 + resume 对照 13 项通过；修复 D-CAP 能力快照名字形态、D-AI2-SNAPSHOT（attach 到 network-freeze ready 快照误判 DONE，新增 run_snapshot 权威态识别 + resume 消费快照）2 个缺陷；原 D-AI2-ATTACH 后端缺陷定性撤销（提案维持观察项）；AI-3 通知闭环、AI-4 取消契约待执行；OBS-1 间歇零事件观察项未阻塞
 - `.github/prompts/acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md` — R5 批次 2 容器化验收报告（2026-11-29，Podman）：CT-1~8 + D2 Chromium 变体通过；修复 D-WS/D-URL/D-STATE/D2-lib/D2-gson 5 个缺陷
 - `.github/prompts/acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md` — R5 批次 1 远程 CDP 验收报告（2026-11-29）：CDP-1~9 全过；safeError origin/cause 链脱敏加固；全仓 286 项 + 真实 IT 3 项全过
 - `.github/prompts/review-taiyiflowJavaSdk-capability-gap.prompt.md` — 能力差距审查报告（2026-11-19 审查 + 11-21 复核）：差异清单行动 #1–#21 已落入对齐计划 Phase AH–AL，非实施计划
-- `.github/prompts/proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md` — 跨 SDK 安全对齐提案（H1 READONLY 白名单化 / M2 高危守卫补 find/git alias 盲区）：源自 Python SDK 14.3 审计决策 Q13，2026-11-29 提交，**待决策（D1/D2/D3）**，定案后 Python 按 P4 模式跟随
+- `.github/prompts/proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md` — 跨 SDK 安全对齐提案（H1 READONLY 白名单化 / M2 高危守卫补 find/git alias 盲区）：源自 Python SDK 14.3 审计决策 Q13；D1/D2/D3 已于 2026-11-29 按推荐 A/A/A 定案，Python 已先行跟随实施；**Java 侧代码实施待落地**（M2 守卫补盲 + H1 白名单化），Electron M2 同步待桌面团队排期
 - `.github/prompts/plan-taiyiflowJavaSdk-tool-suspend-approval.prompt.md` — 工具挂起与外部审批对接计划（2026-11-30）：后端 SUSPEND→冻结→回填→恢复机制已逐行核实；差距 G1–G7（含 tool_suspend 冻结误判 DONE 的高危缺陷）；**Phase TS-A–TS-D 已完成、TS-E 示例已交付**（协议模型/挂起声明/补偿防重放 + 挂起管理与外部回填客户端 + WAITING 状态机/冻结识别 + Worker onTaskWaiting/重启对账 attachWaiting，811 项回归通过；G1/G2/G3/G5/G6 闭环）；TS-E 真实验收 7 组 9 项 PASS；TS-3/TS-7 已于 2026-12-01 经网关 JWT 路由方案真实验收通过（修复 stop() 误取消平台任务、收养任务终态回报 2 个缺陷，813 项回归通过）；TS-9 待 Dashserv 网关环境联调；决策点 D1–D4 已定案
 
 ## 参考工程

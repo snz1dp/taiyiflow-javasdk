@@ -39,6 +39,7 @@ worker.await();   // 常驻；SIGTERM 时 stop()
 | `displayName(String)` | — | 注册路径必填 |
 | `role(WorkerRole)` | `COLLABORATION_WORKER` | 另有 `PRIMARY_CLI`（持久化 instanceId） |
 | `abilities(Ability...)` | 空集 | `Ability.shell()/files()/search()/of(name)`；只声明已实现的能力 |
+| `serviceBaseUrl(String)` | 自动推导 | 服务通道地址（worker.yml `service-base-url`），透传给内部 TaiyiAgent 的 `externalToolResults()` 外部回填通道；缺省从 baseUrl 尾段 `/taiyi/composer` → `/taiyi/backend` 推导 |
 | `stateDir(Path)` | null → 内存发件箱（Outbox） | 非 null → `FileReportOutbox`，重启后可补传 |
 | `outboxLimits(ReportOutbox.Limits)` | 1000 条 / 1MiB / 16MiB / 32 次 | 见 [execution-control.md](execution-control.md) |
 | `concurrency(int)` | 3 | 任务并发（同时作为工具运行时的全局/会话并发）；排队容量 128 |
@@ -75,13 +76,17 @@ worker.await();   // 常驻；SIGTERM 时 stop()
 ```java
 worker.start();                       // 只能启动一次
 worker.pause();  worker.resume();     // 暂停/恢复接活
-worker.drain(Duration.ofSeconds(30)); // 停接新任务并等待在途任务完成
-worker.stop();                        // 幂等停机
+worker.drain(Duration.ofSeconds(30)); // 停接新任务并等待在途任务完成（冻结中的 WAITING 任务
+                                      // 不会自行完成，需先 stop() 脱离或等平台 resume）
+worker.stop();                        // 幂等停机：本地脱离全部在途执行（不取消平台任务，
+                                      // WAITING/PAUSED run 保持服务端冻结供重启收养）；
+                                      // 用户显式取消仍走 task.cancel 通道
 worker.await();
 
 WorkerState getState();               // ONLINE / BUSY / PAUSED / OFFLINE
 int getActiveTaskCount();
-TaskExecutionState getTaskState(task); // QUEUED/RUNNING/PAUSED/SUCCESS/FAILED/CANCELLED/REPORT_UNKNOWN
+TaskExecutionState getTaskState(task); // QUEUED/RUNNING/WAITING/PAUSED/SUCCESS/FAILED/CANCELLED/REPORT_UNKNOWN
+                                      // WAITING = 工具挂起冻结（tool_suspend），等平台 resume 唤醒
 boolean isConnected();
 String getInstanceId();               // 仅 PRIMARY_CLI 角色非 null
 
@@ -193,7 +198,7 @@ DigitalWorker 订阅协同 WS 的 `agent_loop.resume_requested`，在虚拟线�
 - **任务保持 RUNNING**：不回报 success/failure，等待平台在外部结果回填、检查点 ready 后下发 resume 通知恢复执行；冻结期间其余在途工具不被取消，迟到结果正常回传。
 - **零平台进度（D4 定案）**：WAITING 期间不调用 `TaskProgress.report`，平台侧展示与普通长任务无异；等待事实仅经 `WorkerHook.onTaskWaiting(taskId, waitingCallIds)` 本地观察（每次冻结通知一次，观察者异常不影响任务执行）。
 - **取消**：冻结任务的 cancel 会发起远端 cancel（服务端在取消检查点标记未完成调用），任务以取消结束，绝不回报 success。
-- **重启对账**：对平台快照为 `running` 的 agent-session 任务，只读探查 `GET /run/tool-calls/waiting`；命中本会话则被动采纳为 WAITING 会话（`AgentSession.attachWaiting`，不开流、不重放挂起声明或回填、不回报任务状态），等待平台 resume 通知在本实例恢复；探查失败仅告警留待下轮。本地回填必须走 `TaiyiAgent.suspendedToolCalls()` / `externalToolResults()` 客户端形成平台审计，worker 不内置本地审批决策。
+- **重启对账**：对平台快照为 `running` 的 agent-session 任务，只读探查 `GET /run/tool-calls/waiting`；命中本会话则被动采纳为 WAITING 会话（`AgentSession.attachWaiting`，不开流、不重放挂起声明或回填、**收养时不回报任务状态**），等待平台 resume 通知在本实例恢复；探查失败仅告警留待下轮。收养会话被平台驱动到终态后由本实例回报结果（`task.finish` 幂等，绝不重执行）；收养会话被取消时只本地脱离，不重复取消平台任务。本地回填必须走 `TaiyiAgent.suspendedToolCalls()` / `externalToolResults()` 客户端形成平台审计，worker 不内置本地审批决策。
 
 ### 重连恢复轮
 

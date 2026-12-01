@@ -16,9 +16,11 @@ TaiyiAgent agent = TaiyiAgent.builder()
 
 | 方法 | 默认值 | 说明 |
 |------|--------|------|
-| `baseUrl(String)` | 必填 | 平台地址，非空非 blank |
+| `baseUrl(String)` | 必填 | 平台地址（用户通道），非空非 blank |
+| `serviceBaseUrl(String)` | 自动推导 | 服务通道地址，仅用于 `externalToolResults()` 外部审批回填；缺省从 baseUrl 推导（尾段 `/taiyi/composer` → `/taiyi/backend`），非网关地址原样复用；直连后端时两通道同址 |
 | `apiKey(String)` | 必填（与 accessToken 二选一） | 静态 API 密钥（API Key） |
 | `accessToken(Supplier<String>)` | — | 动态令牌供应器，每次请求读取最新值 |
+| `externalCredential(Supplier<String>)` | 回退 accessToken/apiKey | 外部回填专用凭证（网关 JWT 或服务账号 Bearer），仅 `externalToolResults()` 服务账号通道使用；网关部署下 composer SSO 令牌无法通过服务通道 jwtauth，须配置此项 |
 | `flowId(String)` | 服务端默认 Flow | 可选；未设置或 blank 时，build 自动读取 `/api/v1/config` 的 `default_flow_id` |
 | `useServerDefaultFlow()` | 关闭 | 显式使用服务端默认 Flow；省略 flowId 时无需调用；与显式 flowId 互斥 |
 | `clientId(String)` | `~/.taiyiflow/client-id` 持久化标识 | 客户端标识 |
@@ -132,6 +134,8 @@ FlowMetadata refreshFlowMetadata();        // 强制刷新 Flow Metadata
 McpClient mcpServers();                    // 服务端 MCP 注册管理
 CollaborationTaskClient collaborationTasks(); // 协同任务生命周期上报
 ExecutionController executionControl();    // run 级暂停/取消/检查点查询
+SuspendedToolCallClient suspendedToolCalls(); // 挂起调用查询/回填/会签投票（用户通道）
+ExternalToolResultClient externalToolResults(); // 外部系统回填（结果令牌/服务账号，走 serviceBaseUrl）
 ToolCallRecordClient toolCallRecords();    // 平台工具调用记录对账
 NotificationClient notifications();        // 通知 recent / markRead（REST 兜底）
 ModelsClient models();                     // Flow 可用模型列表
@@ -230,7 +234,9 @@ void await() throws InterruptedException;
 boolean await(Duration timeout) throws InterruptedException; // 超时返回 false
 ```
 
-`SessionState` 枚举：`IDLE, CONNECTING, STREAMING, TOOL_CALLING, PAUSING, PAUSED, RESUMING, CANCELLED, DISCONNECTED, RESTARTING, DONE, INTERRUPTED, ERROR`。
+`SessionState` 枚举：`IDLE, CONNECTING, STREAMING, TOOL_CALLING, PAUSING, PAUSED, WAITING, RESUMING, CANCELLED, DISCONNECTED, RESTARTING, DONE, INTERRUPTED, ERROR`。
+
+`WAITING` 为工具挂起冻结态（tool_suspend）：工具返回 `ToolResult.suspend(...)` 声明挂起后进入，`await()` 返回、`chat()` 拒绝；唤醒源是外部结果回填后平台的 resume 通知（区别于 PAUSED 须用户显式 resume）。冻结期间其余在途工具不被取消，迟到结果正常回传。`attachWaiting(runId, waitingCallIds)` 供 worker 重启对账被动采纳平台确认的 waiting run（仅 IDLE 新会话、不开流不重放）。挂起声明、外部回填与恢复的完整闭环见 [execution-control.md](execution-control.md)「工具挂起与外部审批」节、可运行示例 `ToolSuspendApproval`（[examples.md](examples.md)）与 [digital-worker.md](digital-worker.md)。
 
 ### 会话级钩子（Hook）
 
@@ -292,8 +298,10 @@ agent.shutdown();
 | `ScheduleClient` | `list`、`create`、`update`、`delete`、`enable/disable`、`runs`、`getRun`、`report` |
 | `CollaborationTaskClient` | `create`、`get`、`cancel`、`list`、`running`、`success`、`failure`、`cancelled`（支持 expectedVersion 乐观锁） |
 | `ConfigClient` | `get()` |
-| `ExecutionController` | `pause(sessionId, runId)`、`cancel(sessionId, runId)`、`listResumable(flowId, sessionId)` |
-| `ToolCallRecordClient` | `list(flowId, sessionId, messageId, Query)` → `Page`、`byCallId(...)` → `Map<String, Record>`（`resultReceived`/`frozenPaused`/`frozenOffline`） |
+| `ExecutionController` | `pause(sessionId, runId)`、`cancel(sessionId, runId)`、`listResumable(flowId, sessionId)`（只含 paused/ready，waiting 检查点不在其中） |
+| `SuspendedToolCallClient` | `listWaiting([limit, offset])`、`get(runId, callId)`、`submitResults(sessionId, SubmitRequest)`、`castDecision(runId, callId, decision, comment, result)`（会签投票） |
+| `ExternalToolResultClient` | `submitWithResultToken(SubmitRequest, resultToken)`（`X-Taiyi-Result-Token` 头，不发 Authorization）、`submitAsServiceAccount(SubmitRequest)`（externalCredential Bearer）；请求发往 serviceBaseUrl |
+| `ToolCallRecordClient` | `list(flowId, sessionId, messageId, Query)` → `Page`、`byCallId(...)` → `Map<String, Record>`（`resultReceived`/`frozenPaused`/`frozenOffline`/`cancelled`/`suspendAccepted`） |
 | `NotificationClient` | `recent([limit])`（limit 1–100，默认 100）、`markRead(notificationId)` |
 | `ModelsClient` | `list(flowId[, clientType])` |
 | `SessionGroupClient` | `list(flowId[, clientId, keyword, orderBy, offset, limit])`、`create`、`get`、`update`、`delete` |

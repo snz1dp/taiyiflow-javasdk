@@ -6,7 +6,7 @@ TaiyiAgent 的全部业务扩展收敛为 4 个钩子（Hook）服务提供接�
 
 | Hook | 方法 | 默认行为 |
 |------|------|---------|
-| `StreamHook` | `onChunk` / `onEvent` / `onError` / `onClose` | 全部 default 空实现，消息流内部缓冲 |
+| `StreamHook` | `onChunk` / `onEvent` / `onToolCallStatus` / `onError` / `onClose` | 全部 default 空实现，消息流内部缓冲 |
 | `ToolExecutionHook` | `before` / `after` / `takeover` | before/after 原样透传；takeover 返回 null（走内置插件） |
 | `PermissionHook` | `evaluate` → `CompletableFuture<PermissionResult>`（兼容 `onPermission`） | 按 `PermissionGate`（默认 `READONLY` 档）决策 |
 | `SessionHook` | `onStart` / `onFinish` / `onInterrupt` / `onClose` | 全部 default 空实现 |
@@ -17,12 +17,15 @@ TaiyiAgent 的全部业务扩展收敛为 4 个钩子（Hook）服务提供接�
 public interface StreamHook {
     default void onChunk(String sessionId, String chunk) {}        // 增量文本（data.chunk）
     default void onEvent(String sessionId, StreamEvent event) {}   // 任意流事件（11 种）
+    default void onToolCallStatus(String sessionId, ToolCallStatus status) {} // 工具调用状态变化（含挂起与会签计票）
     default void onError(String sessionId, Throwable error) {}
     default void onClose(String sessionId, String reason) {}       // 正常/异常关闭均触发
 }
 ```
 
-`StreamEvent` 提供 `isMessage()/isClientTool()/isMcpTool()/isBuiltIn()` 等判定方法与 `getMessageText()/getErrorMessage()` 便捷读取。事件类型全集见 [protocol.md](protocol.md)。
+`StreamEvent` 提供 `isMessage()/isClientTool()/isMcpTool()/isBuiltIn()` 等判定方法与 `getMessageText()/getErrorMessage()` 便捷读取；挂起相关判定另有 `isToolSuspendCheckpoint()/isToolCallStatus()/isAgentLoopWaiting()/getCheckpointStatus()/getPauseReason()/getWaitingCallIds()`。事件类型全集见 [protocol.md](protocol.md)。
+
+`onToolCallStatus` 为观察面：`ToolCallStatus` 携带工具记录状态（waiting/uncertain/终态）、公开版挂起元数据（平台已剥离 result_token）与会签计票（approval_tally）。回填结果或投票必须走 `TaiyiAgent.suspendedToolCalls()` / `externalToolResults()` 平台客户端，不得在 Hook 内自行恢复循环。
 
 ## ToolExecutionHook
 
@@ -57,7 +60,27 @@ public interface ToolExecutionHook {
 ```
 
 `ToolCall` 字段：`id`、`name`、`arguments`（JsonNode）、`type`，以及上下文 `flowId/sessionId/runId/messageId`。
-`ToolResult` 工厂：`ToolResult.success(toolCallId, JsonNode)` / `ToolResult.error(toolCallId, String)`。
+`ToolResult` 工厂：`ToolResult.success(toolCallId, JsonNode)` / `ToolResult.error(toolCallId, String)` / `ToolResult.suspend(toolCallId, ToolSuspendPayload)`。
+
+### 工具挂起声明（ToolResult.suspend）
+
+`takeover` 或插件 `ToolHandler` 返回 `ToolResult.suspend(...)` 即向平台声明"工具已受理、等待外部系统/审批人回填最终结果"：回传载荷只含 `suspend`（省略 success/result/error_message），会话进入 `WAITING` 冻结态，其余在途工具不被取消。
+
+```java
+SuspendMetadata metadata = SuspendMetadata.create()
+        .correlationId("approval-" + UUID.randomUUID())   // ≤128 字符，外部系统按此关联键回填
+        .resultToken(oneTimeSecret)                        // 一次性回填密钥；平台只存 sha256，日志/toString 全脱敏
+        .approvers("approver-a", "approver-b")             // ≤64 人
+        .approval(ApprovalRule.quorum(2, 1))               // any() / all(rejectMin) / quorum(min, rejectMin)
+        .put("reason", "production-release");              // 业务字段透传；保留键禁止 put 覆盖
+return ToolResult.suspend(toolCall.getId(),
+        metadata.toPayload("等待外部审批系统回填最终结果", OffsetDateTime.now().plusMinutes(30)));
+```
+
+- `deadline` 到期由**服务端**自动按失败回填，客户端无需自建超时。
+- 非 any 会签模式禁止直接回填（409 `approval_vote_required`），审批人须走 `suspendedToolCalls().castDecision(...)` 投票。
+- 挂起声明的补偿对账：平台记录 waiting/uncertain/终态即证明声明已受理，死信关闭**绝不重放**；挂起声明不会进入 resume 的 `tool_results`。
+- 完整链路见 `ToolSuspendApproval` 示例与 [execution-control.md](execution-control.md)。
 
 ### `ask_user` 不是默认 Hook 能力
 

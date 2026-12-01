@@ -37,7 +37,7 @@ taiyiflow-javasdk/
 ├── taiyiflow-sdk-collaboration/   # 协同 WS 插件（零 core 依赖，可独立使用）：CollaborationPlugin、SchedulePlugin
 ├── taiyiflow-sdk-worker/          # 数字人运行时：DigitalWorker、任务执行与对账、认证、worker.yml 容器入口
 ├── taiyiflow-spring-boot-starter/ # Spring Boot 3 自动装配：TaiyiAgent 与 DigitalWorker
-└── taiyiflow-sdk-examples/        # 12 个可运行示例
+└── taiyiflow-sdk-examples/        # 13 个可运行示例
 ```
 
 依赖方向：`collaboration` 不依赖 core；`core` 依赖 `collaboration`；`plugins`/`worker`/`starter` 依赖 `core`。

@@ -22,7 +22,8 @@
 
 ```yaml
 taiyiflow:
-  base-url: http://localhost:8080        # 必填（装配条件）
+  base-url: http://localhost:8080        # 必填（装配条件；用户通道）
+  # service-base-url: http://gateway/taiyi/backend  # 可选；外部审批回填服务通道（网关 JWT 路由）；缺省从 base-url 推导（尾段 /taiyi/composer → /taiyi/backend），仅影响 externalToolResults()
   api-key: ${TAIYIFLOW_API_KEY}          # 必填（装配条件）
   # flow-id: my-agent-flow               # 可选；缺省自动使用平台 /config 的 default_flow_id
   use-default-flow: false                # 可选显式开关；flow-id 缺省时无需开启
@@ -208,7 +209,7 @@ taiyiflow:
       directories: []              # 显式目录才供应 client_instructions，默认关闭
 ```
 
-注意：worker 段**没有** `request-timeout` 键（取 `taiyiflow.request-timeout`），也没有发件箱（outbox）限额键（用默认 1000/1MiB/16MiB/32）。
+注意：worker 段**没有** `request-timeout` 键（取 `taiyiflow.request-timeout`），也没有 `service-base-url` 键（取顶层 `taiyiflow.service-base-url`，透传给 worker 内部 TaiyiAgent 的外部回填通道），也没有发件箱（outbox）限额键（用默认 1000/1MiB/16MiB/32）。
 
 ### 必须与可选 Bean
 

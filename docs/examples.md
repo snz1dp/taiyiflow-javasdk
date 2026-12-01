@@ -1,6 +1,6 @@
 # 示例程序
 
-`taiyiflow-sdk-examples` 模块包含 12 个可运行示例。
+`taiyiflow-sdk-examples` 模块包含 13 个可运行示例。
 
 ## 运行方式
 
@@ -33,6 +33,7 @@ export TAIYIFLOW_FLOW_ID=your-flow-id  # 可选；缺省使用服务端默认 Fl
 | `HeadlessBrowserExample` | 无头 Chromium 新建页面并读取内容 | 三个标准变量 + `TAIYIFLOW_BROWSER_HOST` |
 | `RemoteCdpBrowserExample` | 连接远程 CDP，只操作本会话新建页面 | 三个标准变量 + `TAIYIFLOW_CDP_ENDPOINT` / `TAIYIFLOW_BROWSER_HOST`，可选 `TAIYIFLOW_CDP_AUTHORIZATION` |
 | `SkillSupplyExample` | 本地技能发现、全文/摘要供应、`skill_fetch` 与首帧显式选择 | 三个标准变量 + `TAIYIFLOW_SKILL_DIR` / `TAIYIFLOW_SKILL_NAME` |
+| `ToolSuspendApproval` | 工具挂起与外部审批全链路：takeover 返回 suspend（correlation_id + result_token + quorum 会签）→ 会话 WAITING → 外部系统结果令牌回填 → ready → resume → DONE；另演示会签投票与待办发现 | 三个标准变量；网关部署另需 `TAIYIFLOW_EXTERNAL_JWT`（网关 JWT），可选 `TAIYIFLOW_SERVICE_BASE_URL` |
 
 ## 各示例要点
 
@@ -90,6 +91,12 @@ export TAIYIFLOW_FLOW_ID=your-flow-id  # 可选；缺省使用服务端默认 Fl
 ### SkillSupplyExample
 
 `TAIYIFLOW_SKILL_DIR` 指向包含 `<skill>/SKILL.md` 的目录。示例先发现并按名取回正文，再通过 `requested_skill_names` 显式选择技能发起会话。首帧不包含本机绝对路径；技能正文不扩大工具或权限范围。完整配置说明见[技能配置与供应](skills.md)。
+
+### ToolSuspendApproval
+
+演示"工具挂起 → 外部审批 → 平台恢复"完整闭环：`takeover` 拦截 `request_external_approval` 工具，返回 `ToolResult.suspend(...)`（`SuspendMetadata` 携带 correlation_id、一次性 result_token、3 名审批人 quorum(2,1) 会签与 30 分钟服务端 deadline）；会话落 `WAITING` 后模拟外部系统经 `externalToolResults().submitWithResultToken(...)` 按 correlation_id 回填，`ready=true` 时 `session.resume()` 续跑至 DONE。另含 `castDecision` 会签投票与 `listWaiting` 待办发现的参考方法。
+
+网关部署注意：外部回填走服务通道 JWT 路由（`/taiyi/backend`），composer SSO 令牌无法通过——设 `TAIYIFLOW_EXTERNAL_JWT` 为网关 JWT（经 `Builder.externalCredential` 接入）；`TAIYIFLOW_SERVICE_BASE_URL` 可显式覆盖服务通道地址（缺省从 BASE_URL 尾段 `/taiyi/composer` → `/taiyi/backend` 推导）。直连后端开发形态可不设，回退 agent 自身凭证。result_token 全程不落日志。
 
 ### ConsoleUserInteractionHandler（参考实现，非独立示例）
 

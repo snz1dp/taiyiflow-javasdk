@@ -12,7 +12,7 @@
 | AH-2 client_instructions 目录供应 | ✅ 通过 | 同上；默认不扫 home/workspace，显式目录（instr-approved）供应、诱饵目录（instr-home-decoy）不泄漏 |
 | AH-3 attach/resume 首帧不漂移 | ✅ 通过 | 同上；attach 复用原 run_id、resume 携带 checkpoint id/version，tools/skills 快照一致（null≡[]），resume 不重发 instructions |
 | AI-1 长工具不误判（短 idle 推导） | ✅ 通过 | `/tmp/tyf_r5/b3/ai1-run9.log`（TOTAL 5 PASS 5）：idle=5s，工具声明 90s 实际阻塞 20s，executions=1、toolMillis=20003、state=DONE、模型回传真实 elapsed_ms=20003 |
-| AI-2 tool-calls 对账（Outbox 补传） | ⏳ 待执行 | 需制造"已执行未回传"断连场景 |
+| AI-2 tool-calls 对账（Outbox 补传） | ✅ 通过（2026-12-01，attach→resume 全链路 + resume 对照各 13/13） | attach 模式 `/tmp/tyf_r5/b3/ai2-attach-run33.log`（TOTAL 13 PASS 13）、resume 对照 `/tmp/tyf_r5/b3/ai2-resume-run7.log`（TOTAL 13 PASS 13）。修复 SDK 缺陷 D-AI2-SNAPSHOT（attach 到 ready 快照误判 DONE）后，attach（回放+Outbox 冲刷，落 DISCONNECTED）→ 探测 ready checkpoint → `resume(cp)` 全链路：不重执行（executions=1/redispatches=0）、run DONE、模型回传 marker、平台记录 success/payload 一致、Outbox drain 全过。原 D-AI2-ATTACH"后端重派发缺陷"定性作废（见 §二），全链路下未复现重执行 |
 | AI-3 notification.v1 闭环 | ⏳ 待执行 | 依赖平台侧产生通知事件 |
 | AI-4 子任务取消契约 | ⏳ 待执行 | 依赖真实派单 + 平台 cancel |
 
@@ -35,6 +35,53 @@
 ### D-RETRY-TEST：retry 快照断言过时（顺带修复的测试缺陷）
 
 - `AgentSessionRetryRepeatTest.retryPreservesExplicitClientTypeAndToolSnapshot` 仍按旧契约断言 `available_tools[0].name`，与 D-TOOLS 契约（定义移入 `client_mcp_servers`、`available_tools` 只携带派生名）冲突。已更新断言为 `c_local_server_side_tool` + `client_mcp_servers.local[0].name`，并校验 retry 与首帧一致。非产品缺陷。
+
+### D-AI2-SNAPSHOT：attach 到 network-freeze ready 快照被误判 DONE（AI-2 阻塞缺陷，已修复 2026-12-01）
+
+- **现象**：口径修正后重跑 attach→resume 全链路，attach 阶段即落 `DONE`（`[ATTACH] settledEarly=true state=DONE`），验证程序据此跳过 resume，模型未继续、无 marker（`AI2-model_got_marker` FAIL）。
+- **根因**（前后端代码 + 流事件三方核实）：
+  - 网络冻结后 attach，后端回放 `run_snapshot`（`run_status=ready` + `checkpoint.status=ready`、`resume_stage=request_model`、waiting/uncertain 全空、`requires_user_resume=false`），随后以 `close {run_finished:true}` 收尾——`run_finished=true` 仅表示**订阅结束**（producer loop 未在 executing），**不代表模型已继续**；
+  - SDK `handleStreamClose` 对 `serverCloseReceived && !hasOutstandingSuspensions()` 一律 `completeDone`。冻结快照的 waiting/uncertain 为空（call 已置 `client_offline`），`hasOutstandingSuspensions()=false` → 误判 DONE；
+  - 此前 attach 分支能"碰巧"继续，是因为偶发竞态下 run 仍活跃（run_status=running）走了正常完成；稳定冻结场景必现误判。
+- **修复**（本仓侧，已完成）：
+  - `StreamEvent` 新增 `isRunSnapshot()/getRunStatus()/getSnapshotCheckpoint()`；
+  - `RunContext` 记录 attach 快照权威态：`snapshotRunStatus` + `snapshotCheckpointResumable`（ready 且非 user-resume、waiting/uncertain 空）+ `snapshotConsumed`；`isSnapshotResumable()` 仅在 `run_status=ready && checkpoint ready && !consumed` 为真；`begin()` 重置；
+  - `handleStreamClose` 在 `completeDone` 前增加分支：`serverCloseReceived && isSnapshotResumable()` → `beginDisconnect("attach-snapshot-resumable")`（落 DISCONNECTED 可恢复态，MANUAL 由调用方探测 checkpoint 后 resume，AUTO 直接 recover→resume）；
+  - `startExecution` 仅在 `execution_mode=resume/restart` 时 `consumeSnapshot()`——attach 自身保留快照可观察，resume 开始后快照失效，其终态 close 权威落 DONE（避免 resume 后再次误判 DISCONNECTED）。
+- **对照单测**：`RunContextTest` 新增 7 项（ready 快照可恢复 / running 不可恢复 / waiting 不可恢复 / user-resume 不可恢复 / 无 checkpoint 不可恢复 / consume 后失效 / begin 重置）；`AgentSessionRecoveryTest` 新增 3 项（attach ready 快照落 DISCONNECTED 非 DONE / attach running 快照仍 DONE / attach→resume 后 DONE 且 resume 首帧携带 checkpoint id/version）。
+- **回归**：`./mvnw test` 全仓 839 项通过（0 失败 0 错误 1 跳过；BUILD SUCCESS）。
+- **真实复验**：attach 模式 run33 13/13、resume 对照 run7 13/13 全过；全链路下 executions=1、redispatches=0，未复现 run17 的"重派发"现象（印证原 D-AI2-ATTACH 系竞态产物）。
+
+### D-AI2-ATTACH：【已重定性 2026-12-01】原"attach 重派发缺陷"实为验证口径错误——冻结后必须 attach→resume
+
+> **口径修正（2026-12-01，权威）**：网络冻结后 run **不会自己继续**，必须 `execution_mode=resume + checkpoint_id` 才能驱动模型继续。原 AI-2 验证程序期望"仅 attach 就能让模型继续"是**错的**；正确顺序是 **attach（回放 + Outbox 冲刷）→ resume**。run17 的 FAIL 3 项（executions=2 / run ERROR / 无 marker）系仅 attach 未 resume、恰逢断连窗口内偶发 network freeze 的竞态产物，**不构成后端缺陷定案**。跨 SDK 提案 `proposal-taiyiflowJavaSdk-ai2-attach-redispatch.prompt.md` 已按此重定性（见该文档 §〇 修正）。以下原始分析保留作过程记录。
+>
+> **修正后的代码事实链**（taiyiflow-dev 逐行核实）：
+> 1. attach 是纯观察端接入（`events.py attach_agent_loop_run`）：回放历史 + 订阅后续事件，本身不驱动执行；`endpoints.py:1036` attach 不在 `freeze_on_disconnect` 集合，断连期间 producer loop 若仍健康则继续推进——这是设计而非缺陷。
+> 2. 若断连窗口内发生 network freeze（如模型空响应兜底重试触发），`request_session_network_freeze`（session/crud.py:804）置 `network_freezing`，loop 执行到控制点写 network checkpoint 后**停止**（`AgentLoopNetworkFrozenError` 非错误收尾，process.py:3708 注释明确"等待客户端重连后经 resume 重发本轮"）。
+> 3. 冻结时非终态 client 工具统一置 `client_offline`（`fail_agent_loop_tool_calls_on_freeze`），**该状态是唯一允许迟到真实结果补偿覆写的终态**（agent_client.py:1567-1606，覆写为 success 并记 `compensated_at`）——这正是 Outbox 补传的设计通道。
+> 4. resume 路径（runtime.py:734-740）对已 `success`（含补偿覆写后）的 call **直接恢复结果、不重派发**；`client_offline` 也在恢复集合内。因此 attach 冲刷 Outbox → 平台 success → resume 恢复结果 → 模型继续，全链路语义自洽。
+> 5. SDK AUTO 恢复（`AgentSessionImpl.recover`）已实现该顺序语义：优先 `listResumable` 选 usable checkpoint 走 `buildResumeRequest`（execution_mode=resume + checkpoint_id），仅原 run 仍活跃且无可用检查点时才 attach。缺口仅在**验证程序**：attach 分支只调 `session.attach()` 即等待 run 完成，未在冻结场景下补 resume。
+>
+> **待办（已完成 2026-12-01）**：`B3Ai2Verify.java` attach 分支已修正为 attach（冲刷）→ 探测 ready checkpoint → `resume(cp)` 全链路；resume 对照分支同样经 attach 冲刷 Outbox 后 resume（network-freeze checkpoint 的 waiting/uncertain 为空，resume.tool_results 不携带结果，迟到结果走 client/call/result 补偿通道）。重跑 attach run33 13/13、resume run7 13/13 全过。过程中发现并修复 SDK 缺陷 D-AI2-SNAPSHOT（attach ready 快照误判 DONE，见上）。run17"attach 后同 call 实时重派发"在全链路下未复现，确认为竞态观察项，提案 `proposal-taiyiflowJavaSdk-ai2-attach-redispatch.prompt.md` 维持重定性（非后端缺陷）。
+
+#### 原始分析（2026-12-01 上午，定性已被上文修正取代，保留存档）
+
+- **现象**：AI-2 attach 模式 run17（`/tmp/tyf_r5/b3/ai2-attach-run17.log`，TOTAL 12 PASS 9）。工具执行一次→回报前断连→Outbox 保留→attach 补传成功（平台记录终态 `success`、payload 一致、Outbox drain）均通过；但 attach 后后端**重派发同一 call_id 的 client_tool**，SDK 重新执行（executions=2），随后 `AgentLoopCheckpointConflictError`（运行已存在活跃智能体循环检查点）→ run ERROR、模型未回传 marker。
+- **根因**（前后端代码 + 日志 + REST 查询三方核实）：
+  - attach 模式后端 `freeze_on_disconnect=False`（taiyiflow-dev `api/v1/endpoints.py:1036`），客户端断连期间 **producer loop 不冻结、继续推进**；
+  - 模型偶发空响应触发 `No generation chunks were returned` 兜底重试（`provider/openai/openai_wrapper.py:2765`）→ network freeze → 创建检查点；
+  - SDK attach 时 `replayPendingToolResults`→`flushNow` 同步补传结果成功（平台 `success`），但**未能阻止 producer loop 重派发同一 call**（attach 后出现实时 `tool_call_status` 事件，证明是实时重派发而非历史 replay）；
+  - SDK `handleClientToolEvent`（`core/session/AgentSessionImpl.java:1849`）**无 call_id 去重**，收到重派发即重新执行；
+  - 第 2 次执行后 network freeze 再创建检查点，与已 active 检查点冲突（`services/agent_loop/checkpoint.py:171`）→ ERROR。
+  - 事后 REST 查询冲突检查点为 `ready` 且 `waiting/pending/uncertain` 全空——工具结果其实已干净结算，run 却因检查点冲突崩溃。
+- **验证设施修复（本仓侧，已完成）**：
+  - 故障代理 `ai2_fault_proxy.py` 切流时机：必须等 client_tool 事件**完整块（event 行+data 行+空行 `\n\n`）**转发后才切流，否则 Java `SseStreamClient` 逐行解析遇空行才派发事件，会丢失 client_tool 致工具不执行；
+  - 验证程序工具 handler 用 `AtomicBoolean` 守卫**只 arm 一次 block flag**，避免恢复阶段第 2 次执行又拦截回报（修复后 `outbox_drained` 转 PASS）。
+- **SDK 去重可行性评估（结论：单方面加去重不安全）**：
+  - SDK 无 call_id 去重是**有意设计**——支持 uncertain 重执行、tool_suspend 迟到工具回传（`handleClientToolEvent` 注释明确 WAITING 冻结下迟到工具仍须执行）、跨 execution_attempt 重试；简单"同 call_id 跳过"会破坏这些合法场景；
+  - 后端 `_dispatch_client_tool`（`services/mcp_tool/service.py:1165`）构造的 client_tool 事件 context **只含 session_id/run_id/message_id/user_id，不含 execution_attempt_id 也无重派发标识**；SDK `ClientToolCallParser` 同样只解析这些字段 → SDK **无法区分**"合法重执行"与"应去重的重派发"。
+- **处置**：真正修复点在后端（attach 模式 producer loop 不应在结果已补偿后重派发同 call，或重派发须携带 attempt_id/重派发标识供 SDK 识别）。已整理为跨 SDK 对齐提案 `proposal-taiyiflowJavaSdk-ai2-attach-redispatch.prompt.md`，**待后端定案**；本仓不擅自改后端、不单方面加 SDK 去重。resume 模式（start-mode freeze→checkpoint 恢复，后端对 success call 不重派发）待执行以对照。
 
 ## 三、遗留观察项
 

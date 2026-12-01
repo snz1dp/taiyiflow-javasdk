@@ -73,7 +73,10 @@ docker run -d --name taiyiflow-worker \
 键名短横线命名（kebab-case）；Duration 用 ISO-8601（如 `PT15S`）；枚举按名称精确匹配；**未知键会导致绑定失败**。示例文件：[worker.yml](/worker.yml)（仓库内位于 `deploy/worker.yml`）。
 
 ```yaml
-base-url: http://taiyiflow-platform:8080     # 必填
+base-url: http://taiyiflow-platform:8080     # 必填（用户通道）
+# service-base-url: http://gateway/taiyi/backend  # 可选；外部审批回填的服务通道地址（网关 JWT 路由）
+                                              # 缺省从 base-url 推导（尾段 /taiyi/composer → /taiyi/backend）；
+                                              # 非网关地址原样复用；仅影响 externalToolResults()
 auth:                                         # 必填
   type: API_KEY                               # API_KEY | JWT | PERSISTENT_TOKEN
   token-secret: TAIYIFLOW_API_KEY             # 环境变量名（不是令牌本身！）
@@ -202,8 +205,8 @@ extensions:
 
 - **单副本**：同一 workerId 只运行一个容器副本；编排用 Recreate 禁滚动；SDK 不做主备/选举/隔离（fencing）。
 - **无 HTTP 端口**：不伪造健康端点；就绪以协同 `connection.ready` 与平台在线状态（presence）为准，存活/摘除/拉起由容器平台负责。
-- **停机**：SIGTERM → 停机钩子（shutdown hook）停接新任务 → 按 drain-timeout 排空 → 关协同连接。
-- **重启对账**：先重建连接再分页 `tasks.fetch_recent`；仅明确 pending 且未取消的任务自动执行；dispatched/acknowledged/running 与结果未知任务不重放。
+- **停机**：SIGTERM → 停机钩子（shutdown hook）停接新任务 → **本地脱离（detach）全部在途执行**（不取消平台任务；冻结中的 WAITING/PAUSED run 保持服务端冻结，避免排空死锁）→ 按 drain-timeout 排空 → 关协同连接。用户显式取消仍走 task.cancel 通道。
+- **重启对账**：先重建连接再分页 `tasks.fetch_recent`；仅明确 pending 且未取消的任务自动执行；dispatched/acknowledged/running 与结果未知任务不重放。平台快照为 running 的 agent-session 任务另经 `GET /run/tool-calls/waiting` 只读探查，命中则被动收养为 WAITING 会话等平台 resume 通知（不重放挂起声明或回填）；收养会话被平台驱动到终态后由本实例回报结果（幂等、绝不重执行）。
 - **目录隔离**：工作区（workspace）只放 instance_id、最小运行标识与临时文件；state-dir 只放瞬态补传发件箱（Outbox）；凭证加密文件与密钥放独立 credentials 卷，禁入 workspace/runtime-state/镜像。
 - 跨容器恢复依赖平台权威关联/共享状态/幂等查询（P-RECOVERY、P-RESULT、P-APPROVAL 后端能力）；能力不足时保持 `REPORT_UNKNOWN` 人工对账，不自动启动新执行。
 
@@ -230,6 +233,6 @@ DigitalWorker 经 Dashserv 网关接入平台时，**SDK 侧认证头不变**（
 
 ## 观测
 
-经 `WorkerHook` 五回调（onReady/onTaskStart/onTaskFinish/onError/onStop）接日志、指标或追踪；建议记录 workerId、taskId、执行状态、回报未知数、重连失败次数；日志不得含令牌或完整业务结果。
+经 `WorkerHook` 六回调（onReady/onTaskStart/onTaskWaiting/onTaskFinish/onError/onStop）接日志、指标或追踪；建议记录 workerId、taskId、执行状态、回报未知数、重连失败次数；日志不得含令牌或完整业务结果。`onTaskWaiting(taskId, waitingCallIds)` 在任务因工具挂起进入 WAITING 冻结时通知一次（本地观察，零平台进度），详见 [digital-worker.md](digital-worker.md)。
 
 容器探针如需核对平台依赖，可经 `worker.probes()` 调平台 `GET /health`（存活）与 `GET /api/health_check`（storage/chat/db 分项就绪），两者免鉴权；`GET /api/v1/version` 需登录。这是对外部依赖的探测，SDK 自身仍不暴露 HTTP 健康端口。
