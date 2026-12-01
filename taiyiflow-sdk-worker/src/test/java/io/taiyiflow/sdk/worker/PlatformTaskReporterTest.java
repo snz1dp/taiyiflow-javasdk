@@ -140,18 +140,53 @@ class PlatformTaskReporterTest {
     }
 
     @Test
-    void cancelledUsesLatestVersionAndRepeatsWithoutPatching() throws Exception {
+    void cancelledUsesWsChannelAndRepeatsWithoutResending() throws Exception {
         taskSnapshot.put("status", "running").put("version", 9);
         PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.cancelledStatusSender((taskId, requestId, version) -> {
+            sent.add(taskId + "|" + requestId + "|" + version);
+            // 模拟 WS 送达后平台落库 cancelled（后端 _resolve_feedback_status）。
+            taskSnapshot.put("status", "cancelled").put("version", 10);
+            taskSnapshot.put("cancel_request_id", requestId);
+        });
         reporter.cancelled(task(), "cancel-1");
         reporter.cancelled(task(), "cancel-1");
         synchronized (requests) {
-            assertEquals(4, requests.size());
-            assertEquals("PATCH", requests.get(2).method);
-            assertEquals(9, requests.get(2).body.required("expected_version").asInt());
-            assertEquals("cancel-1", requests.get(2).body.required("status_payload").required("cancel_request_id").asText());
-            assertEquals("GET", requests.get(3).method);
+            // D-AI4-CANCEL：REST 只读快照，不发 PATCH（后端 schema 拒绝 cancelled）。
+            // 首次 GET 401 触发令牌刷新重读，共 3 次 GET。
+            assertEquals(3, requests.size());
+            assertEquals("GET", requests.get(0).method);
+            assertEquals("GET", requests.get(1).method);
+            assertEquals("GET", requests.get(2).method);
         }
+        assertEquals(List.of("task-1|cancel-1|9"), sent);
+    }
+
+    @Test
+    void cancelledWithoutSenderThrowsForReportUnknownCompensation() throws Exception {
+        taskSnapshot.put("status", "running").put("version", 9);
+        PlatformTaskReporter reporter = reporter();
+        assertThrows(IllegalStateException.class, () -> reporter.cancelled(task(), "cancel-1"));
+        synchronized (requests) {
+            // 首次 GET 401 → 刷新令牌重读，共 2 次 GET。
+            assertEquals(2, requests.size());
+            assertEquals("GET", requests.get(0).method);
+            assertEquals("GET", requests.get(1).method);
+        }
+    }
+
+    @Test
+    void cancelledSenderFailurePropagatesAndTerminalSnapshotShortCircuits() throws Exception {
+        taskSnapshot.put("status", "running").put("version", 9);
+        PlatformTaskReporter reporter = reporter();
+        reporter.cancelledStatusSender((taskId, requestId, version) -> {
+            throw new IllegalStateException("Collaboration WS not connected; task.status undeliverable");
+        });
+        assertThrows(IllegalStateException.class, () -> reporter.cancelled(task(), "cancel-1"));
+        // 平台已 cancelled 且 request_id 一致：幂等短路，不再触发发送器。
+        taskSnapshot.put("status", "cancelled").put("version", 10).put("cancel_request_id", "cancel-1");
+        reporter.cancelled(task(), "cancel-1");
     }
 
     private PlatformTaskReporter reporter() throws Exception {

@@ -21,6 +21,19 @@ public final class PlatformTaskReporter implements TaskReporter {
     private final WorkerAuth auth;
     private final CollaborationTaskClient tasks;
     private final ScheduleClient schedules;
+    // R5 缺陷修复（D-AI4-CANCEL）：后端 REST PATCH 的 status 枚举不含 cancelled
+    // （ClientCollaborationTaskUpdate 仅 acknowledged/running/success/failed/offline），
+    // 取消终态确认的权威通道是协同 WS task.status(status=cancelled)
+    // （后端 _resolve_feedback_status 允许 cancelled）。非 schedule 任务的 cancelled
+    // 回报必须经此发送器走 WS；未接线或 WS 未连接时抛异常进入 REPORT_UNKNOWN，
+    // 由 connection.ready 后 flushUnknownReports 补传，绝不静默丢弃。
+    private volatile CancelledStatusSender cancelledStatusSender;
+
+    @FunctionalInterface
+    public interface CancelledStatusSender {
+        /** Sends task.status(status=cancelled) over the collaboration WS; must throw when undeliverable. */
+        void send(String taskId, String cancelRequestId, Long expectedVersion) throws Exception;
+    }
 
     public PlatformTaskReporter(String baseUrl, WorkerAuth auth, Duration timeout,
                                 Map<String, String> credentialHeaders) {
@@ -35,6 +48,12 @@ public final class PlatformTaskReporter implements TaskReporter {
         this.auth = auth;
         this.tasks = tasks;
         this.schedules = schedules;
+    }
+
+    /** Wires the collaboration-WS sender for cancelled terminal confirmation (D-AI4-CANCEL). */
+    public PlatformTaskReporter cancelledStatusSender(CancelledStatusSender sender) {
+        this.cancelledStatusSender = sender;
+        return this;
     }
 
     @Override
@@ -98,7 +117,26 @@ public final class PlatformTaskReporter implements TaskReporter {
             reportSchedule(task, "cancelled", null, null, report);
             return;
         }
-        reportTask(task, "cancelled", null, null, cancelRequestId);
+        // D-AI4-CANCEL：REST PATCH 不接受 cancelled（422），取消确认走协同 WS task.status。
+        // 先按平台快照幂等短路（已 cancelled 且 request_id 一致则不重复发送）；
+        // 发送器未接线或 WS 不可用时抛异常 → TaskExecutor 记 REPORT_UNKNOWN，
+        // connection.ready 后 flushUnknownReports 补传。
+        String taskId = requireTaskId(task);
+        auth.executeWithRetry(() -> {
+            JsonNode snapshot = tasks.get(taskId);
+            if (matchesTerminal(snapshot, "cancelled", null, null, cancelRequestId)) {
+                return null;
+            }
+            requireMutable(snapshot, taskId, "cancelled");
+            CancelledStatusSender sender = cancelledStatusSender;
+            if (sender == null) {
+                throw new IllegalStateException(
+                        "Cancelled confirmation requires the collaboration WS task.status channel; "
+                                + "no sender wired (REST PATCH rejects status=cancelled)");
+            }
+            sender.send(taskId, cancelRequestId, version(snapshot));
+            return null;
+        });
     }
 
     private void reportTask(CollaborationPlugin.TaskDispatch task, String status, ObjectNode result,
@@ -118,7 +156,6 @@ public final class PlatformTaskReporter implements TaskReporter {
                         case "progress" -> tasks.progress(taskId, progress, version(snapshot));
                         case "success" -> tasks.success(taskId, result, version(snapshot));
                         case "failed" -> tasks.failure(taskId, detail, version(snapshot));
-                        case "cancelled" -> tasks.cancelled(taskId, detail, version(snapshot));
                         default -> throw new IllegalArgumentException("Unsupported task report status " + status);
                     };
                 } catch (RestClient.RestException exception) {

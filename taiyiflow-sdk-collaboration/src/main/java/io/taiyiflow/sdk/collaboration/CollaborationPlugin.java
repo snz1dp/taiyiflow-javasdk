@@ -461,10 +461,23 @@ public class CollaborationPlugin {
     }
 
     public void sendTaskStatus(String taskId, String status, Long expectedVersion) {
+        sendTaskStatus(taskId, status, expectedVersion, null);
+    }
+
+    public void sendTaskStatus(String taskId, String status, Long expectedVersion, JsonNode statusPayload) {
+        if (webSocket == null) {
+            // D-AI4-CANCEL：终态确认必须可送达；WS 未建立时抛异常让调用方进入
+            // REPORT_UNKNOWN 补偿路径，而不是静默丢弃（send 对 null socket 会静默返回）。
+            // 以 socket 存在性为准（与 send 的实际投递条件一致），不依赖 connected 握手标志。
+            throw new IllegalStateException("Collaboration WS not connected; task.status undeliverable");
+        }
         ObjectNode payload = mapper.createObjectNode()
                 .put("task_id", taskId)
                 .put("status", status);
         putVersion(payload, expectedVersion);
+        if (statusPayload != null) {
+            payload.set("status_payload", statusPayload);
+        }
         sendEnvelope("task.status", payload);
     }
 

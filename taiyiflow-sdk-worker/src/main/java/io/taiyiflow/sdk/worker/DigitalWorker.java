@@ -139,6 +139,21 @@ public final class DigitalWorker {
         TaskReporter reporter = builder.taskReporter != null ? builder.taskReporter
                 : new PlatformTaskReporter(auth,
                 new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, Map.of()));
+        if (reporter instanceof PlatformTaskReporter platformReporter) {
+            // D-AI4-CANCEL：取消终态确认走协同 WS task.status（REST PATCH 拒绝 cancelled）。
+            platformReporter.cancelledStatusSender((taskId, cancelRequestId, expectedVersion) -> {
+                CollaborationPlugin plugin = this.collaboration;
+                if (plugin == null) {
+                    throw new IllegalStateException("Collaboration plugin not started; cancelled confirmation pending");
+                }
+                com.fasterxml.jackson.databind.node.ObjectNode payload =
+                        new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+                if (cancelRequestId != null) {
+                    payload.put("cancel_request_id", cancelRequestId);
+                }
+                plugin.sendTaskStatus(taskId, "cancelled", expectedVersion, payload);
+            });
+        }
         this.taskExecutor = new TaskExecutor(taskHandler, reporter);
         this.agentSessionTaskHandler.onControl(taskExecutor::registerControl, taskExecutor::unregisterControl);
         this.agentSessionTaskHandler.onTaskWaiting((taskId, waitingCallIds) ->

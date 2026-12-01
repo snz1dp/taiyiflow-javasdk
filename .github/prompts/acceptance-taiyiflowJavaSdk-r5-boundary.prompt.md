@@ -13,8 +13,8 @@
 | AH-3 attach/resume 首帧不漂移 | ✅ 通过 | 同上；attach 复用原 run_id、resume 携带 checkpoint id/version，tools/skills 快照一致（null≡[]），resume 不重发 instructions |
 | AI-1 长工具不误判（短 idle 推导） | ✅ 通过 | `/tmp/tyf_r5/b3/ai1-run9.log`（TOTAL 5 PASS 5）：idle=5s，工具声明 90s 实际阻塞 20s，executions=1、toolMillis=20003、state=DONE、模型回传真实 elapsed_ms=20003 |
 | AI-2 tool-calls 对账（Outbox 补传） | ✅ 通过（2026-12-01，attach→resume 全链路 + resume 对照各 13/13） | attach 模式 `/tmp/tyf_r5/b3/ai2-attach-run33.log`（TOTAL 13 PASS 13）、resume 对照 `/tmp/tyf_r5/b3/ai2-resume-run7.log`（TOTAL 13 PASS 13）。修复 SDK 缺陷 D-AI2-SNAPSHOT（attach 到 ready 快照误判 DONE）后，attach（回放+Outbox 冲刷，落 DISCONNECTED）→ 探测 ready checkpoint → `resume(cp)` 全链路：不重执行（executions=1/redispatches=0）、run DONE、模型回传 marker、平台记录 success/payload 一致、Outbox drain 全过。原 D-AI2-ATTACH"后端重派发缺陷"定性作废（见 §二），全链路下未复现重执行 |
-| AI-3 notification.v1 闭环 | ⏳ 待执行 | 依赖平台侧产生通知事件 |
-| AI-4 子任务取消契约 | ⏳ 待执行 | 依赖真实派单 + 平台 cancel |
+| AI-3 notification.v1 闭环 | ✅ 通过（2026-12-01，16/16） | online `/tmp/tyf_r5/b3/ai3-online-run2.log`（8/8）、backlog `/tmp/tyf_r5/b3/ai3-backlog-run2.log`（4/4）、read `/tmp/tyf_r5/b3/ai3-read-run1.log`（4/4）。在线：真实任务终态触发 `notification.v1` deliver（category=task/event_type=task.finished，payload 含 task_id/status）→ SDK 自动 ack（`notification.ack`）→ 平台 `acked_at` 落库；离线积压：worker 离线期间产生通知，重连后 REST recent 兜底拉取 + deliver 补投 + ack 闭环；已读：`POST notifications/read` 后 `read_at` 落库、recent 不再返回未读。capability `notification.v1` 与实现一致。观察项 OBS-2：REST recent 兜底仅覆盖 unread，已 ack 未 read 的通知不重复投递（符合契约，非缺陷） |
+| AI-4 子任务取消契约 | ✅ 通过（2026-12-01，7/7 + 幂等/pending 对照） | running 场景 `/tmp/tyf_r5/b3/ai4-fixed-run1.log`（TOTAL 7 PASS 7）：平台真实派单（REST create→WS task.dispatch）→ handler 阻塞执行 → REST `POST /collaborations/{id}/cancel`（request_id）→ WS `task.cancel` 送达 → handler 被 interrupt → cancelled 确认恰一次 → 平台终态 cancelled（version 5）、无 success/failed 回报、executions=1。重复 cancel 幂等：同 request_id 与异 request_id 二次 cancel 均不改终态（仍 cancelled/version 5/原 request_id）。pending 对照：先 cancel 后 worker 上线，平台 `cancelled_before_dispatch` 终态、重连后不派发（NO_DISPATCH）。修复 SDK 缺陷 D-AI4-CANCEL（见 §二）后复验通过；`TaskExecutorTest` 15/15 |
 
 ## 二、缺陷修复记录
 
@@ -83,12 +83,29 @@
   - 后端 `_dispatch_client_tool`（`services/mcp_tool/service.py:1165`）构造的 client_tool 事件 context **只含 session_id/run_id/message_id/user_id，不含 execution_attempt_id 也无重派发标识**；SDK `ClientToolCallParser` 同样只解析这些字段 → SDK **无法区分**"合法重执行"与"应去重的重派发"。
 - **处置**：真正修复点在后端（attach 模式 producer loop 不应在结果已补偿后重派发同 call，或重派发须携带 attempt_id/重派发标识供 SDK 识别）。已整理为跨 SDK 对齐提案 `proposal-taiyiflowJavaSdk-ai2-attach-redispatch.prompt.md`，**待后端定案**；本仓不擅自改后端、不单方面加 SDK 去重。resume 模式（start-mode freeze→checkpoint 恢复，后端对 success call 不重派发）待执行以对照。
 
+### D-AI4-CANCEL：cancelled 终态确认走 REST PATCH 被后端 422 拒绝（AI-4 阻塞缺陷，已修复 2026-12-01）
+
+- **现象**：AI-4 首轮真实验收中，worker 收到 `task.cancel` 并中断 handler 后，`PlatformTaskReporter.cancelled` 发 REST `PATCH /collaborations/{id}`（status=cancelled）被后端 **422** 拒绝；取消确认无法落库，任务停留在 acknowledged。
+- **根因**（前后端代码双向核实）：
+  - 后端 `ClientCollaborationTaskUpdate`（taiyiflow-dev `api/v1/client_collaboration.py`）的 status 枚举仅 `acknowledged/running/success/failed/offline`，**不含 cancelled**——REST PATCH 通道从 schema 层就不接受取消终态；
+  - 取消终态的权威通道是协同 WS `task.status(status=cancelled)`：后端 `_resolve_feedback_status` 允许 cancelled 并幂等落库（Electron 同款口径）；
+  - SDK `PlatformTaskReporter.cancelled` 误走 `reportTask` REST 路径（`tasks.cancelled`），且 `CollaborationPlugin.send` 对 null socket 静默返回，即使改走 WS 也可能静默丢确认。
+- **修复**：
+  - `PlatformTaskReporter` 新增 `CancelledStatusSender` SPI；非 schedule 任务的 cancelled 回报改为：REST 只读快照（幂等短路：已 cancelled 且 cancel_request_id 一致不重发；`requireMutable` 防覆写他态终态）→ 经发送器走 WS `task.status(status=cancelled, expected_version, status_payload.cancel_request_id)`；发送器未接线或 WS 不可用时**抛异常**进入 `REPORT_UNKNOWN`，`connection.ready` 后 `flushUnknownReports()` 补传，绝不静默丢弃；`reportTask` 移除 cancelled 分支；
+  - `CollaborationPlugin.sendTaskStatus` 新增 4 参重载（携带 status_payload），WS 未建立（socket 为 null，与 send 实际投递条件一致）时抛 `IllegalStateException`；
+  - `DigitalWorker` 构造时为默认 `PlatformTaskReporter` 接线发送器（collaboration 插件未启动时同样抛异常走补偿）；schedule 任务 cancelled 仍走 `reportSchedule`（run report 通道接受 cancelled，不变）。
+- **对照单测**：`PlatformTaskReporterTest` 重写 cancelled 用例为 WS 通道断言（REST 只 GET 不 PATCH、重复回报不重发、无发送器抛异常、发送失败传播 + 终态快照幂等短路），6/6；`TaskExecutorTest` 15/15。
+- **回归**：`./mvnw test` 全仓 **841 项** BUILD SUCCESS。
+- **真实复验**：`ai4-fixed-run1.log` 7/7 全过，平台终态 cancelled（version 5，cancel_request_id 一致）；重复 cancel（同/异 request_id）与 pending 先取消场景均幂等一致。
+- **文档**：`docs/execution-control.md` 子任务取消契约"执行方确认"条目已更新为 WS 通道口径。
+
 ## 三、遗留观察项
 
 - **OBS-1（间歇零事件 + 看门狗超时）**：ai1-run5/6/8 出现首帧后 5–8s 内零流事件即触发 `Stream idle watchdog timed out`（executions=0）。run7/run9 同配置正常。初步归类为平台侧首事件延迟（模型思考期无 heartbeat 到达）与 5s 极短 idle 的叠加，非工具期误杀（AI-1 验收目标本身已通过）。后续若复现，需核对看门狗"注册工具时长下限"是否应在 run 开始即生效，而非仅在工具执行期生效；暂不阻塞批次 3。
+- **OBS-2（notification.v1 观察面）**：REST recent 兜底仅返回 unread 通知；已 ack 未 read 的通知不会经 recent 重复投递（read 与 ack 是两个独立维度）。符合后端契约，非缺陷；验收程序需以 `acked_at`/`read_at` 分别断言，不能以 recent 返回空推断 ack 失败。
 
 ## 四、环境口径
 
 - 平台：本机 taiyiflow-dev（127.0.0.1:7861），直连后端（X-Credential-* 身份），flow `cc0d4d2f-bb23-49e0-9166-e9c9700ec361`。
-- 验收程序：`/tmp/tyf_r5/b3/B3AhVerify.java`、`B3Ai1Verify.java`；日志 `ah-run6.log`、`ai1-run9.log`。
+- 验收程序：`/tmp/tyf_r5/b3/B3AhVerify.java`、`B3Ai1Verify.java`、`B3Ai2Verify.java`、`B3Ai3Verify.java`（+`ai3_platform.py` 驱动）、`B3Ai4Verify.java`（+`ai4_platform.py` 驱动）；日志 `ah-run6.log`、`ai1-run9.log`、`ai2-attach-run33.log`、`ai2-resume-run7.log`、`ai3-online-run2.log`、`ai3-backlog-run2.log`、`ai3-read-run1.log`、`ai4-fixed-run1.log`。
 - 副作用控制：独立会话前缀 `r5-b3-`，探针工具无业务副作用。
