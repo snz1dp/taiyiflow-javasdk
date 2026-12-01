@@ -68,6 +68,11 @@ public class ToolCallRecordClient {
             return "client_paused".equals(status);
         }
 
+        /** Cancelled agent loop: late results are rejected with tool_call_cancelled and must be discarded. */
+        public boolean cancelled() {
+            return "cancelled".equals(status);
+        }
+
         /** Offline freeze: late real results may still compensate the record. */
         public boolean frozenOffline() {
             return "client_offline".equals(status);

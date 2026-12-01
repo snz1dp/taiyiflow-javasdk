@@ -331,4 +331,65 @@ class TaiyiAgentBuilderTest {
         assertNotNull(agent.externalToolResults());
         agent.shutdown();
     }
+
+    @Test
+    void externalCredentialSupplierOverridesAgentCredentialForExternalBackfill() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> auth = new java.util.concurrent.atomic.AtomicReference<>();
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/external/agent-loop/tool-results", exchange -> {
+            auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] bytes = "{\"status\":\"ready\",\"changed\":true,\"ready\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .apiKey("sso-access-token").flowId("f")
+                .externalCredential(() -> "gateway-jwt")
+                .build();
+        try {
+            agent.externalToolResults().submitWithResultToken(
+                    new io.taiyiflow.sdk.transport.rest.SubmitRequest("sub-1", java.util.List.of(
+                            io.taiyiflow.sdk.transport.rest.SubmitItem.byCorrelationId("corr-1", true, null, null))),
+                    "one-time-secret");
+            // The dedicated gateway JWT wins over the agent's SSO credential.
+            assertEquals("Bearer gateway-jwt", auth.get());
+        } finally {
+            agent.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void externalCredentialDefaultsToAgentCredentialSupplier() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> auth = new java.util.concurrent.atomic.AtomicReference<>();
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/external/agent-loop/tool-results", exchange -> {
+            auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] bytes = "{\"status\":\"ready\",\"changed\":true,\"ready\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .apiKey("agent-key").flowId("f").build();
+        try {
+            agent.externalToolResults().submitWithResultToken(
+                    new io.taiyiflow.sdk.transport.rest.SubmitRequest("sub-1", java.util.List.of(
+                            io.taiyiflow.sdk.transport.rest.SubmitItem.byCorrelationId("corr-1", true, null, null))),
+                    "token");
+            assertEquals("Bearer agent-key", auth.get());
+        } finally {
+            agent.shutdown();
+            server.stop(0);
+        }
+    }
 }

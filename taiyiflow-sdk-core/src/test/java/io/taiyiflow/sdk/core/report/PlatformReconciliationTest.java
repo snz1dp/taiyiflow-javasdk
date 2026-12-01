@@ -59,6 +59,63 @@ class PlatformReconciliationTest {
     }
 
     @Test
+    void cancelledDeadLetterIsDiscardedWithoutReplay() throws Exception {
+        InMemoryReportOutbox outbox = new InMemoryReportOutbox();
+        ReportOutbox.Entry entry = outbox.put(ReportOutbox.client(payload("call-1")));
+        outbox.markDeadLetter(entry.getId(), "http-400");
+        ClientToolResultAdapter adapter = new ClientToolResultAdapter(
+                new io.taiyiflow.sdk.transport.rest.RestClient("http://localhost", "key", Duration.ofSeconds(1)),
+                outbox, ignored -> { }, 0, Duration.ZERO);
+
+        // Cancelled agent loop is a deterministic terminal rejection (tool_call_cancelled):
+        // discard, never replay — mirrors the pause-frozen semantics.
+        assertEquals(1, adapter.reconcileDeadLetters(records(Map.of("call-1", record("cancelled")))));
+        assertTrue(outbox.listAll().isEmpty());
+    }
+
+    @Test
+    void reboundMessageIdFallsBackToRunCallLookupForCancelledRecord() throws Exception {
+        InMemoryReportOutbox outbox = new InMemoryReportOutbox();
+        ReportOutbox.Entry entry = outbox.put(ReportOutbox.client(payload("call-1")));
+        outbox.markDeadLetter(entry.getId(), "http-400");
+        ClientToolResultAdapter adapter = new ClientToolResultAdapter(
+                new io.taiyiflow.sdk.transport.rest.RestClient("http://localhost", "key", Duration.ofSeconds(1)),
+                outbox, ignored -> { }, 0, Duration.ZERO);
+
+        // The message-scoped query finds nothing: the backend rebound message_id after cancellation.
+        // The run/call-keyed fallback proves the cancelled terminal state; discard, never replay.
+        io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient fallback =
+                new io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient(null) {
+                    @Override
+                    public io.taiyiflow.sdk.transport.rest.SuspendedToolCall get(String runId, String callId) {
+                        assertEquals("run-1", runId);
+                        assertEquals("call-1", callId);
+                        return io.taiyiflow.sdk.transport.rest.SuspendedToolCall.from(MAPPER.createObjectNode()
+                                .put("run_id", "run-1").put("call_id", "call-1")
+                                .put("status", "cancelled"));
+                    }
+                };
+        PlatformResultReconciler reconciler =
+                new PlatformResultReconciler(records(Map.of()), fallback);
+        assertEquals(PlatformResultReconciler.Verdict.DISCARD_PAUSED,
+                reconciler.classifyClientPayload(entry.getPayload()));
+
+        // A non-deterministic fallback state stays unknown: nothing may be resolved blindly.
+        io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient pendingFallback =
+                new io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient(null) {
+                    @Override
+                    public io.taiyiflow.sdk.transport.rest.SuspendedToolCall get(String runId, String callId) {
+                        return io.taiyiflow.sdk.transport.rest.SuspendedToolCall.from(MAPPER.createObjectNode()
+                                .put("run_id", "run-1").put("call_id", "call-1")
+                                .put("status", "dispatching"));
+                    }
+                };
+        assertEquals(PlatformResultReconciler.Verdict.UNKNOWN,
+                new PlatformResultReconciler(records(Map.of()), pendingFallback)
+                        .classifyClientPayload(entry.getPayload()));
+    }
+
+    @Test
     void checkpointReconcileAcceptsReceivedCallsNoLongerWaiting() throws Exception {
         InMemoryReportOutbox outbox = new InMemoryReportOutbox();
         CheckpointToolResultsAdapter adapter = new CheckpointToolResultsAdapter(outbox);

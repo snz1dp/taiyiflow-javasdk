@@ -20,16 +20,30 @@ public final class PlatformResultReconciler {
     public enum Verdict {
         /** Every call already has a terminal success/error record on the platform. */
         RECEIVED,
-        /** Every call is received or pause-frozen; the entry must be discarded, not replayed. */
+        /** Every call is received, pause-frozen or cancelled; the entry must be discarded, not replayed. */
         DISCARD_PAUSED,
         /** Missing records, non-terminal states or query failures: keep the entry for manual reconciliation. */
         UNKNOWN
     }
 
     private final ToolCallRecordClient records;
+    private final io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient suspendedCalls;
 
     public PlatformResultReconciler(ToolCallRecordClient records) {
+        this(records, null);
+    }
+
+    /**
+     * @param suspendedCalls optional run/call-keyed lookup used only as a fallback when the
+     *        message-scoped record query finds nothing: after a cancelled agent loop the
+     *        backend rebinds in-flight records' message_id to the surviving message, so the
+     *        original message_id no longer locates the record. Never used to prove receipt
+     *        for replay — only terminal/pause/cancel states resolve an entry.
+     */
+    public PlatformResultReconciler(ToolCallRecordClient records,
+                                    io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient suspendedCalls) {
         this.records = records;
+        this.suspendedCalls = suspendedCalls;
     }
 
     public Verdict classify(String flowId, String sessionId, String runId,
@@ -53,12 +67,17 @@ public final class PlatformResultReconciler {
             for (String callId : group.getValue()) {
                 ToolCallRecordClient.Record record = byCallId.get(callId);
                 if (record == null) {
+                    record = findByRunCall(runId, callId);
+                }
+                if (record == null) {
                     return Verdict.UNKNOWN;
                 }
                 if (record.resultReceived()) {
                     continue;
                 }
-                if (record.frozenPaused()) {
+                if (record.frozenPaused() || record.cancelled()) {
+                    // Both are deterministic terminal rejections on the callback path
+                    // (tool_call_paused / tool_call_cancelled): discard, never replay.
                     anyPaused = true;
                     continue;
                 }
@@ -104,7 +123,38 @@ public final class PlatformResultReconciler {
             return false;
         }
         ToolCallRecordClient.Record record = byCallId.get(callId);
+        if (record == null) {
+            record = findByRunCall(runId, callId);
+        }
         return record != null && record.suspendAccepted();
+    }
+
+    /**
+     * Run/call-keyed fallback for records whose message_id was rebound by the backend's
+     * dangling-anchor settlement after a cancelled loop. Only states that prove a
+     * deterministic outcome (received / pause-frozen / cancelled / suspend-accepted)
+     * are surfaced; anything else stays unknown so nothing is ever replayed blindly.
+     */
+    private ToolCallRecordClient.Record findByRunCall(String runId, String callId) {
+        if (suspendedCalls == null || runId == null || callId == null) {
+            return null;
+        }
+        try {
+            io.taiyiflow.sdk.transport.rest.SuspendedToolCall call = suspendedCalls.get(runId, callId);
+            String status = call.status();
+            boolean deterministic = "success".equals(status) || "error".equals(status)
+                    || "client_paused".equals(status) || "cancelled".equals(status)
+                    || "waiting".equals(status) || "uncertain".equals(status);
+            if (!deterministic) {
+                return null;
+            }
+            return new ToolCallRecordClient.Record(null, call.callId(), null, null, null,
+                    null, call.toolName(), null, call.flowId(), call.sessionId(),
+                    null, call.runId(), true, null, status, null, null, null, null, null, null);
+        } catch (Exception exception) {
+            log.debug("Run/call record fallback failed for {}/{}; keeping entry unresolved", runId, callId);
+            return null;
+        }
     }
 
     /** Classify a CHECKPOINT_TOOL_RESULTS payload (array of canonical tool results). */

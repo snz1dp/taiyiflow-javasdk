@@ -74,6 +74,17 @@ class ReportOutboxTest {
                 pausedAdapter.persistAndReport(payload("done")).outcome());
         assertTrue(pausedOutbox.listAll().isEmpty());
 
+        // Cancelled agent loop: same deterministic discard as tool_call_paused, never queued.
+        StubRestClient cancelled = new StubRestClient();
+        cancelled.failure = new RestClient.RestException(400, "{\"detail\":\"tool_call_cancelled\"}");
+        InMemoryReportOutbox cancelledOutbox = new InMemoryReportOutbox();
+        ClientToolResultAdapter cancelledAdapter = new ClientToolResultAdapter(
+                cancelled, cancelledOutbox, ignored -> { }, 0, Duration.ZERO);
+
+        assertEquals(ClientToolResultAdapter.Outcome.REPORTED,
+                cancelledAdapter.persistAndReport(payload("done")).outcome());
+        assertTrue(cancelledOutbox.listAll().isEmpty());
+
         StubRestClient invalid = new StubRestClient();
         invalid.failure = new RestClient.RestException(422, "{\"detail\":\"identity_mismatch\"}");
         InMemoryReportOutbox invalidOutbox = new InMemoryReportOutbox();

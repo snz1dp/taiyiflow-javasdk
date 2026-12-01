@@ -112,6 +112,17 @@ public final class CheckpointToolResultsAdapter {
     public Prepared reconcile(ReportOutbox.Entry entry, ResumableCheckpoint checkpoint,
                               String flowId, String sessionId,
                               io.taiyiflow.sdk.transport.rest.ToolCallRecordClient records) throws IOException {
+        return reconcile(entry, checkpoint, flowId, sessionId, records, null);
+    }
+
+    /**
+     * @param suspendedCalls optional run/call-keyed fallback for records whose message_id was
+     *        rebound by the backend after a cancelled loop; see {@link PlatformResultReconciler}.
+     */
+    public Prepared reconcile(ReportOutbox.Entry entry, ResumableCheckpoint checkpoint,
+                              String flowId, String sessionId,
+                              io.taiyiflow.sdk.transport.rest.ToolCallRecordClient records,
+                              io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient suspendedCalls) throws IOException {
         if (!flowId.equals(entry.getFlowId()) || !sessionId.equals(entry.getSessionId())
                 || !java.util.Objects.equals(entry.getRunId(), checkpoint.getRunId())
                 || !entry.getCheckpointId().equals(checkpoint.getId())) {
@@ -145,7 +156,7 @@ public final class CheckpointToolResultsAdapter {
             if (records == null) {
                 return conflict(entry, "call-not-waiting-or-uncertain");
             }
-            PlatformResultReconciler.Verdict verdict = new PlatformResultReconciler(records)
+            PlatformResultReconciler.Verdict verdict = new PlatformResultReconciler(records, suspendedCalls)
                     .classifyCheckpointCalls(entry.getPayload(), flowId, sessionId, entry.getRunId(), notWaiting);
             if (verdict == PlatformResultReconciler.Verdict.UNKNOWN) {
                 return conflict(entry, "call-not-waiting-or-uncertain");

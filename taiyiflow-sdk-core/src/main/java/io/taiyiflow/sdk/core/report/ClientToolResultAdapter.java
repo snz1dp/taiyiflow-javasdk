@@ -81,7 +81,10 @@ public final class ClientToolResultAdapter {
      * accepted the declaration, and the final result arrives through the external channel.
      */
     public int reconcileDeadLetters(ToolCallRecordClient records) {
-        PlatformResultReconciler reconciler = new PlatformResultReconciler(records);
+        // Run/call-keyed fallback covers records whose message_id was rebound by the
+        // backend after a cancelled loop (dangling-anchor settlement).
+        PlatformResultReconciler reconciler = new PlatformResultReconciler(records,
+                new io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient(restClient));
         int resolved = 0;
         for (ReportOutbox.Entry entry : outbox.listAll()) {
             if (entry.getType() != ReportOutbox.Type.CLIENT_TOOL_RESULT
@@ -203,8 +206,14 @@ public final class ClientToolResultAdapter {
         if (!(exception instanceof RestClient.RestException rest)) {
             return Classification.RETRY;
         }
-        if (rest.getStatusCode() == 400 && "tool_call_paused".equals(rest.getDetailCode())) {
-            return Classification.DELETE;
+        if (rest.getStatusCode() == 400) {
+            String code = rest.getDetailCode();
+            // Deterministic terminal rejections: the platform voided the call (user pause
+            // freeze or cancelled agent loop). Retrying is pointless; discard, never replay.
+            // Mirrors Electron agent-loop-recovery TERMINAL_REJECT_CODES.
+            if ("tool_call_paused".equals(code) || "tool_call_cancelled".equals(code)) {
+                return Classification.DELETE;
+            }
         }
         int status = rest.getStatusCode();
         if (status == 401 || status == 403 || status == 408 || status == 429 || status >= 500) {

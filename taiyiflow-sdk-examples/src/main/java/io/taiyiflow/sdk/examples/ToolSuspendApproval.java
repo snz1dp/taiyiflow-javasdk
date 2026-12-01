@@ -41,6 +41,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Environment: TAIYIFLOW_BASE_URL / TAIYIFLOW_API_KEY / TAIYIFLOW_FLOW_ID. The flow must
  * dispatch the {@code request_external_approval} tool (registered below as a client tool via
  * takeover); the prompt asks the model to call it.
+ *
+ * <p>External backfill credential: production backfill goes through the gateway backend JWT
+ * route (BUILD.yaml {@code jwt: /taiyi/backend/api}), which the composer SSO accessToken
+ * cannot pass. Set TAIYIFLOW_EXTERNAL_JWT to a gateway JWT (or service-account Bearer); it is
+ * wired via {@code Builder.externalCredential} and used only by {@code externalToolResults()}.
+ * Without it the example falls back to the agent credential — fine for direct-backend
+ * development, but the gateway will reject it in production.
  */
 public class ToolSuspendApproval {
 
@@ -101,10 +108,17 @@ public class ToolSuspendApproval {
     }
 
     static TaiyiAgent createAgent(String baseUrl, String apiKey, String flowId) {
-        return TaiyiAgent.builder()
+        TaiyiAgent.Builder builder = TaiyiAgent.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
-                .flowId(flowId)
+                .flowId(flowId);
+        // Dedicated gateway JWT for external backfill (backend JWT route); the agent's
+        // own SSO credential cannot pass the gateway jwtauth plugin on that route.
+        String externalJwt = System.getenv("TAIYIFLOW_EXTERNAL_JWT");
+        if (externalJwt != null && !externalJwt.isBlank()) {
+            builder.externalCredential(() -> externalJwt);
+        }
+        return builder
                 .onToolExecution(new ToolExecutionHook() {
                     @Override
                     public ToolResult takeover(String sessionId, ToolCall toolCall) {

@@ -1696,7 +1696,8 @@ public class AgentSessionImpl implements AgentSession {
                     .findFirst().orElse(null);
             if (checkpoint == null) {
                 io.taiyiflow.sdk.core.report.PlatformResultReconciler.Verdict verdict =
-                        new io.taiyiflow.sdk.core.report.PlatformResultReconciler(agent.toolCallRecords())
+                        new io.taiyiflow.sdk.core.report.PlatformResultReconciler(agent.toolCallRecords(),
+                                agent.suspendedToolCalls())
                                 .classifyCheckpointPayload(entry.getPayload(), entry.getFlowId(),
                                         sessionId, entry.getRunId());
                 if (verdict != io.taiyiflow.sdk.core.report.PlatformResultReconciler.Verdict.UNKNOWN) {
@@ -1718,7 +1719,8 @@ public class AgentSessionImpl implements AgentSession {
                 }
                 // Preparation performs identity/version/waiting/uncertain reconciliation before I/O.
                 new CheckpointToolResultsAdapter(agent.getToolRuntime().getReportOutbox())
-                        .reconcile(entry, checkpoint, agent.getFlowId(), sessionId, agent.toolCallRecords());
+                        .reconcile(entry, checkpoint, agent.getFlowId(), sessionId, agent.toolCallRecords(),
+                                agent.suspendedToolCalls());
                 if (agent.getToolRuntime().getReportOutbox().find(entry.getId()).isEmpty()) {
                     state.set(SessionState.DONE);
                     agent.getPluginManager().notifySessionFinish(sessionId);

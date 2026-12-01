@@ -69,6 +69,7 @@ public class TaiyiAgent {
 
     private final String baseUrl;
     private final Supplier<String> accessToken;
+    private final Supplier<String> externalCredential;
     private final String flowId;
     private final String clientId;
     private final String deviceId;
@@ -122,6 +123,7 @@ public class TaiyiAgent {
     private TaiyiAgent(Builder builder) {
         this.baseUrl = builder.baseUrl;
         this.accessToken = builder.accessToken;
+        this.externalCredential = builder.externalCredential != null ? builder.externalCredential : builder.accessToken;
         this.flowId = builder.flowId;
         this.clientId = builder.clientId != null ? builder.clientId : ClientIdentity.loadOrCreate();
         this.deviceId = builder.deviceId != null ? builder.deviceId : builder.collaborationDeviceId;
@@ -279,12 +281,14 @@ public class TaiyiAgent {
 
     /**
      * External-system backfill client (result-token / service-account channels).
-     * The service-account channel reuses this agent's credential supplier; the
-     * result token is passed per call and never held by the client.
+     * Uses the dedicated {@link Builder#externalCredential(Supplier)} supplier when
+     * configured (gateway JWT for the backend JWT route, or a service-account Bearer);
+     * otherwise falls back to this agent's credential supplier. The result token is
+     * passed per call and never held by the client.
      */
     public io.taiyiflow.sdk.transport.rest.ExternalToolResultClient externalToolResults() {
         return new io.taiyiflow.sdk.transport.rest.ExternalToolResultClient(
-                baseUrl, accessToken, requestTimeout);
+                baseUrl, externalCredential, requestTimeout);
     }
 
     public io.taiyiflow.sdk.transport.rest.NotificationClient notifications() {
@@ -428,7 +432,7 @@ public class TaiyiAgent {
     private void reconcileDeadLetterCheckpoint(ReportOutbox.Entry entry) {
         try {
             io.taiyiflow.sdk.core.report.PlatformResultReconciler.Verdict verdict =
-                    new io.taiyiflow.sdk.core.report.PlatformResultReconciler(toolCallRecords())
+                    new io.taiyiflow.sdk.core.report.PlatformResultReconciler(toolCallRecords(), suspendedToolCalls())
                             .classifyCheckpointPayload(entry.getPayload(), flowId,
                                     entry.getSessionId(), entry.getRunId());
             if (verdict != io.taiyiflow.sdk.core.report.PlatformResultReconciler.Verdict.UNKNOWN) {
@@ -604,6 +608,7 @@ public class TaiyiAgent {
     public static class Builder {
         private String baseUrl;
         private Supplier<String> accessToken;
+        private Supplier<String> externalCredential;
         private String flowId;
         private boolean useServerDefaultFlow;
         private Path workspace;
@@ -661,6 +666,18 @@ public class TaiyiAgent {
 
         public Builder accessToken(Supplier<String> accessToken) {
             this.accessToken = java.util.Objects.requireNonNull(accessToken, "accessToken");
+            return this;
+        }
+
+        /**
+         * Dedicated credential supplier for {@link #externalToolResults()} — the gateway
+         * JWT for the backend JWT route (BUILD.yaml {@code jwt: /taiyi/backend/api}) or a
+         * service-account Bearer. Production external backfill goes through that route,
+         * which the composer SSO accessToken cannot pass; configure this supplier when the
+         * agent's own credential is an SSO token. Defaults to the agent's credential supplier.
+         */
+        public Builder externalCredential(Supplier<String> externalCredential) {
+            this.externalCredential = java.util.Objects.requireNonNull(externalCredential, "externalCredential");
             return this;
         }
 
