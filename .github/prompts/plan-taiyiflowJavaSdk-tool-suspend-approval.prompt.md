@@ -1,6 +1,6 @@
 # 工具挂起与外部审批对接计划（Tool Suspend / External Approval）
 
-> 状态：**TS-A–TS-D 已完成（2026-11-30）；TS-E 示例已交付，真实验收 TS-1~TS-8 全部通过（TS-3/TS-7 于 2026-12-01 经网关 JWT 路由方案闭环）；仅 TS-9 服务账号真实通道待 Dashserv 网关环境联调**。
+> 状态：**TS-A–TS-D 已完成（2026-11-30）；TS-E 示例已交付，真实验收 TS-1~TS-9 全部通过（TS-3/TS-7 于 2026-12-01 经网关 JWT 路由方案闭环；TS-9 服务账号真实通道于 2026-12-02 经本机融合网关 consumer 夹具闭环，8/8 PASS×2 轮）**。
 > TS-E 进展（2026-11-30）：`ToolSuspendApproval` 示例与 TS-1~TS-9 验收 harness（/tmp/tyf_ts/TsVerify.java，经网关 BASE=http://localhost/taiyi/composer）已就绪。联调中发现并修复后端缺陷：`_astream_impl`/`_stream_impl` 在 tool_suspend 冻结后零 chunk 静默 break，被外层空 chunk 兜底误判为 "No generation chunks were returned" 整轮重试，导致同一工具二次派发撞活跃检查点抛 AgentLoopCheckpointConflictError。修复（taiyiflow-dev，已于 2026-12-01 前提交，commit 6da670bde5）：新增 `AgentLoopToolSuspendFrozenError` 非错误冻结信号（runtime.py），冻结命中改抛信号（openai_wrapper.py 同步/异步两处），processing/process.py 对称优雅收尾（不下发 error、保留正文），resume_wrapper_checkpoint 置 suspended 防误标 failed；新增单测 5 项，后端全量单测 3754 passed 回归通过。harness TS-1 断言已按后端契约修正（listResumable 只含 paused/ready，waiting 冻结证据改用会话 WAITING + waiting 调用 runId + TS-2a submit 返回的检查点 status/ready）。真实验收待后端进程重启加载修复后执行；TS-9 维持"待网关环境联调"。
 > TS-A 交付：`ToolSuspendPayload`/`SuspendMetadata`/`ApprovalRule` 协议模型、`ToolResult.suspend()` 工厂与 `buildPayload` 挂起输出（suspend 非空时省略 success/result/error_message）、挂起声明的补偿对账（waiting 记录证明声明已受理即关闭死信，绝不重放）、resume.tool_results 排除挂起声明；对照单测 42 项通过，全仓 754 项回归通过（1 项既有 skip）。
 > 后端联动跟进（2026-12-01，taiyiflow-dev 9a77f158e6）：`finish_client_call_result` 对 cancelled 记录返回机器码 `tool_call_cancelled`，并把 message_id 校验挪到终态判定之后（终态记录的 message_id 可能已被悬空锚点收尾重绑）。SDK 对齐：① `ClientToolResultAdapter.classify` 对 400+`tool_call_cancelled` 与 `tool_call_paused` 同样 DELETE（直接丢弃不入队，对齐 Electron `TERMINAL_REJECT_CODES`）；② `ToolCallRecordClient.Record.cancelled()` + `PlatformResultReconciler` 将 cancelled 记录归入 DISCARD_PAUSED（对账丢弃不重放）；③ 新增 run/call 键兜底查询（`GET /run/tool-calls/{run}/{call}`，经 `SuspendedToolCallClient`）：message 维度查不到记录时按 run/call 查，仅 success/error/client_paused/cancelled/waiting/uncertain 等确定性状态才用于对账，其余保持 UNKNOWN 不重放——覆盖 message_id 重绑后原 message 查不到记录的场景；`reconcileDeadLetters`、`TaiyiAgent.reconcileDeadLetterCheckpoint`、`AgentSessionImpl.recoverStoredReport`、`CheckpointToolResultsAdapter.reconcile` 均已接入兜底。新增单测 3 项，全仓 810 项回归通过（1 项既有 skip）。`externalToolResults()` 的网关 JWT 要求不变（结果令牌分支仅作后端授权，传输层仍须过网关 jwtauth）。门面凭证缺口已闭环（2026-12-01）：新增 `Builder.externalCredential(Supplier)` 专用外部回填凭证（网关 JWT 或服务账号 Bearer），`externalToolResults()` 优先使用、未配置时回退 agent 自身凭证（直连后端开发形态不受影响）；SSO accessToken 不再被误用于网关 JWT 路由。TS-E 示例经 `TAIYIFLOW_EXTERNAL_JWT` 环境变量接入；TsVerify harness 的 `externalClient()` 改为每次现签网关 JWT（RS256/iss=gatewayadmin/5 分钟 TTL，sign_gw_jwt.py 用 cryptography 直签，无 pyjwt 依赖）。新增门面单测 2 项，全仓 812 项回归通过。
@@ -168,7 +168,7 @@ SubmitResult submitAsServiceAccount(SubmitRequest req);                    // �
    - TS-6 幂等：同 submission_id 同内容重放 changed=false，异内容被拒；
    - TS-7 worker 场景：任务挂起期间不回报 success，平台 resume 后任务正常完成；重启对账不重放；
    - TS-8 在途工具：挂起冻结时其余在途调用不被取消，迟到结果正常归档；
-   - TS-9 服务账号通道：文档审查 + 标注待网关环境（本机无 Dashserv，不得伪造通过）。
+   - TS-9 服务账号通道：真实网关 consumer（x-app-id 注入）正/负向矩阵 + 幂等 + resume 闭环（2026-12-02 已真实验收，见补记；不得以文档审查替代）。
 
 **TS-E 真实验收记录（2026-11-30，harness=/tmp/tyf_ts/TsVerify.java，经网关 http://localhost/taiyi/composer，后端已含 start 路径挂起终态修复与空 chunk 重试防误伤修复）**：
 - **PASS（7 组 9 项）**：TS-1 冻结（state=WAITING、callStatus=waiting、检查点 waiting/tool_suspend）；TS-2a/2b 用户通道回填→ready→resume→DONE 且 marker 进上下文；TS-4a all 会签（直接回填 409/approval_vote_required、投票 approved、DONE）；TS-4b quorum 会签（min=1 单票达标 approved）；TS-4c reject 终局（rejected、失败上下文）；TS-5 deadline 服务端自动失败回填（callStatus=error、cpReady、失败 ToolMessage）；TS-6 幂等（重放 changed=false、异内容 409/agent_loop_submit_rejected）；TS-8 在途工具（冻结期 12s 慢工具存活、迟到结果归档 success、resume 后进上下文）；TS-9 服务账号通道部分验收（无凭证 fail-fast 通过；真实通道需网关注入 x-app-id，**待网关环境联调**）。
@@ -185,7 +185,14 @@ SubmitResult submitAsServiceAccount(SubmitRequest req);                    // �
   2. **收养任务无终态回报（TS-7c）**：原 execute() 循环已随上一实例 detach  unwind，收养会话被平台 resume 驱动到 DONE 后无人回报。新增 `SessionExecution.watchAdoptedOutcome` 虚拟线程终态观察 + `TaskExecutor.completeAdopted`（幂等、绝不重执行）+ `DigitalWorker` 装配 onAdoptedTaskOutcome→onTaskFinish。
 - harness 修正（非 SDK 缺陷）：任务创建需显式 `delivery_policy=fail_if_offline`（后端 local_default 只建记录不下发）；onTaskFinish 观察需过滤本地 detach 的 REPORT_UNKNOWN。
 - 回归：worker 94（新增 adoptedTaskReportsTerminalSuccessAfterPlatformResume）、全仓 813 项通过（1 项既有 skip）。
-- 结论：**TS-3/TS-7 真实验收通过**；TS-9 真实服务账号通道仍待 Dashserv 网关环境（x-app-id 注入），维持待联调标注。
+- 结论：**TS-3/TS-7 真实验收通过**；TS-9 真实服务账号通道已于 2026-12-02 闭环（见下方补记）。
+
+**TS-9 真实验收补记（2026-12-02，本机融合网关服务账号通道，harness=/tmp/tyf_ts/TsVerify.java ts9 组）**：
+- 环境方案：不再等待独立 Dashserv 环境——本机慧码至一服务融合网关即 Dashserv 同构实现（后端 `dashserv_util.get_dashserv_consumer` 经 `gateway_dashserv_api_url` 查询网关 `/consumers/{code}`，jwtauth 校验 JWT 后注入 `x-app-id`=consumer username）。复用 Python SDK 联调 #15 已创建的 consumer 夹具（2026-12-01 经用户确认）：`tyfsvc`（app_code=taiyicomposer，与默认 Flow 归属匹配，正例）、`tyfsvc2`（app_code=test，异应用负例）、`gatewayadmin`（无 app_code 负例）；JWT 用本地网关管理员私钥现签（RS256，iss=各 consumer 凭证 key，5 分钟 TTL，sign_gw_jwt_iss.py）。
+- harness 扩展：ts9 组从"仅 fail-fast 部分验收"扩为 8 项全链路——挂起声明**不带 result_token**（强制服务账号鉴权分支），经 `Builder.externalCredential` + `externalToolResults().submitAsServiceAccount`（无 X-Taiyi-Result-Token 头）回填。
+- **PASS（8/8，两轮 r1/r2 均全过）**：9a 无凭证双通道 fail-fast（零网络）；9b 无 token 挂起冻结（WAITING + waiting 调用）；9c 异应用服务账号 403/tool_call_forbidden；9d 无 app_code 身份 401（服务账号或关联应用无效）；9e tyfsvc 服务账号回填 ready=true/changed=true；9f 同 submission_id 幂等重放 changed=false；9g 同 id 异内容 409/agent_loop_submit_rejected；9h resume→DONE、marker 进上下文、日志与上下文无凭证 key/JWT 泄漏（grep 复核 0 命中）。
+- SDK 零改动：`ExternalToolResultClient.submitAsServiceAccount`、`Builder.externalCredential`、`ServiceEndpoints` 服务通道地址分流均按既有实现直接通过真实验收；本轮无新缺陷。
+- 结论：**TS-9 真实验收通过，TS-1~TS-9 全部收口**；工具挂起与外部审批链路（用户通道/结果令牌通道/服务账号通道/会签/超时/幂等/在途工具/worker 重启对账）真实验收全部完成。
 
 ## 四、安全与约束红线
 
