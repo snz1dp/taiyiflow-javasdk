@@ -247,6 +247,40 @@ class AgentSessionRecoveryTest {
     }
 
     @Test
+    void reattachAfterConsumedResumeSeesFreshReadySnapshotAsRecoverable() throws Exception {
+        // D-AI2-CONSUMED (Python 17.8 parity): attach -> ready snapshot -> DISCONNECTED;
+        // resume(checkpoint) consumes the snapshot; the resume stream then drops without a
+        // server close and recovery is exhausted -> DISCONNECTED. A later attach replays a
+        // fresh frozen ready snapshot: the new observation must supersede the consumed one,
+        // settling DISCONNECTED (recoverable) again instead of a false DONE.
+        streamBehaviors.add(this::initialRunAndEof);
+        streamBehaviors.add(AgentSessionRecoveryTest::readySnapshotThenClose);
+        streamBehaviors.add(this::initialRunAndEof); // resume stream drops mid-run (no close)
+        streamBehaviors.add(AgentSessionRecoveryTest::readySnapshotThenClose);
+        agent = newAgent(RecoveryPolicy.MANUAL, 1);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+        checkpointResponse = """
+                [{"id":"checkpoint-1","session_id":"session-1","run_id":"run-1",
+                  "status":"ready","version":1}]
+                """;
+
+        session.attach();
+        awaitValue(() -> session.getState() == SessionState.DISCONNECTED);
+        session.resume();
+        awaitValue(() -> session.getState() == SessionState.DISCONNECTED
+                && streamRequests.size() >= 3);
+        assertEquals("resume", streamRequests.get(2).required("execution_mode").asText());
+
+        session.attach();
+
+        assertTrue(session.await(Duration.ofSeconds(5)), () -> "state=" + session.getState());
+        assertEquals(SessionState.DISCONNECTED, session.getState());
+        assertEquals("attach", streamRequests.get(streamRequests.size() - 1)
+                .required("execution_mode").asText());
+    }
+
+    @Test
     void cancelledSessionCannotBeResumedOrAttached() throws Exception {
         streamBehaviors.add(this::initialRunAndHold);
         agent = newAgent(RecoveryPolicy.MANUAL, 1);

@@ -231,6 +231,37 @@ class RunContextTest {
     }
 
     @Test
+    void freshSnapshotSupersedesConsumedOne() throws Exception {
+        // D-AI2-CONSUMED (Python 17.8 parity): resume consumed the earlier snapshot, then the
+        // stream dropped and AUTO re-attached; the attach replays a fresh frozen ready snapshot.
+        // The new observation must be resumable again, not blocked by the stale consumed flag.
+        RunContext context = startedContext();
+        String readyCheckpoint = "{\"id\":\"cp-1\",\"version\":1,\"status\":\"ready\",\"waiting_call_ids\":[],"
+                + "\"uncertain_call_ids\":[],\"requires_user_resume\":false}";
+        context.update(runSnapshot("ready", readyCheckpoint));
+        context.consumeSnapshot();
+        assertFalse(context.isSnapshotResumable());
+
+        context.update(runSnapshot("ready", readyCheckpoint));
+        assertTrue(context.isSnapshotResumable());
+    }
+
+    @Test
+    void freshNonResumableSnapshotStillNotResumableAfterConsumedReset() throws Exception {
+        // The reset only reopens observation; it must not make a running/waiting run resumable.
+        RunContext context = startedContext();
+        context.update(runSnapshot("ready",
+                "{\"id\":\"cp-1\",\"version\":1,\"status\":\"ready\",\"waiting_call_ids\":[],"
+                        + "\"uncertain_call_ids\":[],\"requires_user_resume\":false}"));
+        context.consumeSnapshot();
+
+        context.update(runSnapshot("running",
+                "{\"id\":\"cp-2\",\"version\":2,\"status\":\"ready\",\"waiting_call_ids\":[],"
+                        + "\"uncertain_call_ids\":[],\"requires_user_resume\":false}"));
+        assertFalse(context.isSnapshotResumable());
+    }
+
+    @Test
     void beginResetsSnapshot() throws Exception {
         RunContext context = startedContext();
         context.update(runSnapshot("ready",

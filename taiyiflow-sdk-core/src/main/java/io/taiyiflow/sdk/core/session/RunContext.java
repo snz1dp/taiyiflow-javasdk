@@ -44,7 +44,8 @@ public class RunContext {
     private boolean snapshotCheckpointResumable;
     // The run_snapshot is an attach-time observation. Once a resume(checkpoint) begins it is
     // stale: the resumed run's own terminal close must finalize DONE, not re-trigger the
-    // attach-snapshot DISCONNECTED fallback. Cleared when a new execution begins.
+    // attach-snapshot DISCONNECTED fallback. Cleared when a new execution begins or when a
+    // fresh run_snapshot arrives (new observation supersedes the consumed one, D-AI2-CONSUMED).
     private boolean snapshotConsumed;
 
     public synchronized void begin(ChatRequest request) {
@@ -122,6 +123,11 @@ public class RunContext {
             replaceIds(waitingCallIds, data.get("waiting_call_ids"));
             replaceIds(uncertainCallIds, data.get("uncertain_call_ids"));
         } else if (event.isRunSnapshot()) {
+            // D-AI2-CONSUMED: a fresh snapshot is a new attach observation and supersedes any
+            // consumed one. Without this reset, a stale consumed=true (set when an earlier
+            // resume began) would make a later attach's frozen ready snapshot read as
+            // non-resumable and missettle DONE. Python SDK 17.8 parity.
+            snapshotConsumed = false;
             snapshotRunStatus = event.getRunStatus();
             JsonNode checkpoint = event.getSnapshotCheckpoint();
             snapshotCheckpointResumable = checkpoint != null

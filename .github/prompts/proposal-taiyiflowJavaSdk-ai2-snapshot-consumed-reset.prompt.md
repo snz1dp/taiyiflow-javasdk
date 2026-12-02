@@ -2,9 +2,9 @@
 
 > **文档定位**：本提案由 Python SDK 仓（`../taiyiflow-pythonsdk`）Phase 17.8 补丁（2026-12-01，快照兜底死循环修复）的 Java 同源缺陷核对产出，编号 **D-AI2-CONSUMED**，沿用 R5 AI-2（D-AI2-SNAPSHOT）缺陷族命名。Python 侧已先行修复并回归验证；按 H1/M2 提案先例提交 Java 仓定案，Java 定案并实施后两侧语义保持一致，避免各自演化。
 >
-> **状态**：**待 Java 定案**（2026-12-01 提交；用户已确认仅提交提案文档，不改 Java 代码）。Python 侧修复已完成（其权威计划 §17.8 补丁，全量 993 passed / Ruff / Mypy strict 全绿）。
+> **状态**：**双侧实施完成**（2026-12-02 Java 定案 D1=A 并实施）。Python 侧修复已完成（其权威计划 §17.8 补丁，全量 993 passed / Ruff / Mypy strict 全绿）。Java 侧按 §2.1 最小修复落地：`RunContext.update(StreamEvent)` 快照分支入口重置 `snapshotConsumed=false`；对照测试 `RunContextTest.freshSnapshotSupersedesConsumedOne` / `freshNonResumableSnapshotStillNotResumableAfterConsumedReset` + `AgentSessionRecoveryTest.reattachAfterConsumedResumeSeesFreshReadySnapshotAsRecoverable`（attach→resume 消费→断连→再 attach 冻结 ready 快照→close 落 DISCONNECTED 而非 DONE）。**反证已做**：临时撤销修复行后两个关键用例分别失败（`expected true but was false` / `expected DISCONNECTED but was DONE`），恢复后全仓回归 **864 项 0 失败 0 错误 1 跳过**。
 >
-> **基线**：Java `ee3571a`（main，2026-12-02 复核，缺口在该基线仍存在）；Python 17.8 补丁完成后（`models.py` RunContext / `session.py` _produce）。
+> **基线**：Java `ee3571a`（缺口确认基线，2026-12-02 修复提交见 git log）；Python 17.8 补丁完成后（`models.py` RunContext / `session.py` _produce）。
 >
 > **权威依据**：`../taiyiflow-dev` 后端 `services/agent_loop/events.py` `_run_snapshot`（attach 权威态：run_status + 最新 checkpoint）。本提案不涉及协议、事件、REST 契约变更，只修正客户端快照观察的消费时序。
 
@@ -130,7 +130,7 @@ assert context.is_snapshot_resumable  # Java 现状：false（缺口）
 |------|------|------|------|
 | D1 | 修复范围 | A：仅 `update(StreamEvent)` 快照分支重置 consumed（最小修复）；B：A + close 兜底分支 attach 模式守卫（纵深防御） | **A**（Java 消费时序已防缺陷①，守卫冗余） |
 
-定案后 Java 实施并回归；Python 已先行实施（A + 守卫，Python 因 begin() 时序需要守卫），两侧语义一致性以「新观察取代旧观察」为准。
+**已定案（2026-12-02）：D1 = A（最小修复）**。Java 已实施并回归（864 项通过，含反证验证）；Python 已先行实施（A + 守卫，Python 因 begin() 时序需要守卫），两侧语义一致性以「新观察取代旧观察」为准。
 
 ---
 
