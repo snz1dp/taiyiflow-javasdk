@@ -112,10 +112,13 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
     }
 
     public ToolResult document(ToolExecutionContext context, ToolCall call) throws Exception {
+        List<Path> paths = List.of();
+        List<FileClient.UploadedFile> uploaded = List.of();
         try {
+            // Config fetch inside the guarded block: unreachable platform -> structured error.
             ServiceConfig config = configClient.getServiceConfig();
             String understandingFlow = config.documentFlowId();
-            List<Path> paths = resolvePaths(context, call.getArguments());
+            paths = resolvePaths(context, call.getArguments());
             for (Path path : paths) {
                 String extension = extension(path);
                 if (IMAGE_EXTENSIONS.contains(extension)) {
@@ -129,7 +132,9 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
                     throw new IllegalArgumentException("Server does not support document extension: " + extension);
                 }
             }
-            List<FileClient.UploadedFile> uploaded = upload(context, paths, config);
+            // Local pre-upload validation must surface as a structured tool error.
+            FileClient.validateFiles(paths, config);
+            uploaded = upload(context, paths, config);
             ChatRequest request = request(context, call.getArguments(), uploaded);
             request.setOutputType(text(call.getArguments(), "output_type", "any"));
             FlowRunClient.RunResult result;
@@ -141,6 +146,8 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
             return ToolResult.success(call.getId(), documentResult(context, result, paths, uploaded));
         } catch (MediaOperationException exception) {
             return exception.toolResult(call.getId());
+        } catch (Exception exception) {
+            return new MediaOperationException("validation", paths, uploaded, exception).toolResult(call.getId());
         }
     }
 
@@ -171,26 +178,41 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
 
     private ObjectNode mediaResult(ToolExecutionContext context, JsonNode arguments,
                                    MediaKind kind, boolean screenshot) throws Exception {
-        ServiceConfig config = configClient.getServiceConfig();
-        String understandingFlow = switch (kind) {
-            case IMAGE -> config.imageFlowId();
-            case AUDIO -> config.audioFlowId();
-            case VIDEO -> config.videoFlowId();
-        };
-        List<Path> paths = resolvePaths(context, arguments);
-        Set<String> supported = switch (kind) {
-            case IMAGE -> IMAGE_EXTENSIONS;
-            case AUDIO -> AUDIO_EXTENSIONS;
-            case VIDEO -> VIDEO_EXTENSIONS;
-        };
-        for (Path path : paths) {
-            String extension = extension(path);
-            if (!supported.contains(extension)) {
-                throw new IllegalArgumentException("Unsupported " + kind.name().toLowerCase(Locale.ROOT)
-                        + " extension: " + extension);
+        List<Path> paths = List.of();
+        List<FileClient.UploadedFile> uploaded = List.of();
+        ServiceConfig config;
+        String understandingFlow;
+        try {
+            // Config fetch is inside the guarded block: an unreachable platform must
+            // surface as a structured failed ToolResult, never a raw ConnectException.
+            config = configClient.getServiceConfig();
+            understandingFlow = switch (kind) {
+                case IMAGE -> config.imageFlowId();
+                case AUDIO -> config.audioFlowId();
+                case VIDEO -> config.videoFlowId();
+            };
+            paths = resolvePaths(context, arguments);
+            Set<String> supported = switch (kind) {
+                case IMAGE -> IMAGE_EXTENSIONS;
+                case AUDIO -> AUDIO_EXTENSIONS;
+                case VIDEO -> VIDEO_EXTENSIONS;
+            };
+            for (Path path : paths) {
+                String extension = extension(path);
+                if (!supported.contains(extension)) {
+                    throw new IllegalArgumentException("Unsupported " + kind.name().toLowerCase(Locale.ROOT)
+                            + " extension: " + extension);
+                }
             }
+            // Local pre-upload validation (size/empty/regular-file) must surface as a
+            // structured tool error, not a raw exception escaping the tool boundary.
+            FileClient.validateFiles(paths, config);
+            uploaded = upload(context, paths, config);
+        } catch (MediaOperationException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new MediaOperationException("validation", paths, uploaded, exception);
         }
-        List<FileClient.UploadedFile> uploaded = upload(context, paths, config);
         ChatRequest request = request(context, arguments, uploaded);
         request.setOutputType("any");
         Map<String, JsonNode> tweaks = new LinkedHashMap<>();

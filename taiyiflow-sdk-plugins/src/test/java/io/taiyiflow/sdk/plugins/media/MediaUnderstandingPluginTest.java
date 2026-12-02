@@ -144,6 +144,54 @@ class MediaUnderstandingPluginTest {
     }
 
     @Test
+    void preUploadValidationFailuresAreStructuredToolErrors() throws Exception {
+        // R4 residual V4: oversize / empty / unsupported-extension inputs must return a
+        // structured failed ToolResult (failed_stage=validation) instead of letting a raw
+        // IllegalArgumentException escape the tool boundary; nothing may be uploaded.
+        Files.write(workspace.resolve("empty.png"), new byte[0]);
+        Files.writeString(workspace.resolve("payload.xyz"), "not-media");
+        Path big = workspace.resolve("big.png");
+        try (var channel = java.nio.channels.FileChannel.open(big,
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+            // TestPlatform max_file_size_upload=1 (MB); make the file 1MB + 1 byte.
+            channel.position(1024L * 1024L);
+            channel.write(java.nio.ByteBuffer.wrap(new byte[]{0}));
+        }
+        try (TestPlatform platform = new TestPlatform(false)) {
+            PluginManager plugins = new PluginManager();
+            MediaUnderstandingPlugin.register(plugins, platform.rest());
+            for (String file : List.of("big.png", "empty.png", "payload.xyz")) {
+                ToolResult result = plugins.execute(context(ToolExecutionContext.Cancellation.none()),
+                        new ToolCall("call-" + file, "image_understanding", arguments(file)));
+                assertFalse(result.isSuccess(), file);
+                assertEquals("validation", result.getResult().path("failed_stage").asText(), file);
+            }
+            ToolResult document = plugins.execute(context(ToolExecutionContext.Cancellation.none()),
+                    new ToolCall("call-doc", "document_unstructured", arguments("empty.png")));
+            assertFalse(document.isSuccess());
+            assertEquals("validation", document.getResult().path("failed_stage").asText());
+            assertEquals(0, platform.uploads.get());
+        }
+    }
+
+    @Test
+    void unreachablePlatformReturnsStructuredErrorWithoutResubmit() throws Exception {
+        // R4 residual V4-6: config endpoint unreachable -> structured failed ToolResult
+        // (failed_stage=validation), no raw ConnectException escaping the tool boundary.
+        Files.writeString(workspace.resolve("image.png"), "image");
+        PluginManager plugins = new PluginManager();
+        RestClient dead = new RestClient("http://127.0.0.1:1", "key", Duration.ofSeconds(2));
+        MediaUnderstandingPlugin.register(plugins, dead);
+        ToolResult result = plugins.execute(context(ToolExecutionContext.Cancellation.none()),
+                new ToolCall("dead", "image_understanding", arguments("image.png")));
+        assertFalse(result.isSuccess());
+        assertEquals("validation", result.getResult().path("failed_stage").asText());
+        ToolResult document = plugins.execute(context(ToolExecutionContext.Cancellation.none()),
+                new ToolCall("dead-doc", "document_unstructured", arguments("image.png")));
+        assertFalse(document.isSuccess());
+    }
+
+    @Test
     void cancellationAndTimeoutRequestPlatformCancellation() throws Exception {
         Files.writeString(workspace.resolve("image.png"), "image");
         try (TestPlatform platform = new TestPlatform(true)) {

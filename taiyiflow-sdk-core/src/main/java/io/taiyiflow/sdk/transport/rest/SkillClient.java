@@ -25,8 +25,10 @@ public class SkillClient {
     }
 
     public JsonNode uploadArchive(String name, String displayName, String filename, byte[] zipContent) throws Exception {
+        // Backend multipart contract: the ZIP field is `package_file` (agent_skill.py
+        // _resolve_agent_skill_upload_request); `file` is rejected with 422.
         return rest.postMultipart(BASE + "/upload", Map.of("name", name, "display_name", displayName),
-                new RestClient.MultipartFile("file", filename, "application/zip", zipContent));
+                new RestClient.MultipartFile("package_file", filename, "application/zip", zipContent));
     }
 
     public void delete(String skillId) throws Exception {
