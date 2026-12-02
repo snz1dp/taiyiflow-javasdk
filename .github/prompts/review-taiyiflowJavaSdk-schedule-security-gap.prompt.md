@@ -1,0 +1,200 @@
+# 审查报告：Java SDK 定时任务链路与安全守卫对齐差距（Schedule & Security Gap Review）
+
+- 日期：2026-12-02
+- 审查人：智能体（三仓逐行对照）
+- 对照基准：
+  - Electron：`../taiyiflow-electron`（HEAD `ff1c50e2`，2026-12-02「fix(agent): 拦截 git 配置注入与加载器环境变量」）
+  - 后端：`../taiyiflow-dev`（协议与行为权威来源）
+- 性质：**审查报告，非实施计划**。整改需另立实施计划或经用户确认后按本报告 §5 顺序执行。
+- 关联文档：
+  - `.github/prompts/proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md`（M2 基础版已实施，本报告 §3 是其增量差距）
+  - `.github/prompts/review-taiyiflowJavaSdk-capability-gap.prompt.md`（2026-11-19 能力差距审查，本报告为 2026-12-02 增量复查）
+
+## 0. 审查方法与范围
+
+本轮以 Electron 近期提交为线索做定向对照，全部结论均有代码证据（文件与行号以审查当日 HEAD 为准）：
+
+- Schedule 增强提交：`c1f1369d`（11-24 创建携带路由标识）、`65a79086`（11-24 扩展字段收敛 metadata_payload）、`034d03c7`（11-25 执行汇总写入 result_payload.summary）、`a8998a13`（11-26 十轮恢复）、`bde8491b`（11-27 恢复失败不计轮）、`6cb121ec`（11-28 恢复前查会话状态）。
+- 安全提交：`ff1c50e2`（12-02 git 注入键三层拦截 + guardLoaderEnv）。
+- Java 侧核对文件：`ScheduleTools.java`、`ScheduleClient.java`、`AgentSessionTaskHandler.java`、`TaskExecutor.java`、`BuiltinPlugins.java`、`TaiyiFlowAutoConfiguration.java`、`DigitalWorker.java`、`DangerousCommandGuard.java`、`ShellPlugin.java`、`StreamEvent.java`、`RunContext.java`。
+- 后端核对文件：`api/v1/schemas.py`（ClientScheduleTaskCreate/Update/RunReport）、`services/schedule/router.py`、`services/schedule/executor.py`、`services/client/service.py`（report_schedule_run）。
+
+未在本轮复查的范围（沿用既有审查结论）：媒体理解、浏览器、SKILL 供应、执行控制、审批挂起（AA–AL、TS 系列已收口）。
+
+## 1. 总体结论
+
+| 区域 | 结论 |
+|------|------|
+| 定时任务创建侧（ScheduleTools） | **7 项差距**，其中 4 项高危：扩展字段被后端静默丢弃、reasoning/model 不持久化、update 无读合并写、路由标识缺失导致任务派往桌面端 |
+| 定时任务执行侧（AgentSessionTaskHandler） | **6 项差距**，其中 3 项高危：metadata.reasoning/model 不消费、request_mode（含 command 模式）被忽略、timeout_seconds 无客户端预算执行 |
+| 安全守卫（DangerousCommandGuard） | M2 基础版已对齐；`ff1c50e2` 增量**未复刻**：git 注入键覆盖不足（约 20 个键/子键族放行）、`--config-env` 语义差异；guardLoaderEnv 属边界差异非漏洞 |
+| 装配 | `BuiltinPlugins.registerSchedules` 全仓无生产调用方，数字员工默认不具备 schedule 工具（需集成决策） |
+
+## 2. 定时任务（Schedule）链路差距
+
+### 2.1 创建侧（taiyiflow-sdk-plugins/.../schedule/ScheduleTools.java）
+
+#### S-1【高】扩展字段被后端静默丢弃 —— **已于 2026-12-02 修复（P0 功能批次）**
+
+- Java 现状：`CREATE_FIELDS` 把 `session_mode`、`timeout_seconds`、`mcp_server_ids`、`skill_names` 复制到请求顶层（ScheduleTools.java:47-50、185-186）。
+- 后端事实：`ClientScheduleTaskCreate`（schemas.py:4291-4330）**没有这四个列**，pydantic 默认忽略额外字段——用户设置的会话模式/超时/MCP/技能全部丢失，且不报错。
+- Electron 对照：`schedule-tool-handle.js` 定义 `SCHEDULE_OPTION_KEYS = ['session_mode','timeout_seconds','mcp_server_ids','skill_names']`，`pickScheduleOptions` 把它们从 payload 摘出并写入 `metadata_payload`（后端唯一持久化通道，JSON 列）。
+- 整改方向：Java create/update 同样收敛到 `metadata_payload`；工具 schema 对外参数名可保持不变。
+
+#### S-2【高】不持久化 reasoning/model —— **已于 2026-12-02 修复（P0 功能批次）**
+
+- Electron：创建时把当前会话的 `currentFeatures.reasoning === true` 与 `currentFeatures.model` 写入 `metadata_payload`（schedule-tool-handle.js handleScheduleCreate），「触发时界面上选了什么已无关，深度思考与模型必须随任务落库」。
+- Java：SCHEDULE_PROPERTIES 无 reasoning/model 参数，也不读会话能力快照。取数路径现成：`ToolContext.getCapabilities()` 已含 reasoning/model（由 `RunContext.capabilitiesForTool()` 从 sessionConfig 提取）。
+- 整改方向：创建时从 `context.getCapabilities()` 读取并写入 metadata_payload；同时暴露可选工具参数允许显式覆盖。
+
+#### S-3【高】update 不做 metadata 读-合并-写 —— **已于 2026-12-02 修复（P0 功能批次）**
+
+- 后端事实：`metadata_payload` 是**整体替换**（ClientScheduleTaskUpdate 直接覆盖 JSON 列）。
+- Electron：更新任一扩展项前先 `GET /agents/client/schedules/{id}` 取回已保存的其余项再合并（schedule-tool-handle.js handleScheduleUpdate）。
+- Java：直接 PATCH；且 `ScheduleClient` **没有单任务 GET 方法**（仅 list/create/update/delete/enable/disable/runs/getRun/report）。
+- 整改方向：ScheduleClient 补 `get(scheduleId)`；ScheduleTools.update 在携带任一扩展字段时先 GET 合并。
+
+#### S-4【高】缺路由标识，任务被派往桌面端 —— **已于 2026-12-02 修复（P0 功能批次，D2 按建议定案）**
+
+- 后端事实：`route_schedule_task`（router.py:84-85）在 `client_type` 缺省时**默认路由到 desktop**；`_route_to_client` 按 client_id/device_id 判定目标客户端在线。
+- Electron：创建/列表均带 `getDesktopRouteInfo()`（client_type/client_id/device_id，提交 c1f1369d）。
+- Java：ScheduleTools 一个路由字段都不传。DigitalWorker 场景下创建的任务会被派发到用户桌面端而非 worker 自身，或因桌面端不在线而路由失败。
+- 整改方向：从 worker 身份/协同握手信息注入 client_type/client_id/device_id；TaiyiAgent 主动形态需明确路由策略（决策点 D2）。
+
+#### S-5【中】创建时不默认注入当前工作区目录
+
+- Electron：`payload.working_directory` 缺省时兜底 `store.agentWorkspace || store.sessionGroupWorkspaceDir`，避免 LLM 遗漏导致执行目录为空。
+- Java：`context.getWorkspace()` 可用但未使用。
+- 整改方向：create 时 working_directory 缺省注入 `context.getWorkspace()`。
+
+#### S-6【中】不做互斥调度参数清理
+
+- 后端事实：`validate_schedule_fields`（schemas.py:4390-4406）要求 delay_seconds/run_at/interval_seconds/cron_expr **必须且仅能提供一个**，且与 schedule_type 一致。
+- Electron：`cleanScheduleParams` 把非当前调度类型的参数置 null（create 与改类型的 update 都清理）。
+- Java：原样透传，LLM 多传参数时直接 422。
+- 整改方向：按 schedule_type 清理互斥参数后再提交；update 修改 schedule_type 时同样清理。
+
+#### S-7【中·集成决策】registerSchedules 无生产调用方
+
+- 事实：`BuiltinPlugins.registerSchedules` 全仓仅 BuiltinPlugins 自身与测试引用；worker/starter/examples 均不调用。数字员工默认不具备 schedule 工具。
+- Electron：schedule 工具族是常驻能力。
+- 待决策（D1）：是有意保守（避免数字员工自建定时任务的副作用）还是装配遗漏。若启用，需与 S-4 路由标识一并落地，否则任务派发目标错误。
+
+### 2.2 执行侧（taiyiflow-sdk-worker/.../AgentSessionTaskHandler.java）
+
+#### S-8【高】下发 payload 的 metadata.reasoning/model 完全不消费
+
+- 后端派发：`build_dispatch_payload` 携带 task 的 `metadata_payload`（含 reasoning/model/session_mode 等）。
+- Electron：`createScheduleRunFromPayload`（schedule-run-policy.js:114-132）明确读 `metadata.reasoning === true` / `metadata.model` 并应用于流请求。
+- Java：schedule 任务走 `session.chat(task.inputValue)` 裸字符串（AgentSessionTaskHandler.java:333-335 附近），只吃 agent 级 RequestDefaults。即使 S-2 修好，执行时也不会生效。
+- 整改方向：schedule 分支解析 metadata，构造带 reasoning/model 的请求（需 AgentSession 提供携带 RequestOverrides 的 chat 重载或等价入口）。
+
+#### S-9【高】request_mode 被忽略，command 模式语义错误
+
+- Java：schedule 分支不校验也不设置 requestType（仅 dialogue_subtask 路径校验 ask/plan/agent，AgentSessionTaskHandler.java:97 附近）。
+- Electron：`_executeScheduleCommand`（client-collab.js）对 `request_mode=command` **直接 shell 执行 prompt 命令**，不发给模型；ask/plan/agent 设置对应 request_type。
+- 后果：Java 把 command 任务的命令文本当提示词发给模型，语义完全错误且有副作用风险。
+- 整改方向：command 模式走 ShellPlugin 同一沙盒/白名单边界执行（不得绕过 PermissionHook 与高危守卫）；ask/plan/agent 显式设置 request_type；未知模式明确拒绝。
+
+#### S-10【高】timeout_seconds 无客户端预算执行
+
+- 后端事实：executor.py:50-53 的 `asyncio.wait_for` 超时**仅覆盖 server 路由**；WS 派发任务依赖客户端自行计时，超时后平台仅做兜底回收。
+- Electron：budgetMs 计时、超时收尾并按 `timeout` 状态回报。
+- Java：TaskExecutor/AgentSessionTaskHandler 对 timeout_seconds 零消费（全仓 grep 无命中），挂起运行只能等平台兜底。
+- 整改方向：从 metadata 读 timeout_seconds，执行侧计时；超时中断会话并按 timeout 回报（注意与「stop() 不得误取消平台任务」的既有修复保持一致：超时收尾应中断本地执行并回报，平台任务终态以回报为准）。
+
+#### S-11【中】summary 回报缺失且内容口径错误
+
+- Electron（034d03c7）：以 `split_assistant_message` 信号切分，取**最后一条 AI 消息**（剥 think 标签、截断 ≤100 字）写 `result_payload.summary`；面板 `ScheduleTaskPanel.vue:1393` 读 `payload.summary`。
+- Java：全程 chunk 拼接成 `text` 上报，无 summary 字段；`StreamEvent` 无 split_assistant_message 访问器。Java 执行的任务在面板上摘要恒为空。
+- 整改方向：StreamEvent/RunContext 补 split_assistant_message 识别（协议模型改动需同步对照单测）；结果回报增加 summary（末段、剥 think、≤100 字）；text 保留全量或按平台约定截断。
+
+#### S-12【中】断连恢复策略差距
+
+- Electron（a8998a13/bde8491b/6cb121ec）：定时任务恢复为 **10 轮延迟阶梯**（1/2/5/10/20/30×4 秒）；查询失败不计轮；服务端循环仍在执行时延长等待；每轮续跑前查会话状态；放弃时不取消服务端循环。
+- Java：仅 connection.ready 触发单轮 `recoverDisconnectedSessions`，无阶梯重试、无失败不计轮语义。
+- 整改方向：对齐阶梯参数与不计轮语义；遵守既有约束「状态未知或有不确定副作用时禁止重发」。
+
+#### S-13【低】小项
+
+- 新会话执行后不设会话标题（Electron 设「定时任务标题：{name}」，client-collab.js:2411-2433）。
+- 回报不带 `duration_ms`（后端 report 接口接受该字段）。
+
+## 3. 安全守卫差距（Electron ff1c50e2 增量）
+
+Java `DangerousCommandGuard` 的 M2 基础版（find -exec/-delete、嵌套预算 4 层、eval/env -S 深层拒绝）**已对齐**（2026-12-01 落地，AJ-1/2/3 真实验收 47/47）。以下为 12-02 Electron 新增内容的差距：
+
+### G-1【高·安全】git 配置注入键覆盖面不足 —— **已于 2026-12-02 修复（P0 安全批次）**
+
+Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`alias.`、`core.pager`、`core.editor`、`core.sshcommand`、`core.fsmonitor`、`diff.external`、`credential.helper` + filter 正则。Electron `security.js` 扩为三层：
+
+1. **固定键补齐**（Java 全部放行）：
+   `core.askpass`、`core.gitproxy`、`core.hookspath`、`core.alternaterefscommand`、`sequence.editor`、`interactive.difffilter`、`gpg.program`、`gpg.ssh.program`、`sendemail.sendmailcmd`、`uploadpack.packobjectshook`、`instaweb.httpd`、`man.cmd`
+2. **整段前缀拦截**（Java 只拦 `credential.helper` 字面前缀）：
+   `credential.`、`pager.` 任意子键——`git -c credential.https://evil.helper=...`、`git -c pager.log='!evil' log` 在 Java 下**绕过**。
+3. **子键族正则**（Java 只有 filter 一族）：
+   `diff.*.textconv/command`、`difftool.*.cmd`、`mergetool.*.cmd/path`、`browser.*.cmd/path`、`man.*.cmd/path`、`merge.*.driver`、`tar.*.command`——其余在 Java 下**绕过**。
+
+整改方向：逐键对照 Electron `security.js` 复刻三层拦截；补 `DangerousCommandGuardTest` 负向用例（每个键/子键族至少一条绕过反证）。
+
+### G-2【高·安全】--config-env 语义差异 —— **已于 2026-12-02 修复（P0 安全批次）**
+
+- Electron：对注入键的 `--config-env` **直接拒绝**——值在环境变量里，argv 静态不可见，`!` 前缀复查无效。
+- Java：把 `--config-env` 当普通 `-c` 解析，body 检查看到的是环境变量名而非载荷；配合 G-1 覆盖不足，`git --config-env=core.askpass=X` 在 Java 下放行。
+- 整改方向：命中注入键的 `--config-env` 一律拒绝（不做值检查）。
+
+### G-3【记录·非漏洞】guardLoaderEnv 属边界差异
+
+- Electron 拦截 shell_exec `env` 参数注入 `BASH_ENV/ENV/NODE_OPTIONS/GIT_CONFIG_*/LD_*/DYLD_*/PYTHON*` 等加载器变量。
+- Java ShellPlugin 的 schema 只有 command/cwd/background，**不接受 env 参数**，攻击面不存在，无需复刻。
+- 要求：在守卫文档/注释中记录该边界；未来若给 shell 工具增加 env 支持，必须同步移植 guardLoaderEnv。
+
+## 4. 决策点
+
+| 编号 | 问题 | 建议 |
+|------|------|------|
+| D1 | registerSchedules 是否在 worker/starter 默认装配（S-7） | 建议默认不启用、提供显式开关，与「协同 WS 可选插件」同一保守口径；启用时强制携带路由标识 |
+| D2 | TaiyiAgent 主动形态（非 worker）创建 schedule 的路由标识来源（S-4） | worker 形态从握手身份注入；纯 TaiyiAgent 形态无协同连接，建议创建时显式要求路由参数或拒绝创建，避免默认派往 desktop。**已定案（2026-12-02，按建议）**：`ScheduleRoute` 显式注入，缺失/不完整时 create/update 拒绝 |
+| D3 | command 模式执行边界（S-9） | 复用 ShellPlugin 沙盒+白名单+DangerousCommandGuard，不另开执行通道 |
+| D4 | summary 切分协议（S-11） | 以后端 split_assistant_message 事件字符串为准补对照单测，遵守「协议模型改动必须同步对照单测」约定 |
+
+## 5. 建议整改顺序
+
+1. **P0 安全**（G-1/G-2）：git 注入键三层补齐 + `--config-env` 直接拒绝。改动面小、风险明确，仅动 DangerousCommandGuard 与其测试。**已完成（2026-12-02）**：`DangerousCommandGuard` 键集改为三层结构（17 固定键 Set + alias./credential./pager. 整段前缀 + 8 族子键正则，与 Electron security.js 逐键一致）；`--config-env` 命中注入键即拒绝（不做值检查），消息含「值由 --config-env 从环境变量读取、无法静态核实」；`DangerousCommandGuardTest` 新增 29 条拒绝反证 + 11 条近似键放行用例 + 2 个消息断言测试，138/138 通过；core+plugins 回归 626+103 全过（1 skip 为既有项）。
+2. **P0 功能**（S-1/S-2/S-3/S-4）：ScheduleTools 创建/更新改走 metadata_payload（含 reasoning/model 持久化、update 读合并写、ScheduleClient 补 GET、路由标识注入）。**已完成（2026-12-02）**：
+   - S-1：`CREATE_FIELDS` 移除 session_mode/timeout_seconds/mcp_server_ids/skill_names 四个顶层字段，新增 `OPTION_KEYS` 与 `mergeOptions`（对齐 Electron pickScheduleOptions：timeout 正整数取整、空数组/空串清除），create/update 均收敛进 `metadata_payload`；工具 schema 对外参数名不变。
+   - S-2：create 从 `context.getCapabilities()` 读 reasoning/model 写入 metadata_payload（reasoning 缺省 false，与 Electron `=== true` 口径一致）；schema 新增可选 `reasoning`/`model` 参数允许显式覆盖。
+   - S-3：`ScheduleClient` 补 `get(scheduleId)`（GET /agents/client/schedules/{id}，后端 agent_client.py:860 已有该端点）；update 携带任一扩展项或 reasoning/model 时先 GET 取回 saved metadata 深拷贝合并再 PATCH，未携带时不读不写 metadata。
+   - S-4（D2 按建议定案）：新增 `ScheduleRoute` record（clientType/clientId/deviceId，`ScheduleRoute.worker()` 工厂映射 cli）；`ScheduleTools.register`/`BuiltinPlugins.registerSchedules` 新增带 route 重载；create/update/list/toggle 注入受信路由（LLM 传入的 client_type/client_id 被覆盖，不可伪造）；**无 route 或 route 不完整时 create/update 直接拒绝**（避免平台缺省派往 desktop），只读操作不受影响。worker/starter 装配接线属 S-7/D1 决策范围，本批未动。
+   - 顺带对齐：`session_mode=existing` 必须携带 session_id（Electron validateScheduleType 同款校验）。
+   - 测试：`ScheduleToolsTest` 2→15 项（S-1 收敛/空值清除、S-2 快照/缺省/覆盖、S-3 读合并写/不触碰/仅扩展项更新、S-4 路由注入/伪造覆盖/缺 route 拒绝/不完整 route 拒绝、existing 校验）；`RestCapabilityClientTest` 补 GET 对照断言。全仓 8 模块回归 940 项通过（1 skip 为既有项），BUILD SUCCESS。
+   - **代码审查修复（2026-12-02，delegation 审查报告 3 Medium + 2 Low）**：
+     - #1（Medium，bug）：update 的 existing 校验从"只看入参"改为**终态校验**——携带 session_mode/session_id 任一项即 GET saved 任务，对最终 session_mode（入参优先，否则 saved metadata）+ 最终 session_id（入参优先含显式 null 清除，否则 saved 顶层字段）校验，堵住"saved existing + 清空 session_id"落库矛盾态；拒绝发生在 PATCH 之前。
+     - #2（Medium，并发）：GET→合并→PATCH 无 etag/版本守卫的覆盖窗口属跨 SDK 共性风险（Electron 同款），按审查建议**在代码注释记录边界**，根治需后端 metadata 合并语义/乐观锁，另行跨 SDK 定案。
+     - #3（Medium，一致性）：timeout_seconds 改为 `Math.round` 取整并接受数字字符串（对齐 Electron schedule-tool-handle.js:400-403 `Number(value)` + `Math.round`），修复 30.6→30 截断与 "30" 字符串误删已存值；显式 null 清除。
+     - #5（Low，可维护性）：mergeOptions 及 reasoning/model 对"参数存在但类型非法"改为**返回参数错误**而非静默清除已保存值（session_mode 非字符串、数组项非数组、timeout 不可解析、reasoning 非布尔、model 非字符串均拒绝）；显式 null/空值仍为合法清除语义。
+     - #4（Low，style）：恢复文件末尾换行。
+     - 测试：`ScheduleToolsTest` 15→25 项（终态校验 5 项含反证、取整/数字串/null 清除 3 项、类型拒绝 2 项）；全仓 8 模块回归 **950 项通过**（1 skip 既有），BUILD SUCCESS。
+3. **P1 执行**（S-8/S-9/S-10）：schedule 分支消费 metadata.reasoning/model/request_mode/timeout_seconds；command 模式走 shell 边界执行；超时按 timeout 回报。
+4. **P1 回报**（S-11）：StreamEvent 补 split_assistant_message 识别；结果增加 summary 与 duration_ms（S-13 顺带）。
+5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。
+
+每批完成后按项目惯例运行最窄回归（`./mvnw test -pl <module> -am`），协议模型改动补对照单测；P0 安全批次建议追加与 Electron security.js 的逐键反证用例。
+
+## 6. 证据索引（审查当日 HEAD）
+
+| 结论 | Java 证据 | Electron/后端证据 |
+|------|-----------|-------------------|
+| S-1 | ScheduleTools.java CREATE_FIELDS/copyFields | schemas.py:4291-4330；schedule-tool-handle.js SCHEDULE_OPTION_KEYS/pickScheduleOptions |
+| S-2 | ScheduleTools SCHEDULE_PROPERTIES 无 reasoning/model | schedule-tool-handle.js handleScheduleCreate metadata_payload |
+| S-3 | ScheduleClient.java 无单任务 GET | schedule-tool-handle.js handleScheduleUpdate 先 GET 合并 |
+| S-4 | ScheduleTools 无 client_type/client_id/device_id | router.py:84-85 缺省 desktop；getDesktopRouteInfo |
+| S-6 | ScheduleTools 原样透传 | schemas.py:4390-4406；cleanScheduleParams |
+| S-7 | 全仓 grep registerSchedules 仅自身与测试 | Electron schedule 工具常驻 |
+| S-8 | AgentSessionTaskHandler.java:333-335 裸 chat | schedule-run-policy.js:114-132 |
+| S-9 | AgentSessionTaskHandler.java:97 仅 subtask 校验 | client-collab.js _executeScheduleCommand |
+| S-10 | 全仓 timeout_seconds 零命中 | executor.py:50-53 仅 server 路径 |
+| S-11 | StreamEvent 无 split_assistant_message；result 仅 session_id/run_id/text | 034d03c7；ScheduleTaskPanel.vue:1393 |
+| S-12 | 单轮 recoverDisconnectedSessions | agent-loop-recovery-policy.js；a8998a13/bde8491b/6cb121ec |
+| G-1/G-2 | DangerousCommandGuard.java:575-578 | ff1c50e2 security.js 三层拦截 |
+| G-3 | ShellPlugin schema 仅 command/cwd/background | ff1c50e2 guardLoaderEnv |
