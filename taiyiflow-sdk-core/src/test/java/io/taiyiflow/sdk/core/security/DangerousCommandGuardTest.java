@@ -551,4 +551,98 @@ class DangerousCommandGuardTest {
     void indirectExecutionInsideEvalIsDenied() {
         assertDenied("eval find / -delete");
     }
+
+    // ---------- git injection key coverage (Electron ff1c50e2 alignment, review G-1) ----------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // fixed keys added by ff1c50e2 (previously allowed by the Java guard)
+            "git -c core.askpass='askpass.sh' fetch",
+            "git -c core.gitProxy='proxy.sh' fetch",
+            "git -c core.hooksPath=/tmp/hooks commit -m msg",
+            "git -c core.alternateRefsCommand='refs.sh' push",
+            "git -c sequence.editor='editor.sh' rebase -i HEAD~2",
+            "git -c interactive.diffFilter='filter.sh' add -p",
+            "git -c gpg.program='gpg.sh' commit -S -m msg",
+            "git -c gpg.ssh.program='ssh-sign.sh' commit -S -m msg",
+            "git -c sendemail.sendmailcmd='mail.sh' send-email HEAD~1",
+            "git -c uploadpack.packObjectsHook='hook.sh' upload-pack .",
+            "git -c instaweb.httpd='httpd.sh' instaweb",
+            "git -c man.cmd='man.sh' help log",
+            // whole-section denial: sub-keys embed arbitrary substrings
+            "git -c credential.https://evil.example.helper='steal' pull",
+            "git -c credential.https://evil.example.username='x' pull",
+            "git -c pager.log='!evil' log",
+            "git -c pager.branch='less -F' branch",
+            // sub-key families beyond filter.*
+            "git -c diff.evil.textconv='conv.sh' diff",
+            "git -c diff.evil.command='cmd.sh' diff",
+            "git -c difftool.evil.cmd='tool.sh $LOCAL $REMOTE' difftool",
+            "git -c mergetool.evil.cmd='merge.sh' mergetool",
+            "git -c mergetool.evil.path='/tmp/merge' mergetool",
+            "git -c browser.evil.cmd='open.sh' web--browse http://x",
+            "git -c browser.evil.path='/tmp/open' web--browse http://x",
+            "git -c man.evil.cmd='man.sh' help log",
+            "git -c man.evil.path='/tmp/man' help log",
+            "git -c merge.evil.driver='driver.sh %O %A %B' merge feature",
+            "git -c tar.gz.command='gzip-evil' archive --format=tar.gz HEAD",
+            // case-insensitivity across the new layers
+            "git -c Core.AskPass='askpass.sh' fetch",
+            "git -c Credential.https://evil.example.helper='steal' pull",
+            "git -c Diff.Evil.TextConv='conv.sh' diff",
+            // attached -c form
+            "git -ccore.hooksPath=/tmp/hooks commit -m msg"})
+    void gitInjectionKeyCoverageIsDenied(String command) {
+        assertDenied(command);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // benign keys must stay allowed: exact-match fixed keys, no over-broad prefixes
+            "git -c core.pageroff=x log",
+            "git -c core.editorx=vim commit -m msg",
+            "git -c gpg.programx=x commit -m msg",
+            "git -c credentials.helper=x pull",
+            "git -c pagers.log=x log",
+            "git -c diff.externalx=x diff",
+            "git -c filterx.evil.clean=x add .",
+            "git -c merge.evil.driverx=x merge feature",
+            "git -c tar.gz.commandx=x archive HEAD"})
+    void benignGitConfigKeysRemainAllowed(String command) {
+        assertAllowed(command);
+    }
+
+    // ---------- --config-env outright denial (review G-2) ----------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // separated form (previously parsed as plain -c: env-var name hid the payload)
+            "git --config-env core.askpass=ASKPASS_ENV fetch",
+            "git --config-env core.hooksPath=HOOKS_ENV commit -m msg",
+            "git --config-env pager.log=PAGER_ENV log",
+            "git --config-env credential.https://evil.example.helper=CRED_ENV pull",
+            "git --config-env merge.evil.driver=DRIVER_ENV merge feature",
+            // attached form
+            "git --config-env=core.gitproxy=PROXY_ENV fetch",
+            "git --config-env=gpg.program=GPG_ENV commit -S -m msg"})
+    void gitConfigEnvInjectionKeysAreDeniedOutright(String command) {
+        String message = DangerousCommandGuard.guard(command);
+        assertNotNull(message, "should deny: " + command);
+        assertTrue(message.contains("--config-env"), "message should name --config-env: " + message);
+        assertTrue(message.contains("无法静态核实"), "message should explain env opacity: " + message);
+    }
+
+    @Test
+    void gitConfigEnvBenignKeyRemainsAllowed() {
+        assertAllowed("git --config-env user.name=NAME_ENV commit -m msg");
+        assertAllowed("git --config-env=color.ui=COLOR_ENV status");
+    }
+
+    @Test
+    void gitConfigEnvDenialDoesNotDependOnBangPrefix() {
+        // env-var name never starts with '!'; denial must trigger on the key alone
+        String message = DangerousCommandGuard.guard("git --config-env core.pager=PAGER_ENV log");
+        assertNotNull(message);
+        assertTrue(message.contains("core.pager"));
+    }
 }

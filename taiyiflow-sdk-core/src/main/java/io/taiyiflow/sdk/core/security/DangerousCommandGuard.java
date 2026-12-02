@@ -571,12 +571,36 @@ public final class DangerousCommandGuard {
 
     private static final Set<String> FIND_EXECUTABLES = Set.of("find", "gfind");
     private static final Set<String> FIND_EXEC_FLAGS = Set.of("-exec", "-execdir", "-ok", "-okdir");
-    /** git -c/--config-env keys whose values are executed by git itself (proposal M2, D2-A). */
-    private static final List<String> GIT_INJECTION_KEYS = List.of(
-            "alias.", "core.pager", "core.editor", "core.sshcommand", "core.fsmonitor",
-            "diff.external", "credential.helper");
-    private static final Pattern GIT_FILTER_INJECTION =
-            Pattern.compile("^filter\\..+\\.(?:clean|smudge|process)(?:=.*)?$");
+    /**
+     * Fixed git -c/--config-env keys whose values are executed by git itself (proposal M2,
+     * D2-A; aligned with Electron ff1c50e2). All lowercase; compared after toLowerCase.
+     */
+    private static final Set<String> GIT_INJECTION_KEYS = Set.of(
+            "core.editor", "core.pager", "core.sshcommand", "core.fsmonitor", "core.askpass",
+            "core.gitproxy", "core.hookspath", "core.alternaterefscommand", "diff.external",
+            "sequence.editor", "interactive.difffilter", "gpg.program", "gpg.ssh.program",
+            "sendemail.sendmailcmd", "uploadpack.packobjectshook", "instaweb.httpd", "man.cmd");
+    /**
+     * Whole sections denied outright: sub-key names may embed arbitrary substrings
+     * (credential.&lt;url&gt;.helper, pager.&lt;cmd&gt;), so per-key enumeration is unreliable.
+     */
+    private static final List<String> GIT_INJECTION_SECTIONS = List.of("alias.", "credential.", "pager.");
+    /** Keys shaped &lt;section&gt;.&lt;name&gt;.&lt;executable-subkey&gt;; key is already cut at the first '='. */
+    private static final Pattern GIT_INJECTION_SUBKEYS = Pattern.compile(
+            "^(?:filter\\..+\\.(?:clean|smudge|process)"
+                    + "|diff\\..+\\.(?:textconv|command)"
+                    + "|difftool\\..+\\.cmd"
+                    + "|mergetool\\..+\\.(?:cmd|path)"
+                    + "|browser\\..+\\.(?:cmd|path)"
+                    + "|man\\..+\\.(?:cmd|path)"
+                    + "|merge\\..+\\.driver"
+                    + "|tar\\..+\\.command)$");
+
+    private static boolean isGitInjectionKey(String keyLower) {
+        return GIT_INJECTION_KEYS.contains(keyLower)
+                || GIT_INJECTION_SECTIONS.stream().anyMatch(keyLower::startsWith)
+                || GIT_INJECTION_SUBKEYS.matcher(keyLower).matches();
+    }
 
     /**
      * Deny indirect execution payloads the argv[0] analysis cannot see (proposal M2, D2-A).
@@ -618,12 +642,15 @@ public final class DangerousCommandGuard {
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
             String value = null;
+            boolean fromEnv = false;
             if ((arg.equals("-c") || arg.equals("--config-env")) && i + 1 < args.size()) {
                 value = args.get(i + 1);
+                fromEnv = arg.equals("--config-env");
             } else if (arg.startsWith("-c") && arg.length() > 2 && !arg.startsWith("--")) {
                 value = arg.substring(2);
             } else if (arg.startsWith("--config-env=")) {
                 value = arg.substring("--config-env=".length());
+                fromEnv = true;
             }
             if (value == null) {
                 continue;
@@ -632,10 +659,14 @@ public final class DangerousCommandGuard {
             String key = (eq >= 0 ? value.substring(0, eq) : value).trim();
             String keyLower = key.toLowerCase(Locale.ROOT);
             String body = eq >= 0 ? value.substring(eq + 1) : null;
-            boolean injectable = GIT_INJECTION_KEYS.stream().anyMatch(keyLower::startsWith)
-                    || GIT_FILTER_INJECTION.matcher(keyLower).matches();
-            if (!injectable) {
+            if (!isGitInjectionKey(keyLower)) {
                 continue;
+            }
+            // --config-env carries an environment-variable name, not the config value: the real
+            // payload is invisible in argv and the '!' re-check cannot see it, so deny outright.
+            if (fromEnv) {
+                return "检测到 git 配置注入可执行键（" + key + "，值由 --config-env 从环境变量读取、"
+                        + "无法静态核实），当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
             }
             if (body != null && body.stripLeading().startsWith("!") && depth < MAX_DYNAMIC_NESTING) {
                 String script = body.stripLeading().substring(1);
