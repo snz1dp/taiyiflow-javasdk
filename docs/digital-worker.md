@@ -75,7 +75,9 @@ worker.await();   // 常驻；SIGTERM 时 stop()
 
 ```java
 worker.start();                       // 只能启动一次
-worker.pause();  worker.resume();     // 暂停/恢复接活
+worker.pause();  worker.resume();     // 暂停/恢复接活；显式暂停跨重连保持——协同连接
+                                      // 重连 ready 不会静默恢复接单，仅 resume() 解除
+                                      // （drain 内部同样置暂停，排空后需显式 resume 才再接活）
 worker.drain(Duration.ofSeconds(30)); // 停接新任务并等待在途任务完成（冻结中的 WAITING 任务
                                       // 不会自行完成，需先 stop() 脱离或等平台 resume）
 worker.stop();                        // 幂等停机：本地脱离全部在途执行（不取消平台任务，

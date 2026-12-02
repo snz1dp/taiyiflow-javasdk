@@ -20,6 +20,7 @@ final class WorkerRuntime {
     private WorkerState state = WorkerState.OFFLINE;
     private boolean acceptingTasks;
     private boolean terminated;
+    private boolean paused;
     private int activeTasks;
 
     WorkerRuntime(int concurrency) {
@@ -37,7 +38,9 @@ final class WorkerRuntime {
 
     void online() {
         synchronized (monitor) {
-            if (!terminated) {
+            // An explicit pause survives reconnects: connection-ready must not
+            // silently resume accepting tasks (D-WORKER-PAUSE, D1=A).
+            if (!terminated && !paused) {
                 acceptingTasks = true;
                 state = activeTasks == 0 ? WorkerState.ONLINE : WorkerState.BUSY;
             }
@@ -48,13 +51,26 @@ final class WorkerRuntime {
         synchronized (monitor) {
             if (!terminated) {
                 acceptingTasks = false;
+                paused = true;
                 state = WorkerState.PAUSED;
             }
         }
     }
 
     void resume() {
+        synchronized (monitor) {
+            if (!terminated) {
+                paused = false;
+            }
+        }
         online();
+    }
+
+    /** Whether an explicit user pause is in effect; only {@link #resume()} clears it. */
+    boolean paused() {
+        synchronized (monitor) {
+            return paused;
+        }
     }
 
     boolean submit(Runnable task) {

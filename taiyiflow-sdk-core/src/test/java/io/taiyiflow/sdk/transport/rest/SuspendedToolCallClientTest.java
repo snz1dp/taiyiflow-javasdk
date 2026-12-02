@@ -36,7 +36,9 @@ class SuspendedToolCallClientTest {
             + "\"waiting_call_ids\":[],\"uncertain_call_ids\":[]}";
 
     private static final String WAITING_CALL = "{\"run_id\":\"run-1\",\"call_id\":\"call-1\","
-            + "\"session_id\":\"session-1\",\"flow_id\":\"flow-1\",\"tool_name\":\"approve_payment\","
+            + "\"session_id\":\"session-1\",\"session_title\":\"报销审批会话\",\"flow_id\":\"flow-1\","
+            + "\"tool_name\":\"approve_payment\","
+            + "\"requester_user_id\":\"u9\",\"requester_name\":\"张三\",\"requester_kind\":\"agentbot\","
             + "\"status\":\"waiting\",\"correlation_id\":\"corr-1\","
             + "\"result\":{\"amount\":100},\"response\":\"等待审批\","
             + "\"suspended_at\":\"2026-11-30T12:00:00+08:00\",\"deadline\":\"2026-12-01T12:00:00+08:00\","
@@ -105,6 +107,11 @@ class SuspendedToolCallClientTest {
             SuspendedToolCall call = calls.get(0);
             assertEquals("call-1", call.callId());
             assertEquals("corr-1", call.correlationId());
+            // D-SUSPEND-FIELDS (D3=A): backend 839f34b7ed display fields pass through.
+            assertEquals("报销审批会话", call.sessionTitle());
+            assertEquals("u9", call.requesterUserId());
+            assertEquals("张三", call.requesterName());
+            assertEquals("agentbot", call.requesterKind());
             assertTrue(call.isWaiting());
             assertEquals("quorum", call.approvalMode());
             assertEquals(List.of("u1", "u2"), call.approverUserIds());
@@ -281,6 +288,24 @@ class SuspendedToolCallClientTest {
         assertFalse(call.notifyEnabled());
         assertNull(call.tally());
         assertEquals(List.of(), call.approverUserIds());
+        // Older backends without 839f34b7ed omit the display fields: all null.
+        assertNull(call.sessionTitle());
+        assertNull(call.requesterUserId());
+        assertNull(call.requesterName());
+        assertNull(call.requesterKind());
+    }
+
+    @Test
+    void unknownRequesterKindPassesThroughUnchanged() throws Exception {
+        // requester_kind is the account default principal kind and evolves with the
+        // backend (virtual_person → agentbot); clients must not close it into an enum.
+        String futureCall = "{\"call_id\":\"call-3\",\"status\":\"waiting\","
+                + "\"requester_kind\":\"future_kind\",\"requester_name\":\"李四\"}";
+        SuspendedToolCall call = SuspendedToolCall.from(MAPPER.readTree(futureCall));
+        assertEquals("future_kind", call.requesterKind());
+        assertEquals("李四", call.requesterName());
+        assertNull(call.sessionTitle());
+        assertNull(call.requesterUserId());
     }
 
     private static SuspendedToolCallClient client(HttpServer server) {

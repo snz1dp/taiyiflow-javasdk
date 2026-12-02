@@ -2,7 +2,7 @@
 
 > **文档定位**：本提案由 Python SDK 仓（`../taiyiflow-pythonsdk`）两项已先行落地的对齐工作合并产出——Phase 22（2026-12-02，14.1 遗留 PAUSED 覆盖缺陷收口，其权威计划决策点 Q24=A/Q25=A）与 Phase 21.1（2026-12-02，后端 `839f34b7ed` 挂起调用展示字段跟进）。两项均为「Python 先行、Java 待跟随」登记项，按 H1/M2（`377dfac`）与 D-AI2-CONSUMED（`6f72f70`）提案先例合并为一份提交 Java 仓定案，避免碎片化提案。
 >
-> **状态**：**待决策**（2026-12-02 提交）。Python 侧两项均已实施并回归验证（Phase 21 后全量 1162 passed；Phase 22 后全量 **1165 passed / 49 deselected**，Ruff check/format、Mypy strict 全绿）。Java 定案并实施后两侧语义保持一致。
+> **状态**：**已定案并实施**（2026-12-02 提交提案；2026-12-03 用户定案 D1=A / D2=A / D3=A，Java 侧按推荐方案实施完毕，见 §六实施记录）。Python 侧两项均已实施并回归验证（Phase 21 后全量 1162 passed；Phase 22 后全量 **1165 passed / 49 deselected**，Ruff check/format、Mypy strict 全绿）。两侧语义一致。
 >
 > **基线**：Java `ce58518`（2026-12-02 缺口确认基线，逐行读码核实）；Python Phase 21 提交 `2311aba` + Phase 22 工作区改动（本文提交时待随批提交）。
 >
@@ -234,15 +234,15 @@ public record SuspendedToolCall(String runId, String callId, String sessionId, S
 
 ---
 
-## 四、决策点
+## 四、决策点（2026-12-03 已定案）
 
-| 编号 | 问题 | 选项 | 推荐 |
+| 编号 | 问题 | 选项 | 定案 |
 |------|------|------|------|
-| D1 | D-WORKER-PAUSE 修复方案 | A：`WorkerRuntime` 显式 `paused` 标志（online 守卫 + pause 置位 + resume 清位，§1.5）；B：仅 `DigitalWorker.onConnectionReady` 判状态跳过 online（修不彻底，未来新增 online 调用点复现）；C：维持现状仅文档声明 | **A**（Python Q24=A 已定案并实施，语义对照 §1.4） |
-| D2 | 是否公开 `paused()` 只读观察 | A：公开（健康探针/测试可用，不动 healthStatus 契约）；B：不公开（包内可见即可） | **A**（Python Q25=A 同口径；成本一个 getter） |
-| D3 | D-SUSPEND-FIELDS 建模方式 | A：record 追加四组件 + `from()` 解析，`requesterKind` 保持 String；B：A + 保留旧 canonical 构造器委托（二进制兼容顾虑时） | **A**（仓内无外部构造点；响应视图 record 无二进制兼容承诺负担） |
+| D1 | D-WORKER-PAUSE 修复方案 | A：`WorkerRuntime` 显式 `paused` 标志（online 守卫 + pause 置位 + resume 清位，§1.5）；B：仅 `DigitalWorker.onConnectionReady` 判状态跳过 online（修不彻底，未来新增 online 调用点复现）；C：维持现状仅文档声明 | **A**（2026-12-03 用户定案；Python Q24=A 同口径，语义对照 §1.4） |
+| D2 | 是否公开 `paused()` 只读观察 | A：公开（健康探针/测试可用，不动 healthStatus 契约）；B：不公开（包内可见即可） | **A**（2026-12-03 用户定案；Python Q25=A 同口径。注：`WorkerRuntime` 为包私有 final 类，getter 按包内可见实现，与 `state()`/`activeTasks()` 同口径；`DigitalWorker` 公开面不加字段） |
+| D3 | D-SUSPEND-FIELDS 建模方式 | A：record 追加四组件 + `from()` 解析，`requesterKind` 保持 String；B：A + 保留旧 canonical 构造器委托（二进制兼容顾虑时） | **A**（2026-12-03 用户定案；仓内无外部构造点；响应视图 record 无二进制兼容承诺负担） |
 
-Java 定案后按 P4 模式核对两侧语义一致；Python 已先行实施完毕，无需再改动（如 Java 定案偏离推荐，Python 侧再评估跟随）。
+Java 已按定案实施（§六）；Python 已先行实施完毕，无需再改动。
 
 ---
 
@@ -252,3 +252,24 @@ Java 定案后按 P4 模式核对两侧语义一致；Python 已先行实施完�
 - 前序提案先例：`proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md`（H1/M2，双侧已实施）；`proposal-taiyiflowJavaSdk-ai2-snapshot-consumed-reset.prompt.md`（D-AI2-CONSUMED，双侧已实施）。
 - 后端提交：`839f34b7ed`（展示字段）、`68944120f6`（agentbot 改名）、`038224f83d`（desktop 终端拆分）；Python 对应提交 `2311aba`（Phase 21）+ Phase 22 随批提交。
 - Electron 消费证据：`src/api/tool-approval.js` L12、`src/components/ToolApprovalPanel.vue` L161-166。
+
+---
+
+## 六、Java 实施记录（2026-12-03，D1/D2/D3 = A/A/A）
+
+### 6.1 代码改动
+
+**D-WORKER-PAUSE（`taiyiflow-sdk-worker`）**：`WorkerRuntime.java` 按 §1.5 落地——新增 `private boolean paused` 意图标志；`online()` 守卫 `!terminated && !paused`；`pause()` 置位；`resume()` 先在 monitor 内清位（terminated 时不清）再委托 `online()`；新增包内可见 `boolean paused()` 只读观察（D2=A，`WorkerRuntime` 为包私有类，与 `state()`/`activeTasks()` 同口径，`DigitalWorker` 公开面与 healthStatus 契约不变）。`completeTask()`/`drain()`/`offline()`/`submitWithHandle()` 未改动：`drain→pause` 自动置位（排空后保持暂停直到显式 resume），完成回调按 `acceptingTasks` 重算在触点①修复后自然正确。
+
+**D-SUSPEND-FIELDS（`taiyiflow-sdk-core`）**：`SuspendedToolCall.java` record 追加 `sessionTitle`（`sessionId` 后）与 `requesterUserId`/`requesterName`/`requesterKind`（`toolName` 后）四个可空组件，`from(JsonNode)` 对应 `text()` 解析（缺失/非文本 → null，旧后端天然向后兼容）；`requesterKind` 保持 String 不做枚举封闭（D3=A）；javadoc 登记字段语义、回退链与后端提交号。仓内 `new SuspendedToolCall(` 仅 `from()` 一处，无其他构造点需要跟随。
+
+### 6.2 对照测试
+
+- `WorkerRuntimeTest` 新增 3 个（§1.6 全部落地）：`explicitPauseSurvivesLateOnline`（pause → online 模拟重连 ready → PAUSED 保持 + submit 拒绝 + paused() 观察 → resume 恢复接单）、`pauseHoldsWhenInflightTaskCompletes`（暂停期间在途任务完成不翻转状态）、`resumeAfterOfflineIsNoop`（offline 后 resume 不复活）；7 → 10 用例。
+- `SuspendedToolCallClientTest`：`WAITING_CALL` fixture 增四字段（`报销审批会话`/`u9`/`张三`/`agentbot`），`listWaitingSendsPagedQueryAndParsesTally` 增四断言；`anyModeCallWithoutTallyParses` 增「字段缺省 → 四 getter 均 null」断言；新增 `unknownRequesterKindPassesThroughUnchanged`（`future_kind` 原样透传不抛错）；9 → 10 用例。
+
+### 6.3 验证与文档
+
+- 全仓 `./mvnw -B -ntp test`：**BUILD SUCCESS，954 tests（Failures 0 / Errors 0 / Skipped 0）**，全部 8 个模块 SUCCESS。
+- 文档同步：`docs/digital-worker.md`（pause/resume 显式暂停跨重连保持语义）、`docs/execution-control.md`（SuspendedToolCall 四展示字段口径）、`AGENTS.md` 文档索引状态更新；Python 侧计划/AGENTS 的「待定案」表述同步更新为已定案已实施。
+- Python 无需改动（Q24/Q25 与 D1/D2 同口径，Phase 21.1 四字段与 D3 同口径），两侧语义核对一致。

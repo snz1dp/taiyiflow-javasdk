@@ -187,6 +187,7 @@ if (submitted.ready()) {
 - **恢复**：全部 waiting 收齐 → 检查点 ready → 平台经协同 WS 下发 `agent_loop.resume_requested`（DigitalWorker 自动处理）；TaiyiAgent 形态在 `submitted.ready()` 后 `session.resume()`。
 - **安全**：result_token 为每次挂起的一次性密钥，按调用传入、不入日志/异常/workspace；`externalToolResults()` 请求发往服务通道地址 `serviceBaseUrl`（网关 JWT 路由），凭证用 `Builder.externalCredential`（见 [agent-and-session.md](agent-and-session.md)）。
 - **错误判别**：`SuspendedToolCallException(code, httpStatus)` 携带机器码（`tool_call_not_found`/`result_token_invalid`/`tool_call_forbidden`/`approval_vote_required`/`approval_already_voted` 等），服务端 message 文本被丢弃防敏感值回显。
+- **展示字段**：`SuspendedToolCall` 携带后端 `839f34b7ed` 新增的四个可空展示字段——`sessionTitle()`（会话标题）、`requesterUserId()`（发起人 id）、`requesterName()`（显示名，服务端回退链 display_name → username → userid）、`requesterKind()`（账号默认主体类型：人类账号 `desktop`、服务账号 `agentbot`）。`requesterKind` 为普通 String 不做枚举封闭（主体口径随后端演进）；旧后端缺字段时四者均为 null。
 
 完整示例见 `ToolSuspendApproval`；worker 侧语义（任务保持 RUNNING、零平台进度、重启对账收养）见 [digital-worker.md](digital-worker.md)。
 

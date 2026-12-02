@@ -216,4 +216,67 @@ class WorkerRuntimeTest {
         assertFalse(runtime.submit(() -> { }));
         runtime.await();
     }
+
+    @Test
+    void explicitPauseSurvivesLateOnline() {
+        // D-WORKER-PAUSE (D1=A/D2=A): connection-ready after an explicit pause
+        // must not silently resume accepting tasks; only resume() clears it.
+        WorkerRuntime runtime = new WorkerRuntime(1);
+        runtime.online();
+        runtime.pause();
+        assertTrue(runtime.paused());
+
+        runtime.online(); // simulates onConnectionReady after reconnect
+
+        assertEquals(WorkerState.PAUSED, runtime.state());
+        assertTrue(runtime.paused());
+        assertFalse(runtime.submit(() -> { }));
+
+        runtime.resume();
+
+        assertFalse(runtime.paused());
+        assertEquals(WorkerState.ONLINE, runtime.state());
+        assertTrue(runtime.submit(() -> { }));
+        runtime.offline();
+    }
+
+    @Test
+    void pauseHoldsWhenInflightTaskCompletes() throws Exception {
+        WorkerRuntime runtime = new WorkerRuntime(1);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        runtime.online();
+        assertTrue(runtime.submit(() -> {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        assertTrue(started.await(1, TimeUnit.SECONDS));
+        runtime.pause();
+
+        release.countDown();
+
+        assertTrue(runtime.drain(Duration.ofSeconds(1)));
+        assertEquals(WorkerState.PAUSED, runtime.state());
+        assertTrue(runtime.paused());
+        assertFalse(runtime.submit(() -> { }));
+        runtime.offline();
+    }
+
+    @Test
+    void resumeAfterOfflineIsNoop() throws Exception {
+        WorkerRuntime runtime = new WorkerRuntime(1);
+        runtime.online();
+        runtime.pause();
+        runtime.offline();
+
+        runtime.resume();
+
+        assertEquals(WorkerState.OFFLINE, runtime.state());
+        assertFalse(runtime.submit(() -> { }));
+        runtime.await();
+    }
 }
