@@ -20,6 +20,10 @@ public class ScheduleClient {
         return rest.post(BASE, schedule);
     }
 
+    public JsonNode get(String scheduleId) throws Exception {
+        return rest.get(schedulePath(scheduleId));
+    }
+
     public JsonNode update(String scheduleId, JsonNode schedule) throws Exception {
         return rest.patch(schedulePath(scheduleId), schedule);
     }

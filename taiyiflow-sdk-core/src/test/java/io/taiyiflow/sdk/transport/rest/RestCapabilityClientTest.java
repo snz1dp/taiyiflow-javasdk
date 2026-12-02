@@ -86,6 +86,7 @@ class RestCapabilityClientTest {
 
         client.list(Map.of("flow_id", "flow-1", "is_template", false));
         client.create(mapper.createObjectNode().put("name", "daily"));
+        client.get("schedule-1");
         client.update("schedule-1", mapper.createObjectNode().put("cron", "0 0 * * *"));
         client.enable("schedule-1", Map.of("client_id", "client-1", "device_id", "device-1"));
         client.disable("schedule-1", Map.of());
@@ -94,12 +95,13 @@ class RestCapabilityClientTest {
 
         assertEquals("GET /api/v1/agents/client/schedules?flow_id=flow-1&is_template=false", rest.requests.get(0));
         assertEquals("POST /api/v1/agents/client/schedules", rest.requests.get(1));
-        assertEquals("PATCH /api/v1/agents/client/schedules/schedule-1", rest.requests.get(2));
+        assertEquals("GET /api/v1/agents/client/schedules/schedule-1", rest.requests.get(2));
+        assertEquals("PATCH /api/v1/agents/client/schedules/schedule-1", rest.requests.get(3));
         assertEquals("POST /api/v1/agents/client/schedules/schedule-1/enable?client_id=client-1&device_id=device-1",
-                rest.requests.get(3));
-        assertEquals("POST /api/v1/agents/client/schedules/schedule-1/disable", rest.requests.get(4));
-        assertEquals("GET /api/v1/agents/client/schedules/schedule-1/runs?limit=10&offset=3", rest.requests.get(5));
-        assertEquals("DELETE /api/v1/agents/client/schedules/schedule-1", rest.requests.get(6));
+                rest.requests.get(4));
+        assertEquals("POST /api/v1/agents/client/schedules/schedule-1/disable", rest.requests.get(5));
+        assertEquals("GET /api/v1/agents/client/schedules/schedule-1/runs?limit=10&offset=3", rest.requests.get(6));
+        assertEquals("DELETE /api/v1/agents/client/schedules/schedule-1", rest.requests.get(7));
     }
 
     @Test

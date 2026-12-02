@@ -58,6 +58,12 @@ public final class BuiltinPlugins {
         ScheduleTools.register(pm, restClient);
     }
 
+    /** Register schedule tools with the trusted routing identity of the executing client (S-4). */
+    public static void registerSchedules(PluginManager pm, RestClient restClient,
+                                         io.taiyiflow.sdk.plugins.schedule.ScheduleRoute route) {
+        ScheduleTools.register(pm, restClient, route);
+    }
+
     public static void registerSkills(PluginManager pm, io.taiyiflow.sdk.core.skill.SkillSupplier supplier,
                                       io.taiyiflow.sdk.plugins.skill.SkillManager manager,
                                       List<String> allowedRequestModes) {
