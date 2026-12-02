@@ -4,7 +4,7 @@
 >
 > **状态**：**双侧实施完成**（2026-12-02 Java 定案 D1=A 并实施）。Python 侧修复已完成（其权威计划 §17.8 补丁，全量 993 passed / Ruff / Mypy strict 全绿）。Java 侧按 §2.1 最小修复落地：`RunContext.update(StreamEvent)` 快照分支入口重置 `snapshotConsumed=false`；对照测试 `RunContextTest.freshSnapshotSupersedesConsumedOne` / `freshNonResumableSnapshotStillNotResumableAfterConsumedReset` + `AgentSessionRecoveryTest.reattachAfterConsumedResumeSeesFreshReadySnapshotAsRecoverable`（attach→resume 消费→断连→再 attach 冻结 ready 快照→close 落 DISCONNECTED 而非 DONE）。**反证已做**：临时撤销修复行后两个关键用例分别失败（`expected true but was false` / `expected DISCONNECTED but was DONE`），恢复后全仓回归 **864 项 0 失败 0 错误 1 跳过**。
 >
-> **基线**：Java `ee3571a`（缺口确认基线，2026-12-02 修复提交见 git log）；Python 17.8 补丁完成后（`models.py` RunContext / `session.py` _produce）。
+> **基线**：Java `ee3571a`（缺口确认基线）；修复提交 `1db654b`（2026-12-02，已推送 origin/main）；Python 17.8 补丁完成后（`models.py` RunContext / `session.py` _produce）。
 >
 > **权威依据**：`../taiyiflow-dev` 后端 `services/agent_loop/events.py` `_run_snapshot`（attach 权威态：run_status + 最新 checkpoint）。本提案不涉及协议、事件、REST 契约变更，只修正客户端快照观察的消费时序。
 
