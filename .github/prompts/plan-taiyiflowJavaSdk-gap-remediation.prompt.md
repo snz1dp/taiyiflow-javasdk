@@ -197,16 +197,25 @@
 | 编号 | 实际状态 | 证据 |
 |------|----------|------|
 | V1 | ✅ 已通过（2026-11-29） | R4 报告 CFG-1~3（默认 Flow 回退/媒体 Flow/上传限额） |
-| V2 | ◐ 部分通过 | R4 META-1~3 覆盖默认 Flow features 与首帧门控；**双 Flow 对照与 metadata 故障负例的真实环境验证仍待执行**（本地已有 R1.2 双层故障受限测试） |
+| V2 | ✅ 已通过（2026-12-02） | R4 META-1~3 + 残留验收 V2-1~6/4b（双 Flow=默认太乙智启 vs 857f0676 无特性；metadata/目录/首帧三层隔离；缓存稳定与 refresh；坏 flowId 404 显式报错且首帧准备 fail-closed 不全量开放）。注：无特性 Flow 为工具型 Flow，不能承载 agent run（后端 500 已用裸 REST 复现，非 SDK 缺陷），首帧断言以门控本身+默认 Flow 正对照为准。attach/resume 不漂移由 AI-2 13×2 覆盖 |
 | V3 | ✅ 已通过（2026-11-29） | R4 MEDIA-1~6（PNG/MP3/MP4/PDF 真实上传+真实理解 Flow） |
-| V4 | ◐ 部分通过 | R4 覆盖越界路径/图片走 document 拒绝负例；大文件边界、理解 Flow 失败、异步取消、断网场景待执行 |
+| V4 | ✅ 已通过（2026-12-02） | R4 越界/图片走 document 负例 + 残留验收 V4-1~6（101MB 超限/空文件/坏扩展名本地拒绝；损坏 PNG 真实上传后理解 Flow 真实失败显式报错 failed_stage=understanding；异步任务 300ms 取消 4.3s 内返回 task_cancelled；不可达端点 16ms 显式失败无重交）。修复 D-MEDIA-VALIDATION：本地预检与 /config 拉取裸异常逃逸工具边界，改为结构化 failed ToolResult（failed_stage=validation），补 2 项单测 |
 | V5 | ✅ 已通过（2026-11-29） | R4 BR-1~9（本地 Chromium 全流程+截图理解+安全负例）；worker 停止无残留由 R5 CT-7 覆盖 |
 | V6 | ✅ 已通过（2026-11-29） | R5 批次 1 CDP-1~9（外部标签隔离/存活/断连不重放/凭证脱敏） |
-| V7 | ◐ 部分通过 | R4 SEC-1~10 + BR-7/9 覆盖大部分负向矩阵；READONLY/CONFIRM 真实高危命令矩阵属 R5 批次 4 AJ-1~3 待执行 |
-| V8 | ◐ 部分通过 | R4 SK-1~6 覆盖来源供应/fetch/首帧/ZIP 与敏感文件拒绝；跨用户不共享、安装/更新/卸载审批闭环待执行 |
+| V7 | ✅ 已通过（2026-12-01） | R4 SEC-1~10 + BR-7/9 + R5 批次 4 AJ-1/2/3 真实高危命令矩阵 47/47（READONLY 白名单化/CONFIRM 审批/高危守卫 find/git alias 盲区/元数据地址阻断/日志脱敏），见 r5-boundary 报告批次 4 |
+| V8 | ✅ 已通过（2026-12-02） | R4 SK-1~6 + 残留验收 V8-1~12（CONFIRM 下 create/upload/delete 拒绝零副作用、批准生效；真实上传 user 作用域后 root 可见/test(100001) 不可见；跨用户删除 403；同名重传 id 稳定+新内容可见；安装/卸载/重装 upsert 记录闭环；平台包删除拒绝保留/批准移除）。修复 D-SKILL-UPLOAD：uploadArchive multipart 字段名 file→package_file（后端 422），补 SkillClientTest 契约单测。来源优先级/@全文/子任务限制由 SK-1~6 与 AI-4 覆盖 |
 | V9 | ✅ 已通过（2026-11-29，Podman 替代口径 D1） | R5 批次 2 CT-1~10 + D2 Chromium 变体；Docker 专有编排（Recreate 等）不在本机验收范围 |
 
-另：AH–AL 差距闭环真实验收（R5 批次 3–5）执行中——AH-1~3、AI-1 已通过（`acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md`），AI-2~4 与批次 4–5 待执行；TS 工具挂起链路 TS-1~8 已通过、TS-9 待 Dashserv 网关环境。**M4 发布门槛仍未整体通过**，残留项不得静默跳过。
+另：AH–AL 差距闭环真实验收（R5 批次 3–5）已于 2026-12-01 全部收口（`acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md`）；TS 工具挂起链路 TS-1~8 已通过、TS-9 待 Dashserv 网关环境。
+
+### R4 残留验收收口（2026-12-02）
+
+V2/V4/V8 残留项以 `R4ResidualVerify.java`（临时验收驱动，公共 SDK API 直连真实平台 7860）执行，三组 25/25 PASS（V2 7 项、V4 6 项、V8 12 项），日志与 summary 见 `/tmp/tyf_r5/b4/r4r-final-run.log`。期间发现并修复 2 个 SDK 缺陷：
+
+- **D-MEDIA-VALIDATION**：`MediaUnderstandingPlugin` 本地预检（超限/空文件/坏扩展名）与 `/config` 拉取的裸异常直接逃逸工具边界（`IllegalArgumentException`/`ConnectException`），不符合"失败提示明确、结构化 ToolResult"判据。修复：预检与 config 拉取纳入 `MediaOperationException` 守卫（failed_stage=validation），document 路径同步收口；补 `preUploadValidationFailuresAreStructuredToolErrors`、`unreachablePlatformReturnsStructuredErrorWithoutResubmit` 2 项单测。
+- **D-SKILL-UPLOAD**：`SkillClient.uploadArchive` multipart 文件字段名 `file` 与后端契约 `package_file` 不符（真实上传 422）。修复字段名并补 `SkillClientTest` 契约单测（断言 package_file 存在、file 不存在）。
+
+**V1–V9 全部通过，M4 发布门槛的 R4 部分收口**；跨 SDK 残留仅 AL-4 真实网关 401 矩阵与 TS-9 Dashserv 联调（均为待用户环境项，不属 R4 清单）。
 
 ---
 
@@ -229,7 +238,7 @@ graph TD
 - **M1（文档+覆盖）：已完成**。R1 全部落地，全仓测试无回归。
 - **M2（健壮性）：已完成**。R2 全部落地，pinning 有 JDK 25 实测结论，Playwright 可选化与缺失隔离验证通过。
 - **M3（边界诚信）：已完成**。R3 全部落地，ask_user/CLI-tunnel/cancel 边界在文档、日志与默认装配中显式化。
-- **M4（发布门槛）：待执行**。R4 V1–V9 仍需用户真实验收通过（或书面接受残留风险）。**M4 通过前 SDK 不标记可发布。**
+- **M4（发布门槛）：R4 清单已收口（2026-12-02）**。V1–V9 全部真实验收通过（V2/V4/V8 残留于 2026-12-02 以 25/25 PASS 收口，修复 D-MEDIA-VALIDATION、D-SKILL-UPLOAD 2 个缺陷；全仓 881 项回归通过）。是否标记"可发布"由用户最终确认；AL-4 真实网关 401 矩阵与 TS-9 Dashserv 联调为独立待环境项，不属 R4 清单。
 
 ---
 
