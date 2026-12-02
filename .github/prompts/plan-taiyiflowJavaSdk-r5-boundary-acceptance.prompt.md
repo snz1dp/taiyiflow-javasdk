@@ -1,6 +1,6 @@
 # R5 遗留边界验收计划：远程 CDP、容器形态与 AH–AL 真实验收
 
-> 状态：**执行中**（2026-11-29 起）——批次 2（AG 容器形态）已完成：`acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md`；批次 1（AD 远程 CDP）已完成：`acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md`；**批次 3（AH/AI）已全部通过**（AH-1~3、AI-1、AI-2、AI-3、AI-4；AI-2 于 2026-12-01 完成 attach→resume 全链路 + resume 对照各 13/13，修复 D-AI2-SNAPSHOT，原 D-AI2-ATTACH 定性撤销、提案维持观察项；AI-3 notification.v1 于 2026-12-01 通过 16/16（online/backlog/read），AI-4 取消契约同日通过 7/7 + 幂等/pending 对照，修复 SDK 缺陷 D-AI4-CANCEL（cancelled 确认改走协同 WS task.status，REST PATCH 被后端 schema 拒绝），全仓 841 项回归通过；进度与缺陷修复记录见 `acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md`）；**批次 4（AJ/AK）已全部通过**（2026-12-01：AJ-1/2/3 47/47、AJ-4 10/10、AK-1 16/16、AK-2 7/7、AK-3 12/12，修复 SDK 缺陷 D-AK3-RECONCILE（findCreated 对账只读 items，后端分页字段是 data）并补回归单测）；**批次 5（AL）SDK 侧完成**（AL-1/2/3/5 20/20，D4 授权临时配额验证收紧语义后已恢复 0；AL-4 文档审查通过、真实网关 401 矩阵待用户 Dashserv 环境）。决策点 D1–D4 已定案（见 §十一）。
+> 状态：**执行中**（2026-11-29 起）——批次 2（AG 容器形态）已完成：`acceptance-taiyiflowJavaSdk-r5-container-real-platform.prompt.md`；批次 1（AD 远程 CDP）已完成：`acceptance-taiyiflowJavaSdk-r5-remote-cdp.prompt.md`；**批次 3（AH/AI）已全部通过**（AH-1~3、AI-1、AI-2、AI-3、AI-4；AI-2 于 2026-12-01 完成 attach→resume 全链路 + resume 对照各 13/13，修复 D-AI2-SNAPSHOT，原 D-AI2-ATTACH 定性撤销、提案维持观察项；AI-3 notification.v1 于 2026-12-01 通过 16/16（online/backlog/read），AI-4 取消契约同日通过 7/7 + 幂等/pending 对照，修复 SDK 缺陷 D-AI4-CANCEL（cancelled 确认改走协同 WS task.status，REST PATCH 被后端 schema 拒绝），全仓 841 项回归通过；进度与缺陷修复记录见 `acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md`）；**批次 4（AJ/AK）已全部通过**（2026-12-01：AJ-1/2/3 47/47、AJ-4 10/10、AK-1 16/16、AK-2 7/7、AK-3 12/12，修复 SDK 缺陷 D-AK3-RECONCILE（findCreated 对账只读 items，后端分页字段是 data）并补回归单测）；**批次 5（AL）全部完成**（AL-1/2/3/5 20/20，D4 授权临时配额验证收紧语义后已恢复 0；AL-4 文档审查通过；**AL-4 真实网关 401 矩阵已于 2026-12-02 本机融合网关真实验收通过 15/15，夹具已清理，R5 待环境项清零**）。决策点 D1–D4 已定案（见 §十一）。
 > 上游：`plan-taiyiflowJavaSdk-capability-alignment.prompt.md` §五真实环境验收 1–9 项；R4 报告 `acceptance-taiyiflowJavaSdk-r4-real-platform.prompt.md`（AA/AB/AC/AF 已通过，41 项）。
 > 本计划覆盖 R4 明确遗留的边界：**Phase AD（远程 CDP）、Phase AG（Docker/worker 容器形态）、Phase AH–AL（差距闭环真实验收）**。
 > 原则不变：本地 mock/单测不能替代真实验收；未通过前相关阶段维持"真实验收待执行"；状态未知不重放副作用。
@@ -15,7 +15,7 @@
 | 平台 | `http://localhost:7860/api/v1` 可用（R4 同源）；SSO 令牌经 `get_sso_token` 获取；验收 Flow `cc0d4d2f-…`（client_type 需 desktop，R4 已证实 device 被拒） |
 | 派单入口 | 后端 `POST /api/v1/agents/client/collaborations`（创建协同任务并分发，需 principal_id + target_client_id/device_id）；`POST /client/primary-dispatch`（primary_cli 直达）；worker 侧经协同 WS `/api/v1/agents/client/websocket` 收 `task.dispatch`，重启后 `tasks.fetch_recent` 对账 |
 | worker 必填 SPI | `extensions.identity-validator` 为必填且不得空实现（`DigitalWorkerMain.instantiateRequired`）；容器验收需构建最小验收适配器 jar 挂 `/app/lib`（非产品代码，放 /tmp 验收目录） |
-| 网关（Dashserv） | 本机无 Dashserv 网关环境；AL 的网关身份矩阵项**只能文档审查 + 标注待用户环境**，不得伪造通过 |
+| 网关（Dashserv） | ~~本机无 Dashserv 网关环境~~ 2026-12-02 起本机融合网关（Dashserv 同源 consumer 管理面）可用；AL-4 真实 401 矩阵已真实验收通过（15/15），不得伪造通过的约束继续有效 |
 
 ## 二、批次划分与依赖
 
@@ -108,7 +108,7 @@ Harness 沿用 R4 模式（独立 Java 程序走 SDK 公开 API，`BrowserSettin
 | AL-1 | /config 配额消费：max_parallelism_subtask=0 时 run_subtask 不供应（需平台侧临时改配置，**若不可改则用真实值对照 + 标注 0 值待平台配合**） | 合并语义只收紧不放宽 |
 | AL-2 | 新键容忍：真实 /config 含 ontology 等新键不报错 | 解析容忍 |
 | AL-3 | 三层配置矩阵：Builder/yml/starter 同字段一致性抽查（client_type、shell 超时、subtask 限额） | 全矩阵一致 |
-| AL-4 | Dashserv 网关身份文档审查：deploy 文档与后端 gateway_dashserv_* 配置对照 | 文档不伪装支持；**真实网关 401 矩阵标注待用户环境** |
+| AL-4 | Dashserv 网关身份文档审查：deploy 文档与后端 gateway_dashserv_* 配置对照 | 文档不伪装支持；**真实网关 401 矩阵已于 2026-12-02 真实验收通过（15/15，本机融合网关，报告 §一之四）** |
 | AL-5 | REST 配套冒烟：health_check/version、quotas/credits、online-desktops | 真实响应与封装一致 |
 
 ## 九、风险与回退
@@ -116,7 +116,7 @@ Harness 沿用 R4 模式（独立 Java 程序走 SDK 公开 API，`BrowserSettin
 1. **Podman 替代 Docker 的口径**：OCI 构建/运行语义等价，但 §五.9 原文写"Docker"；验收报告将明确记录"以 Podman 5.6.0 执行，Docker 专有编排（Recreate 策略等）不在本机验收范围"。是否接受由用户确认。
 2. **VM 内构建网络**：首次构建需拉取 Maven 依赖与基础镜像；失败时回退方案为宿主机 `./mvnw package` 产物 + 仅 runtime 阶段的简化 Dockerfile（验收报告标注构建路径差异）。
 3. **平台配置修改权限**：AL-1 的 0 值配额、AI-3 的通知触发依赖平台侧操作；无权限时降级为"真实值对照 + 待平台配合"，不伪造。
-4. **网关项**：本机无 Dashserv，只做文档审查，真实 401 矩阵维持待用户环境。
+4. **网关项**：~~本机无 Dashserv，只做文档审查~~ 2026-12-02 已在本机融合网关完成真实 401 矩阵验收（15/15，报告 §一之四）。
 5. **副作用控制**：EchoTaskHandler 无业务副作用；所有派单使用 `r5-acceptance-` 前缀 workerId 与独立会话，不触碰既有业务任务；验收后清理容器、外部 Chromium 与临时目录。
 6. **失败即停**：任何用例失败先定位归类（SDK 缺陷/环境/用例预期），SDK 缺陷修复必须补对照单测 + `./mvnw install` 全量回归后重跑该批。
 

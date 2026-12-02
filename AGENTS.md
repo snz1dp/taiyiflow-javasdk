@@ -91,7 +91,7 @@ taiyiflow-javasdk/
 
 - `.github/prompts/plan-taiyiflowJavaSdk.prompt.md` — 初始规划（Phase A–F 已完成）
 - `.github/prompts/plan-taiyiflowJavaSdk-roadmap.prompt.md` — 后续运行时实施唯一权威总计划：协议纠偏、执行控制、数字人形态与运行时增强（Phase G–Z 已完成）
-- `.github/prompts/plan-taiyiflowJavaSdk-capability-alignment.prompt.md` — Electron 后台能力对齐独立计划：默认 Flow、Flow Metadata、媒体理解、浏览器与 SKILL 供应（Phase AA–AG SDK 侧完成；差距闭环 Phase AH–AL SDK 侧完成，决策点 10–16 已定案；**AA–AL 真实验收已于 2026-12-01 全部收口**，遗留待环境项仅 AL-4 真实网关 401 矩阵）
+- `.github/prompts/plan-taiyiflowJavaSdk-capability-alignment.prompt.md` — Electron 后台能力对齐独立计划：默认 Flow、Flow Metadata、媒体理解、浏览器与 SKILL 供应（Phase AA–AG SDK 侧完成；差距闭环 Phase AH–AL SDK 侧完成，决策点 10–16 已定案；**AA–AL 真实验收已于 2026-12-01 全部收口**，遗留待环境项 ~~AL-4 真实网关 401 矩阵~~ **已于 2026-12-02 真实验收收口（15/15，本机融合网关）**）
 - `.github/prompts/acceptance-taiyiflowJavaSdk-r4-real-platform.prompt.md` — R4 真实平台验收报告（2026-11-29）：41 项通过；修复 h2c 升级、上传契约、新工作区首写、message_id 伪造 4 个缺陷
 - `.github/prompts/acceptance-taiyiflowJavaSdk-r4-residual.prompt.md` — R4 残留验收报告（2026-12-02）：V2/V4/V8 三组 25/25 通过，**R4 V1–V9 全部收口**；修复 D-MEDIA-VALIDATION（媒体预检/config 裸异常逃逸工具边界）、D-SKILL-UPLOAD（uploadArchive 字段名 file→package_file）2 个缺陷，全仓 881 项回归通过
 - `.github/prompts/plan-taiyiflowJavaSdk-r5-boundary-acceptance.prompt.md` — R5 遗留边界验收计划（AD 远程 CDP / AG 容器形态 / AH–AL）：**批次 1–5 全部完成**（批次 3 AH/AI、批次 4 AJ/AK 于 2026-12-01 全过，批次 5 AL SDK 侧完成、AL-4 真实网关 401 矩阵待用户环境）；决策 D1–D4 已定案

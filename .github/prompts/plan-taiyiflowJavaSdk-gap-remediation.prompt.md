@@ -215,7 +215,7 @@ V2/V4/V8 残留项以 `R4ResidualVerify.java`（临时验收驱动，公共 SDK 
 - **D-MEDIA-VALIDATION**：`MediaUnderstandingPlugin` 本地预检（超限/空文件/坏扩展名）与 `/config` 拉取的裸异常直接逃逸工具边界（`IllegalArgumentException`/`ConnectException`），不符合"失败提示明确、结构化 ToolResult"判据。修复：预检与 config 拉取纳入 `MediaOperationException` 守卫（failed_stage=validation），document 路径同步收口；补 `preUploadValidationFailuresAreStructuredToolErrors`、`unreachablePlatformReturnsStructuredErrorWithoutResubmit` 2 项单测。
 - **D-SKILL-UPLOAD**：`SkillClient.uploadArchive` multipart 文件字段名 `file` 与后端契约 `package_file` 不符（真实上传 422）。修复字段名并补 `SkillClientTest` 契约单测（断言 package_file 存在、file 不存在）。
 
-**V1–V9 全部通过，M4 发布门槛的 R4 部分收口**；跨 SDK 残留仅 AL-4 真实网关 401 矩阵（待用户环境项，不属 R4 清单；TS-9 Dashserv 联调已于 2026-12-02 闭环）。
+**V1–V9 全部通过，M4 发布门槛的 R4 部分收口**；跨 SDK 残留 ~~AL-4 真实网关 401 矩阵~~ 已于 2026-12-02 本机融合网关真实验收收口（15/15，不属 R4 清单；TS-9 Dashserv 联调已于 2026-12-02 闭环）。
 
 ---
 
@@ -238,7 +238,7 @@ graph TD
 - **M1（文档+覆盖）：已完成**。R1 全部落地，全仓测试无回归。
 - **M2（健壮性）：已完成**。R2 全部落地，pinning 有 JDK 25 实测结论，Playwright 可选化与缺失隔离验证通过。
 - **M3（边界诚信）：已完成**。R3 全部落地，ask_user/CLI-tunnel/cancel 边界在文档、日志与默认装配中显式化。
-- **M4（发布门槛）：R4 清单已收口（2026-12-02）**。V1–V9 全部真实验收通过（V2/V4/V8 残留于 2026-12-02 以 25/25 PASS 收口，修复 D-MEDIA-VALIDATION、D-SKILL-UPLOAD 2 个缺陷；全仓 881 项回归通过）。是否标记"可发布"由用户最终确认；AL-4 真实网关 401 矩阵为独立待环境项，不属 R4 清单（TS-9 Dashserv 联调已于 2026-12-02 闭环）。
+- **M4（发布门槛）：R4 清单已收口（2026-12-02）**。V1–V9 全部真实验收通过（V2/V4/V8 残留于 2026-12-02 以 25/25 PASS 收口，修复 D-MEDIA-VALIDATION、D-SKILL-UPLOAD 2 个缺陷；全仓 881 项回归通过）。是否标记"可发布"由用户最终确认；AL-4 真实网关 401 矩阵已于 2026-12-02 本机融合网关真实验收收口（15/15，独立项不属 R4 清单；TS-9 Dashserv 联调已于 2026-12-02 闭环）。
 
 ---
 

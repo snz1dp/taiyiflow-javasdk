@@ -3,7 +3,7 @@
 > 状态：**批次 3/4/5 SDK 侧全部完成**（2026-11-29 起，2026-12-01 批次 4/5 收口）
 > 前置：批次 1（AD 远程 CDP）与批次 2（AG 容器形态）已各自出报告并通过。
 > 本报告按计划 §十 要求逐项记录"通过/失败/待环境"三态；本地单测通过不计入真实验收。
-> 待环境项：AL-4 真实网关 401 矩阵（需用户 Dashserv 网关环境）。TS-9 网关回填联调已于 2026-12-02 闭环（8/8 PASS×2 轮，见工具挂起计划补记）。
+> 待环境项：~~AL-4 真实网关 401 矩阵~~ **已于 2026-12-02 在本机融合网关（Dashserv 同源 consumer 夹具）真实验收通过（15/15 PASS，见 §一之四）**。TS-9 网关回填联调已于 2026-12-02 闭环（8/8 PASS×2 轮，见工具挂起计划补记）。
 
 ## 一、批次 3 进度总览
 
@@ -36,8 +36,46 @@
 | AL-1 /config 配额消费 | ✅ 通过 | `/tmp/tyf_r5/b4/al-run7.log`（TOTAL 20 PASS 20，与 AL-2/3/5 同驱动）。真实 `/config max_parallelism_subtask=0` → `createSubtaskOrchestrator` 返回 null（run_subtask 不供应）；D4 授权临时改 2：local=4/server=2 → 2（只收紧）、local=1/server=2 → 1（不放宽）；验后已恢复 0 并复核 |
 | AL-2 新键容忍 | ✅ 通过 | 同上；真实 /config 55 键含 `ontology=true` 等新键解析无错，default_flow_id/stream_protocol/client_max_session_concurrency 均正确落值 |
 | AL-3 三层配置矩阵 | ✅ 通过 | 同上；Builder / worker.yml（WorkerConfigLoader→DigitalWorkerMain.build）/ starter（真实 Spring ApplicationContextRunner 装配 DigitalWorkerAutoConfiguration）三层同值对照：clientType=desktop、shellCommandTimeout=PT45S、subtaskMaxTasks=8、subtaskMaxParallelism=2、subtaskTimeout=PT30M 全矩阵一致 |
-| AL-4 Dashserv 网关身份文档审查 | ✅ 文档审查通过；真实 401 矩阵**待用户环境** | `docs/deployment.md` §经 Dashserv 网关接入 与后端逐项对照一致：`gateway_dashserv_api_url/access_algorithm/token/private_key/token_expires` 默认值（settings/base.py:311-323）、consumer 校验链（enabled=true + app_code 非空 → 服务账号四级校验，dashserv_util.py:182-195）、缓存 60s 含负缓存（CONSUMER_CACHE_TTL_SECONDS=60）、管理接口超时 5s（REQUEST_TIMEOUT_SECONDS=5）。文档不伪装支持（明确 SDK 不伪造身份、网关不可达非 401 按连接失败退避）。真实网关 401 矩阵需用户 Dashserv 环境，标注待环境 |
+| AL-4 Dashserv 网关身份文档审查 | ✅ 文档审查通过；真实 401 矩阵**已于 2026-12-02 真实验收通过（15/15，见 §一之四）** | `docs/deployment.md` §经 Dashserv 网关接入 与后端逐项对照一致：`gateway_dashserv_api_url/access_algorithm/token/private_key/token_expires` 默认值（settings/base.py:311-323）、consumer 校验链（enabled=true + app_code 非空 → 服务账号四级校验，dashserv_util.py:182-195）、缓存 60s 含负缓存（CONSUMER_CACHE_TTL_SECONDS=60）、管理接口超时 5s（REQUEST_TIMEOUT_SECONDS=5）。文档不伪装支持（明确 SDK 不伪造身份、网关不可达非 401 按连接失败退避） |
 | AL-5 REST 配套冒烟 | ✅ 通过 | 同 al-run7.log；health/health_check（storage/chat/db 全 ok）/version（1.2.0）/quotas usage（unlimited）/credits balance（accounts 结构）/online-desktops（online=true）真实响应与封装一致 |
+
+## 一之四、AL-4 真实网关 401 矩阵（2026-12-02，本机融合网关真实验收）
+
+**环境**：本机融合网关（gvproxy :80 → backend JWT 路由 `/taiyi/backend/api`，Dashserv 管理面 :9088）+ 真实后端 :7860 + XEAI :8585。consumer 夹具经网关 admin API 真实创建（RS256 公钥登记、app_code 绑定），全部探针经 SDK 公共客户端 `ExternalToolResultClient` 走真实网关 JWT 路由，无 mock。
+
+**夹具**（用户授权"全部创建并事后清理"）：
+- consumer：`tyfal4a`（app_code=taiyicomposer，真实平台应用正向基线）、`tyfal4b`（app_code=tyfal4app，主探针）、`tyfal4c`（无 app_code）、`tyfal4u`（用户通道对照）；
+- 平台应用 `tyfal4app`（AL-4临时应用）+ XEAI function/user + 本地服务账号 `tyfal4app`。
+
+**矩阵结果（最终轮 `/tmp/tyf_ts/logs/al4-real-full-r4.log`，15/15 PASS）**：
+
+| 用例 | 分支 | 期望 | 实测 |
+|---|---|---|---|
+| AL4-M1 | 不存在 consumer 的 iss | 网关传输层 401 | ✅ 401（jwtauth 拒绝） |
+| AL4-M2 | consumer 无 app_code | 后端 401 | ✅ 401 服务账号或关联应用无效 |
+| AL4-M3 | 本地 user.is_active=false | 后端 401 | ✅ 401（四级校验第 1 级） |
+| AL4-M4 | XEAI function 禁用 | 后端 401 | ✅ 401（第 2 级） |
+| AL4-M5 | 平台 app 禁用 | 后端 401 | ✅ 401（第 3 级） |
+| AL4-M6 | XEAI 服务账号 user 禁用 | 后端 401 | ✅ 401（第 4 级） |
+| AL4-M7 | 全部恢复 | 鉴权通过 404 tool_call_not_found | ✅ 404 |
+| AL4-M7b | taiyicomposer 真实应用正向基线（tyfal4a） | 404 | ✅ 404（正向链路不依赖临时夹具） |
+| AL4-M8a | consumer 网关禁用（svc 通道） | 传输层 401 | ✅ 401（网关缓存传播 ≤30s，实测即时） |
+| AL4-M8b | consumer 网关禁用（token 通道） | 传输层 401 | ✅ 401 |
+| AL4-M9 | 真实挂起调用 + 错误 result_token | 401 result_token_invalid | ✅ 401/result_token_invalid（真实 SUSPEND→冻结→错误令牌拒绝→正确令牌回填 ready→resume DONE） |
+| AL4-M10a | 预热正缓存 | 404 | ✅ 404 |
+| AL4-M10b | 60s 窗口内改 app_code（旧身份缓存） | 401（旧身份 app 已禁用） | ✅ 401 |
+| AL4-M10c | ≥65s 后（新身份生效） | 404 | ✅ 404（TTLCache 60s 实测吻合） |
+| AL4-M11 | 无凭证 fail-fast | IllegalStateException 零网络 | ✅ svc/token 双通道 fail-fast |
+
+**过程记录**：
+- r1 轮 M3–M6 误报 FAIL：前序运行遗留 consumer 缓存（app_code 已切走）导致探针解析到旧身份、未命中 tyfal4app 开关。属**夹具时序问题非产品缺陷**；修复为全矩阵前置 65s 缓存沉降 + m10 恢复后 65s 沉降，r3 轮 13/13 全过。
+- r2 轮部分 admin 操作因 SSO 令牌过期返回 401（管理面问题非被测链路）；admin 助手改为 fail-fast 抛错防止静默漏开关，刷新令牌后 r3/r4 全过。
+- M9 需真实挂起调用（错误令牌打到不存在调用只会 404），经真实会话 SUSPEND 冻结后验证；正确令牌回填后会话 resume→DONE，无残留 waiting 夹具。
+- 后端四级校验顺序与 `services/auth/utils.py::_resolve_service_account` 逐行对照一致；60s TTL 与 `dashserv_util.py CONSUMER_CACHE_TTL_SECONDS=60` 一致。
+
+**清理（已全部完成并复核）**：4 个 consumer 禁用后删除（admin GET 404）；XEAI function/user 删除（GET 404）；本地服务账号删除；临时应用先禁用再删除（app 表 0 行；删除时遇 appuser manager 行外键阻塞，删除该夹具行后成功）。TS 夹具 tyfsvc/tyfsvc2 保留未动。
+
+**结论**：AL-4 真实网关 401 矩阵收口，R5 全部待环境项清零。SDK 零改动（本轮未发现 SDK 缺陷）。
 
 ## 二、缺陷修复记录
 
