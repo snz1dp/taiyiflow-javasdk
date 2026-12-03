@@ -264,17 +264,29 @@ public record WorkerConfig(
             String tokenSecret,
             String deviceId,
             Path credentialFile,
-            Path keyFile) {
+            Path keyFile,
+            String principalCredentialSecret) {
+
+        /** Source-compatible constructor for callers predating auth.principal-credential-secret. */
+        public Auth(AuthType type, String tokenSecret, String deviceId, Path credentialFile, Path keyFile) {
+            this(type, tokenSecret, deviceId, credentialFile, keyFile, null);
+        }
     }
 
     public record Identity(
             String workerId,
             String displayName,
             WorkerRole role,
-            List<String> abilities) {
+            List<String> abilities,
+            String principalId) {
         public Identity {
             role = role == null ? WorkerRole.COLLABORATION_WORKER : role;
             abilities = abilities == null ? List.of() : List.copyOf(abilities);
+        }
+
+        /** Source-compatible constructor for callers predating identity.principal-id. */
+        public Identity(String workerId, String displayName, WorkerRole role, List<String> abilities) {
+            this(workerId, displayName, role, abilities, null);
         }
     }
 

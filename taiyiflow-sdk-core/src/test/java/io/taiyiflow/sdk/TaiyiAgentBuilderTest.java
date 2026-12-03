@@ -46,6 +46,55 @@ class TaiyiAgentBuilderTest {
     }
 
     @Test
+    void principalDefaultsAndLazySupplierFollowPrecedence() {
+        AtomicReference<String> lazy = new AtomicReference<>();
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl("http://localhost:8080")
+                .apiKey("key")
+                .flowId("flow-1")
+                .actorPrincipalId("actor-static")
+                .principalIdSupplier(lazy::get)
+                .build();
+        try {
+            // No static principal, supplier still null → field stays unset.
+            var before = new io.taiyiflow.sdk.transport.envelope.ChatRequest("hi", "s");
+            agent.applyRequestDefaults(before);
+            assertNull(before.getPrincipalId());
+            assertEquals("actor-static", before.getActorPrincipalId());
+
+            // Supplier value is read lazily per request.
+            lazy.set("principal-ready");
+            var after = new io.taiyiflow.sdk.transport.envelope.ChatRequest("hi", "s");
+            agent.applyRequestDefaults(after);
+            assertEquals("principal-ready", after.getPrincipalId());
+
+            // Explicit per-request value wins over the supplier.
+            var explicit = new io.taiyiflow.sdk.transport.envelope.ChatRequest("hi", "s");
+            explicit.setPrincipalId("principal-explicit");
+            agent.applyRequestDefaults(explicit);
+            assertEquals("principal-explicit", explicit.getPrincipalId());
+        } finally {
+            agent.shutdown();
+        }
+
+        // Static principal default wins over the supplier (RequestDefaults precedence).
+        TaiyiAgent pinned = TaiyiAgent.builder()
+                .baseUrl("http://localhost:8080")
+                .apiKey("key")
+                .flowId("flow-1")
+                .principalId("principal-static")
+                .principalIdSupplier(() -> "principal-lazy")
+                .build();
+        try {
+            var request = new io.taiyiflow.sdk.transport.envelope.ChatRequest("hi", "s");
+            pinned.applyRequestDefaults(request);
+            assertEquals("principal-static", request.getPrincipalId());
+        } finally {
+            pinned.shutdown();
+        }
+    }
+
+    @Test
     void missingBaseUrlThrows() {
         assertThrows(IllegalArgumentException.class, () ->
                 TaiyiAgent.builder().apiKey("k").flowId("f").build());

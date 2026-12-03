@@ -38,6 +38,13 @@ public class CollaborationPlugin {
     public static final String ROLE_COLLABORATION_WORKER = "collaboration_worker";
     public static final String ROLE_PRIMARY_CLI = "primary_cli";
 
+    /** Human desktop terminal principal (persistentToken form); backend rejects assistant/agentbot self-reports. */
+    public static final String CLIENT_TYPE_TEXT = "text";
+    /** Service-account agent principal; default for apiKey/jwt gateway backend authentication (D4). */
+    public static final String CLIENT_TYPE_AGENTBOT = "agentbot";
+    /** Assistant principal; default when a tyac- principal credential is present (backend adjudicates by credential). */
+    public static final String CLIENT_TYPE_ASSISTANT = "assistant";
+
     private static final Logger log = LoggerFactory.getLogger(CollaborationPlugin.class);
     private static final ObjectMapper mapper = new ObjectMapper();
     private static final long HEARTBEAT_INTERVAL_MS = 30_000;
@@ -95,6 +102,11 @@ public class CollaborationPlugin {
             }));
     private final Map<String, Integer> checkpointVersions = new ConcurrentHashMap<>();
     private volatile String sessionId = "";
+    // PN-B: handshake client-type self-report. Default "text" keeps the standalone-plugin
+    // behavior unchanged; DigitalWorker overrides per auth form (D4).
+    private volatile String clientType = CLIENT_TYPE_TEXT;
+    // PN-B: principal_id from connection.ready; null until the platform confirms the principal.
+    private volatile String principalId;
     private volatile long lastInboundNanos = System.nanoTime();
     private volatile long expectedHeartbeatNanos;
     private volatile int reconnectAttempts;
@@ -220,6 +232,29 @@ public class CollaborationPlugin {
     public CollaborationPlugin onOriginAvailable(Consumer<JsonNode> handler) {
         this.originAvailableHandler = handler;
         return this;
+    }
+
+    /**
+     * Handshake client-type self-report (PN-B, decision D4). Must be configured before start.
+     * The backend adjudicates the actual principal: tyac- credentials override the self-report;
+     * service accounts (apiKey/jwt via gateway) resolve to agentbot even without a self-report;
+     * human accounts (persistentToken) must stay "text" — self-reporting assistant/agentbot
+     * without a credential is rejected by the backend (credential_required).
+     */
+    public CollaborationPlugin clientType(String value) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("clientType must not be blank");
+        }
+        if (running.get()) {
+            throw new IllegalStateException("clientType must be configured before start");
+        }
+        this.clientType = value;
+        return this;
+    }
+
+    /** Principal confirmed by connection.ready; null before the first ready frame. */
+    public String principalId() {
+        return principalId;
     }
 
     public CollaborationPlugin activityTimeouts(Duration heartbeatInterval, Duration inboundSilenceTimeout) {
@@ -567,7 +602,7 @@ public class CollaborationPlugin {
         }
         query.put("connection-role", role);
         query.put("device-type", "java");
-        query.put("client-type", "text");
+        query.put("client-type", clientType);
         if (!isBlank(instanceId)) {
             query.put("instance-id", instanceId);
         }
@@ -697,6 +732,12 @@ public class CollaborationPlugin {
         connected.set(true);
         reconnectAttempts = 0;
         lastInboundNanos = System.nanoTime();
+        // PN-B: the platform confirms the resolved principal in connection.ready
+        // (client/service.py:644-657). Absent field keeps the previous value (older backends).
+        String readyPrincipalId = payload.path("principal_id").asText(null);
+        if (readyPrincipalId != null && !readyPrincipalId.isBlank()) {
+            principalId = readyPrincipalId;
+        }
         log.info("Collaboration connection ready for client {}", payload.path("client_id").asText(clientId));
         if (!sessionId.isBlank()) {
             sendSessionUpdate(sessionId);

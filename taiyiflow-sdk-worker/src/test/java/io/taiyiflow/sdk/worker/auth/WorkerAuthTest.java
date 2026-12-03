@@ -213,6 +213,87 @@ class WorkerAuthTest {
         assertEquals("static-api-key", auth.accessToken());
     }
 
+    @Test
+    void principalCredentialOverlayValidatesPrefixWithoutEchoingMaterial() {
+        String badCredential = "sk-not-a-principal-credential";
+        IllegalArgumentException wrongPrefix = assertThrows(IllegalArgumentException.class,
+                () -> WorkerAuth.apiKey("key").withPrincipalCredential(badCredential));
+        assertFalse(wrongPrefix.getMessage().contains(badCredential));
+        assertTrue(wrongPrefix.getMessage().contains("tyac-"));
+
+        IllegalArgumentException blank = assertThrows(IllegalArgumentException.class,
+                () -> WorkerAuth.apiKey("key").withPrincipalCredential(" "));
+        assertFalse(blank.getMessage().contains("tyac-secret"));
+        assertThrows(IllegalArgumentException.class,
+                () -> WorkerAuth.apiKey("key").withPrincipalCredential("tyac-"));
+        assertThrows(IllegalArgumentException.class,
+                () -> WorkerAuth.apiKey("key").withPrincipalCredential(null));
+    }
+
+    @Test
+    void principalCredentialOverlayKeepsGatewayAuthSemantics() throws Exception {
+        String credential = "tyac-secret-material";
+        WorkerAuth overlay = WorkerAuth.apiKey("static-api-key").withPrincipalCredential(credential);
+
+        assertEquals("static-api-key", overlay.accessToken());
+        assertEquals(credential, overlay.principalCredential());
+        assertEquals(Map.of("X-Taiyi-Principal-Credential", credential), overlay.principalCredentialHeaders());
+        assertFalse(overlay.humanAccount());
+        assertNull(overlay.deviceId());
+        // Static gateway form: no refresh, no retry — identical to the bare form.
+        assertFalse(overlay.refreshAfterUnauthorized(overlay.generation()));
+        AtomicInteger attempts = new AtomicInteger();
+        assertThrows(RestClient.RestException.class, () -> overlay.executeWithRetry(() -> {
+            attempts.incrementAndGet();
+            throw new RestClient.RestException(401, "unauthorized");
+        }));
+        assertEquals(1, attempts.get());
+        // toString must not leak credential material.
+        assertFalse(overlay.toString().contains(credential));
+    }
+
+    @Test
+    void principalCredentialOverlayDelegatesPersistentRefreshAndGeneration() throws Exception {
+        String credential = "tyac-secret-material";
+        WorkerAuth overlay = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store)
+                .withPrincipalCredential(credential);
+
+        overlay.authenticate(baseUrl);
+        assertEquals("access-1", overlay.accessToken());
+        assertEquals("device-1", overlay.deviceId());
+        assertTrue(overlay.humanAccount());
+        assertEquals(credential, overlay.principalCredential());
+
+        long oldGeneration = overlay.generation();
+        assertTrue(overlay.refreshAfterUnauthorized(oldGeneration));
+        assertEquals("access-2", overlay.accessToken());
+        // Generation tracking must observe the delegate, not a detached overlay counter.
+        assertTrue(overlay.generation() > oldGeneration);
+        assertTrue(overlay.refreshAfterUnauthorized(oldGeneration));
+        assertEquals(2, ssoCalls.get(), "An old generation must not exchange again through the overlay");
+
+        // 401 retry coordination flows through the delegate.
+        AtomicInteger attempts = new AtomicInteger();
+        String result = overlay.executeWithRetry(() -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new RestClient.RestException(401, "unauthorized");
+            }
+            return overlay.accessToken();
+        });
+        assertEquals("access-3", result);
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void bareAuthFormsCarryNoPrincipalCredential() {
+        assertNull(WorkerAuth.apiKey("key").principalCredential());
+        assertNull(WorkerAuth.jwt("jwt").principalCredential());
+        assertNull(WorkerAuth.persistentToken("token", "device", store).principalCredential());
+        assertTrue(WorkerAuth.apiKey("key").principalCredentialHeaders().isEmpty());
+        assertFalse(WorkerAuth.apiKey("key").humanAccount());
+        assertTrue(WorkerAuth.persistentToken("token", "device", store).humanAccount());
+    }
+
     private void assertSanitized(Exception exception) {
         String message = exception.getMessage();
         assertNotNull(message);

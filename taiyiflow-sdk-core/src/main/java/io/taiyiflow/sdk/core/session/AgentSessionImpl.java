@@ -177,7 +177,7 @@ public class AgentSessionImpl implements AgentSession {
             agent.getSessionManager().checkExecutionConcurrency(agent, this);
             try {
                 request.setSessionId(sessionId);
-                agent.getRequestDefaults().applyTo(request);
+                agent.applyRequestDefaults(request);
                 if (agent.getFlowAdapter() != null) {
                     agent.getFlowAdapter().customize(request);
                 }
@@ -336,7 +336,7 @@ public class AgentSessionImpl implements AgentSession {
         request.setClientMcpServers(runContext.getClientMcpServers());
         request.setRequestedSkillNames(runContext.getSkillSupply().requestedSkillNames());
         request.setClientSkillPackages(runContext.getSkillSupply().packages());
-        agent.getRequestDefaults().applyTo(request);
+        agent.applyRequestDefaults(request);
         if (agent.getFlowAdapter() != null) {
             agent.getFlowAdapter().customize(request);
         }
@@ -1489,7 +1489,7 @@ public class AgentSessionImpl implements AgentSession {
         request.setClientMcpServers(runContext.getClientMcpServers());
         request.setRequestedSkillNames(runContext.getSkillSupply().requestedSkillNames());
         request.setClientSkillPackages(runContext.getSkillSupply().packages());
-        agent.getRequestDefaults().applyTo(request);
+        agent.applyRequestDefaults(request);
         if (agent.getFlowAdapter() != null) {
             agent.getFlowAdapter().customize(request);
         }

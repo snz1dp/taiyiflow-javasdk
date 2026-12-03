@@ -6,12 +6,19 @@ base-url: http://taiyiflow-platform:8080
 auth:
   type: API_KEY
   token-secret: TAIYIFLOW_API_KEY
+  # Optional tyac- principal credential overlay (PN-B): gateway credential stays in
+  # Authorization Bearer; the tyac- credential travels in X-Taiyi-Principal-Credential.
+  # Secret indirection only — inline credential values are rejected (D1=A).
+  # principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL
 identity:
   worker-id: backend-worker-1
   display-name: Backend Digital Worker
   role: COLLABORATION_WORKER
   # Declare only abilities implemented by the configured task handler or extensions.
   abilities: []
+  # Optional explicit session-ownership principal; default follows the auth form
+  # (tyac-/service-account: connection.ready principal_id; persistentToken: none).
+  # principal-id: <principal-uuid>
 workspace: /var/lib/taiyiflow/worker
 state-dir: /var/lib/taiyiflow/runtime-state
 outbox:

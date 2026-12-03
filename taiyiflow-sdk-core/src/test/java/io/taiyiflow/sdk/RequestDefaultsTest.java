@@ -95,6 +95,68 @@ class RequestDefaultsTest {
     }
 
     @Test
+    void principalDefaultsFillUnsetFieldsAndExplicitValuesWin() throws Exception {
+        ChatRequest unset = new ChatRequest("hi", "s");
+        RequestDefaults.builder()
+                .principalId("principal-default")
+                .actorPrincipalId("actor-default")
+                .build()
+                .applyTo(unset);
+        assertEquals("principal-default", unset.getPrincipalId());
+        assertEquals("actor-default", unset.getActorPrincipalId());
+        String json = MAPPER.writeValueAsString(unset);
+        assertTrue(json.contains("\"principal_id\":\"principal-default\""));
+        assertTrue(json.contains("\"actor_principal_id\":\"actor-default\""));
+
+        ChatRequest explicit = new ChatRequest("hi", "s");
+        explicit.setPrincipalId("principal-explicit");
+        explicit.setActorPrincipalId("actor-explicit");
+        RequestDefaults.builder()
+                .principalId("principal-default")
+                .actorPrincipalId("actor-default")
+                .build()
+                .applyTo(explicit);
+        assertEquals("principal-explicit", explicit.getPrincipalId());
+        assertEquals("actor-explicit", explicit.getActorPrincipalId());
+
+        // Unset defaults keep the fields omitted from the wire format.
+        ChatRequest bare = new ChatRequest("hi", "s");
+        RequestDefaults.defaults().applyTo(bare);
+        assertNull(bare.getPrincipalId());
+        assertNull(bare.getActorPrincipalId());
+        assertFalse(MAPPER.writeValueAsString(bare).contains("principal_id"));
+    }
+
+    @Test
+    void toBuilderRoundTripsAllDefaults() throws Exception {
+        RequestDefaults original = RequestDefaults.builder()
+                .requestType("agent")
+                .model("qwen-max")
+                .reasoning(true)
+                .autoLoopEnabled(true)
+                .autoLoopMaxRounds(5)
+                .imageGeneration(RequestDefaults.ImageGeneration.OFF)
+                .groupId("group-1")
+                .relationSessions(List.of("a"))
+                .longTermMemoryEnabled(true)
+                .principalId("principal-1")
+                .actorPrincipalId("actor-1")
+                .build();
+        RequestDefaults copy = original.toBuilder().principalId("principal-2").build();
+        assertEquals("principal-2", copy.getPrincipalId());
+        assertEquals("actor-1", copy.getActorPrincipalId());
+        assertEquals("agent", copy.getRequestType());
+        assertEquals("qwen-max", copy.getModel());
+        assertEquals(Boolean.TRUE, copy.getReasoning());
+        assertTrue(copy.isAutoLoopEnabled());
+        assertEquals(5, copy.getAutoLoopMaxRounds());
+        assertEquals(RequestDefaults.ImageGeneration.OFF, copy.getImageGeneration());
+        assertEquals("group-1", copy.getGroupId());
+        assertEquals(List.of("a"), copy.getRelationSessions());
+        assertEquals(Boolean.TRUE, copy.getLongTermMemoryEnabled());
+    }
+
+    @Test
     void knowledgeNodesAreDefensivelyCopied() throws Exception {
         var scopes = MAPPER.readTree("[\"k1\"]");
         RequestDefaults defaults = RequestDefaults.builder().knowledgeScopes(scopes).build();

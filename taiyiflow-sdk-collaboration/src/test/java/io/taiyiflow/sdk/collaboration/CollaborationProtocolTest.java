@@ -293,6 +293,63 @@ class CollaborationProtocolTest {
     }
 
     @Test
+    void handshakeClientTypeDefaultsToTextAndAcceptsOverride() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        assertTrue(plugin.buildWebSocketUrl().contains("client-type=text"));
+
+        plugin.clientType(CollaborationPlugin.CLIENT_TYPE_ASSISTANT);
+        assertTrue(plugin.buildWebSocketUrl().contains("client-type=assistant"));
+        plugin.clientType(CollaborationPlugin.CLIENT_TYPE_AGENTBOT);
+        assertTrue(plugin.buildWebSocketUrl().contains("client-type=agentbot"));
+
+        assertThrows(IllegalArgumentException.class, () -> plugin.clientType(" "));
+        assertThrows(IllegalArgumentException.class, () -> plugin.clientType(null));
+    }
+
+    @Test
+    void clientTypeMustBeConfiguredBeforeStart() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.start();
+        try {
+            assertThrows(IllegalStateException.class,
+                    () -> plugin.clientType(CollaborationPlugin.CLIENT_TYPE_ASSISTANT));
+        } finally {
+            plugin.stop();
+        }
+    }
+
+    @Test
+    void connectionReadyExposesPrincipalId() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        org.junit.jupiter.api.Assertions.assertNull(plugin.principalId());
+
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"connection.ready","payload":{"client_id":"client-1","principal_id":"principal-1"}}
+                """);
+        assertEquals("principal-1", plugin.principalId());
+
+        // Older backends without principal_id keep the last confirmed value.
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"connection.ready","payload":{"client_id":"client-1"}}
+                """);
+        assertEquals("principal-1", plugin.principalId());
+    }
+
+    @Test
+    void principalCredentialHeaderRidesHandshakeWithoutTouchingAuthorization() {
+        CollaborationPlugin plugin = new CollaborationPlugin(
+                "http://localhost", () -> "gateway-token", CollaborationPlugin.ROLE_COLLABORATION_WORKER,
+                "client-1", "device-1", null,
+                Map.of("X-Taiyi-Principal-Credential", "tyac-secret"));
+        java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        plugin.applyHandshakeHeaders(recordingWsBuilder(headers));
+        assertEquals("Bearer gateway-token", headers.get("Authorization"));
+        assertEquals("tyac-secret", headers.get("X-Taiyi-Principal-Credential"));
+        // Credential never travels in the URL.
+        assertFalse(plugin.buildWebSocketUrl().contains("tyac-secret"));
+    }
+
+    @Test
     void workerHandshakeDeclaresNotificationCapability() {
         RecordingPlugin worker = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
         assertTrue(worker.buildWebSocketUrl().contains("notification.v1"));

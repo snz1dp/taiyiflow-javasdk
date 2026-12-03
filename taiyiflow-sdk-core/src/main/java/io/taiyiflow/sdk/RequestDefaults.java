@@ -36,6 +36,8 @@ public final class RequestDefaults {
     private final String clientContextDir;
     private final Boolean longTermMemoryEnabled;
     private final Boolean crossSessionMemoryEnabled;
+    private final String principalId;
+    private final String actorPrincipalId;
 
     private RequestDefaults(Builder builder) {
         this.requestType = builder.requestType;
@@ -56,6 +58,8 @@ public final class RequestDefaults {
         this.clientContextDir = builder.clientContextDir;
         this.longTermMemoryEnabled = builder.longTermMemoryEnabled;
         this.crossSessionMemoryEnabled = builder.crossSessionMemoryEnabled;
+        this.principalId = builder.principalId;
+        this.actorPrincipalId = builder.actorPrincipalId;
     }
 
     public static RequestDefaults defaults() {
@@ -123,6 +127,38 @@ public final class RequestDefaults {
         if (request.getCrossSessionMemoryEnabled() == null && crossSessionMemoryEnabled != null) {
             request.setCrossSessionMemoryEnabled(crossSessionMemoryEnabled);
         }
+        if (request.getPrincipalId() == null && principalId != null) {
+            request.setPrincipalId(principalId);
+        }
+        if (request.getActorPrincipalId() == null && actorPrincipalId != null) {
+            request.setActorPrincipalId(actorPrincipalId);
+        }
+    }
+
+    /** Copy builder pre-populated with these defaults (used by TaiyiAgent.Builder overlays). */
+    public Builder toBuilder() {
+        Builder builder = new Builder()
+                .inputType(inputType)
+                .outputType(outputType)
+                .model(model)
+                .reasoning(reasoning)
+                .internetSearch(internetSearch)
+                .knowledgeScopes(knowledgeScopes)
+                .knowledgeDocs(knowledgeDocs)
+                .autoLoopEnabled(autoLoopEnabled)
+                .autoLoopMaxRounds(autoLoopMaxRounds)
+                .imageGeneration(imageGeneration)
+                .groupId(groupId)
+                .relationSessions(relationSessions)
+                .agentAppId(agentAppId)
+                .agentAppOwnerId(agentAppOwnerId)
+                .clientContextDir(clientContextDir)
+                .longTermMemoryEnabled(longTermMemoryEnabled)
+                .crossSessionMemoryEnabled(crossSessionMemoryEnabled)
+                .principalId(principalId)
+                .actorPrincipalId(actorPrincipalId);
+        builder.requestType = requestType;
+        return builder;
     }
 
     public String getRequestType() {
@@ -197,6 +233,14 @@ public final class RequestDefaults {
         return crossSessionMemoryEnabled;
     }
 
+    public String getPrincipalId() {
+        return principalId;
+    }
+
+    public String getActorPrincipalId() {
+        return actorPrincipalId;
+    }
+
     public static final class Builder {
         private String requestType;
         private String inputType = "chat";
@@ -216,6 +260,8 @@ public final class RequestDefaults {
         private String clientContextDir;
         private Boolean longTermMemoryEnabled;
         private Boolean crossSessionMemoryEnabled;
+        private String principalId;
+        private String actorPrincipalId;
 
         public Builder requestType(String requestType) {
             this.requestType = requestType;
@@ -325,6 +371,18 @@ public final class RequestDefaults {
 
         public Builder crossSessionMemoryEnabled(Boolean crossSessionMemoryEnabled) {
             this.crossSessionMemoryEnabled = crossSessionMemoryEnabled;
+            return this;
+        }
+
+        /** Session-ownership principal default (first-frame principal_id, PN-B). */
+        public Builder principalId(String principalId) {
+            this.principalId = principalId;
+            return this;
+        }
+
+        /** Acting-principal default (first-frame actor_principal_id, PN-B). */
+        public Builder actorPrincipalId(String actorPrincipalId) {
+            this.actorPrincipalId = actorPrincipalId;
             return this;
         }
 

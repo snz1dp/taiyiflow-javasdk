@@ -21,6 +21,20 @@ public abstract class WorkerAuth {
 
     private static final Duration AUTHENTICATION_TIMEOUT = Duration.ofSeconds(10);
 
+    /**
+     * Principal credential prefix, mirrored from backend AGENT_PRINCIPAL_TOKEN_PREFIX
+     * (services/database/models/agent_app/utils.py). Compared case-insensitively,
+     * matching the backend's lowercase normalization.
+     */
+    public static final String PRINCIPAL_CREDENTIAL_PREFIX = "tyac-";
+
+    /**
+     * Independent header carrying the tyac- principal credential alongside the gateway
+     * Bearer credential. Backend consumption point: auth/utils.py extract_principal_credential
+     * (C-4① verified against the real gateway, 17/17 PASS). Never travels in the URL query.
+     */
+    public static final String PRINCIPAL_CREDENTIAL_HEADER = "X-Taiyi-Principal-Credential";
+
     private final Object refreshMonitor = new Object();
     private volatile long generation;
     private RefreshOutcome lastRefresh;
@@ -41,9 +55,59 @@ public abstract class WorkerAuth {
     }
 
     /**
+     * Overlays a tyac- principal credential on this gateway credential (PN-B, decision D5).
+     * The gateway credential keeps travelling in {@code Authorization: Bearer}; the tyac-
+     * credential travels in the independent {@link #PRINCIPAL_CREDENTIAL_HEADER} header,
+     * which the gateway passes through and the backend consumes ahead of the gateway
+     * identity. This is NOT a fourth auth form: authentication/refresh semantics of the
+     * underlying form are unchanged. The credential is static — issuance/reset is an
+     * administrative operation outside the SDK surface (D1=A: injected via environment
+     * variables or an encrypted secret store only, never inline in worker.yml).
+     */
+    public final WorkerAuth withPrincipalCredential(String credential) {
+        requirePrincipalCredential(credential);
+        return new PrincipalCredentialOverlay(this, credential);
+    }
+
+    /** The overlaid tyac- credential, or null when this auth carries none. Never log this value. */
+    public String principalCredential() {
+        return null;
+    }
+
+    /**
+     * Whether the underlying gateway credential is a human account (persistentToken form).
+     * apiKey/jwt resolve to service accounts at the gateway (auth/utils.py:210/219).
+     * Used by the worker to pick the collaboration client-type default (PN-B, D4).
+     */
+    public boolean humanAccount() {
+        return false;
+    }
+
+    /**
+     * Credential headers derived from this auth (currently the principal credential header).
+     * Callers merge these into REST/WS credential headers; explicit caller headers win.
+     */
+    public final Map<String, String> principalCredentialHeaders() {
+        String credential = principalCredential();
+        return credential == null ? Map.of() : Map.of(PRINCIPAL_CREDENTIAL_HEADER, credential);
+    }
+
+    private static void requirePrincipalCredential(String credential) {
+        if (credential == null || credential.isBlank()) {
+            throw new IllegalArgumentException("principal credential must not be blank");
+        }
+        if (!credential.regionMatches(true, 0, PRINCIPAL_CREDENTIAL_PREFIX, 0, PRINCIPAL_CREDENTIAL_PREFIX.length())
+                || credential.length() <= PRINCIPAL_CREDENTIAL_PREFIX.length()) {
+            // Sanitized: never echo credential material into exception messages.
+            throw new IllegalArgumentException(
+                    "principal credential must start with the " + PRINCIPAL_CREDENTIAL_PREFIX + " prefix");
+        }
+    }
+
+    /**
      * Authenticates against the supplied platform base URL.
      */
-    public final void authenticate(String baseUrl) throws Exception {
+    public void authenticate(String baseUrl) throws Exception {
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new IllegalArgumentException("baseUrl must not be blank");
         }
@@ -63,7 +127,7 @@ public abstract class WorkerAuth {
 
     public abstract String accessToken();
 
-    public final long generation() {
+    public long generation() {
         return generation;
     }
 
@@ -71,7 +135,7 @@ public abstract class WorkerAuth {
      * Refreshes once for an observed generation. Callers holding an older generation
      * reuse the completed refresh instead of issuing another exchange.
      */
-    public final boolean refreshAfterUnauthorized(long observedGeneration) throws Exception {
+    public boolean refreshAfterUnauthorized(long observedGeneration) throws Exception {
         if (!supportsRefresh()) {
             return false;
         }
@@ -107,7 +171,7 @@ public abstract class WorkerAuth {
      * Executes an operation, retrying it once only when a 401 causes a refresh
      * (or joins a refresh already completed for the same generation).
      */
-    public final <T> T executeWithRetry(Callable<T> operation) throws Exception {
+    public <T> T executeWithRetry(Callable<T> operation) throws Exception {
         Objects.requireNonNull(operation, "operation");
         long observedGeneration = generation();
         try {
@@ -135,6 +199,77 @@ public abstract class WorkerAuth {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    /**
+     * Dual-credential overlay (PN-B): delegates every authentication/refresh behavior to the
+     * underlying gateway credential and only adds the static tyac- principal credential.
+     * Generation tracking delegates too, so executeWithRetry's 401-refresh coordination keeps
+     * observing the underlying auth's generation.
+     */
+    private static final class PrincipalCredentialOverlay extends WorkerAuth {
+        private final WorkerAuth delegate;
+        private final String credential;
+
+        private PrincipalCredentialOverlay(WorkerAuth delegate, String credential) {
+            this.delegate = delegate;
+            this.credential = credential;
+        }
+
+        @Override
+        public String accessToken() {
+            return delegate.accessToken();
+        }
+
+        @Override
+        public String deviceId() {
+            return delegate.deviceId();
+        }
+
+        @Override
+        public String principalCredential() {
+            return credential;
+        }
+
+        @Override
+        public boolean humanAccount() {
+            return delegate.humanAccount();
+        }
+
+        @Override
+        public void authenticate(String baseUrl) throws Exception {
+            delegate.authenticate(baseUrl);
+        }
+
+        @Override
+        public long generation() {
+            return delegate.generation();
+        }
+
+        @Override
+        public boolean refreshAfterUnauthorized(long observedGeneration) throws Exception {
+            return delegate.refreshAfterUnauthorized(observedGeneration);
+        }
+
+        @Override
+        public <T> T executeWithRetry(Callable<T> operation) throws Exception {
+            return delegate.executeWithRetry(operation);
+        }
+
+        @Override
+        protected void doAuthenticate(String baseUrl) throws Exception {
+            throw new UnsupportedOperationException("overlay delegates authenticate");
+        }
+
+        @Override
+        protected boolean doRefresh() {
+            throw new UnsupportedOperationException("overlay delegates refresh");
+        }
+
+        @Override
+        protected boolean supportsRefresh() {
+            return false;
+        }
     }
 
     private static final class StaticWorkerAuth extends WorkerAuth {
@@ -206,6 +341,11 @@ public abstract class WorkerAuth {
         @Override
         public String deviceId() {
             return deviceId;
+        }
+
+        @Override
+        public boolean humanAccount() {
+            return true;
         }
 
         @Override

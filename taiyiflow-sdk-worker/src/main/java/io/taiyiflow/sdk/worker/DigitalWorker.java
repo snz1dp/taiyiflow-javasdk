@@ -77,6 +77,11 @@ public final class DigitalWorker {
     private final int subtaskMaxParallelism;
     private final Duration subtaskTimeout;
     private final String clientType;
+    // PN-B: collaboration handshake self-report override (distinct from first-frame clientType).
+    private final String collaborationClientType;
+    // PN-B: explicit session-ownership principal (worker.yml identity.principal-id); overrides
+    // the form-based default. null = lazy per-form default (see sessionPrincipalId()).
+    private final String configuredPrincipalId;
     private final Duration shellCommandTimeout;
     private final Integer maxSessionConcurrency;
     private final int fallbackSessionConcurrency;
@@ -135,10 +140,13 @@ public final class DigitalWorker {
             }
             throw new IllegalStateException("No worker task handler is configured for " + task.taskKind);
         };
-        this.restClient = new WorkerRestClient(baseUrl, auth, builder.requestTimeout, Map.of());
+        // PN-B (D5): tyac- principal credential travels in an independent header alongside the
+        // gateway Bearer credential; injected at every worker-owned REST construction point.
+        Map<String, String> principalHeaders = auth.principalCredentialHeaders();
+        this.restClient = new WorkerRestClient(baseUrl, auth, builder.requestTimeout, principalHeaders);
         TaskReporter reporter = builder.taskReporter != null ? builder.taskReporter
                 : new PlatformTaskReporter(auth,
-                new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, Map.of()));
+                new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, principalHeaders));
         if (reporter instanceof PlatformTaskReporter platformReporter) {
             // D-AI4-CANCEL：取消终态确认走协同 WS task.status（REST PATCH 拒绝 cancelled）。
             platformReporter.cancelledStatusSender((taskId, cancelRequestId, expectedVersion) -> {
@@ -183,6 +191,8 @@ public final class DigitalWorker {
         this.subtaskMaxParallelism = builder.subtaskMaxParallelism;
         this.subtaskTimeout = builder.subtaskTimeout;
         this.clientType = builder.clientType;
+        this.collaborationClientType = builder.collaborationClientType;
+        this.configuredPrincipalId = builder.configuredPrincipalId;
         this.shellCommandTimeout = builder.shellCommandTimeout;
         this.maxSessionConcurrency = builder.maxSessionConcurrency;
         this.fallbackSessionConcurrency = builder.fallbackSessionConcurrency;
@@ -202,6 +212,10 @@ public final class DigitalWorker {
         }
         started = true;
         try {
+            // PN-B (D4): reject human-account assistant/agentbot self-reports before any
+            // authentication or connection attempt — the backend would refuse with
+            // credential_required; fail fast locally instead.
+            resolveCollaborationClientType();
             auth.authenticate(baseUrl);
             if (identity == null) {
                 WorkerRegistrationResult registration = workerRegistrar.register(
@@ -232,7 +246,9 @@ public final class DigitalWorker {
             }
             readyLatch = new CountDownLatch(1);
             collaboration = new CollaborationPlugin(
-                    baseUrl, auth::accessToken, role.protocolName(), clientId, deviceId, instanceId, Map.of())
+                    baseUrl, auth::accessToken, role.protocolName(), clientId, deviceId, instanceId,
+                    auth.principalCredentialHeaders())
+                    .clientType(resolveCollaborationClientType())
                     .onTaskDispatch(this::dispatch)
                     .onTaskSnapshot(snapshot -> {
                         taskExecutor.reconcile(snapshot);
@@ -258,7 +274,7 @@ public final class DigitalWorker {
                         runtime.online();
                         readyLatch.countDown();
                     })
-                    .onKicked(reason -> runtime.offline());
+                    .onKicked(this::onKicked);
             collaboration.start();
             if (!readyLatch.await(connectTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 throw new IllegalStateException("Collaboration connection was not ready before timeout");
@@ -396,6 +412,54 @@ public final class DigitalWorker {
         return instanceId;
     }
 
+    /** Principal confirmed by the platform in connection.ready; null before ready (PN-B). */
+    public String principalId() {
+        CollaborationPlugin current = collaboration;
+        return current == null ? null : current.principalId();
+    }
+
+    /**
+     * PN-B (D4): collaboration handshake client-type by auth form.
+     * tyac- overlay → assistant (credential adjudicates; agentbot override allowed);
+     * apiKey/jwt (gateway service account) → agentbot (assistant override allowed);
+     * persistentToken (human account) → fixed text, assistant/agentbot overrides rejected
+     * locally instead of opening a connection the backend would refuse (credential_required).
+     */
+    private String resolveCollaborationClientType() {
+        boolean hasPrincipalCredential = auth.principalCredential() != null;
+        boolean humanAccount = auth.humanAccount() && !hasPrincipalCredential;
+        String defaultType = hasPrincipalCredential
+                ? CollaborationPlugin.CLIENT_TYPE_ASSISTANT
+                : humanAccount ? CollaborationPlugin.CLIENT_TYPE_TEXT
+                : CollaborationPlugin.CLIENT_TYPE_AGENTBOT;
+        if (collaborationClientType == null) {
+            return defaultType;
+        }
+        if (humanAccount && (CollaborationPlugin.CLIENT_TYPE_ASSISTANT.equals(collaborationClientType)
+                || CollaborationPlugin.CLIENT_TYPE_AGENTBOT.equals(collaborationClientType))) {
+            throw new IllegalArgumentException(
+                    "persistentToken auth is a human account and cannot self-report " + collaborationClientType
+                            + "; use a tyac- principal credential for assistant/agentbot principals");
+        }
+        return collaborationClientType;
+    }
+
+    /**
+     * PN-B: session-ownership principal, read lazily at request time (ready is async).
+     * Explicit identity.principal-id wins; otherwise tyac-/service-account forms default to the
+     * ready-confirmed principalId, while the persistentToken human form keeps the platform's
+     * human-default-principal semantics (no injection).
+     */
+    String sessionPrincipalId() {
+        if (configuredPrincipalId != null) {
+            return configuredPrincipalId;
+        }
+        if (auth.principalCredential() == null && auth.humanAccount()) {
+            return null;
+        }
+        return principalId();
+    }
+
     public boolean isConnected() {
         CollaborationPlugin current = collaboration;
         return current != null && current.isConnected();
@@ -470,6 +534,11 @@ public final class DigitalWorker {
                 .baseUrl(baseUrl)
                 .serviceBaseUrl(serviceBaseUrl)
                 .accessToken(auth::accessToken)
+                // PN-B: tyac- credential header rides every chat WS/SSE handshake and REST call.
+                .credentialHeaders(auth.principalCredentialHeaders())
+                // PN-B: lazy per-request read — ready is async, a startup snapshot would lose
+                // ownership for messages sent before connection.ready.
+                .principalIdSupplier(this::sessionPrincipalId)
                 .flowId(flowId)
                 .clientId(clientId)
                 .deviceId(deviceId)
@@ -592,6 +661,21 @@ public final class DigitalWorker {
         return true;
     }
 
+    /**
+     * PN-B: the plugin already stops without reconnecting on kicked. A tyac- credential is
+     * static — when the kick carries credential-invalidation semantics (backend reset reason
+     * "接入凭证已重置"), surface a credential error so the operator replaces the secret and
+     * restarts the container (constraint 8: platform relaunch, no reconnect storm).
+     */
+    void onKicked(String reason) {
+        if (auth.principalCredential() != null && reason != null && reason.contains("凭证")) {
+            notifyHooks(hook -> hook.onError("credential", new IllegalStateException(
+                    "Principal credential is no longer valid (" + reason
+                            + "); replace the credential secret and restart the worker")));
+        }
+        runtime.offline();
+    }
+
     private void notifyHooks(Consumer<WorkerHook> action) {
         for (WorkerHook hook : workerHooks) {
             try {
@@ -639,6 +723,8 @@ public final class DigitalWorker {
         private int subtaskMaxParallelism = 4;
         private Duration subtaskTimeout = Duration.ofHours(1);
         private String clientType;
+        private String collaborationClientType;
+        private String configuredPrincipalId;
         private Duration shellCommandTimeout;
         private Integer maxSessionConcurrency;
         private int fallbackSessionConcurrency = -1;
@@ -870,6 +956,31 @@ public final class DigitalWorker {
                 throw new IllegalArgumentException("clientType must not be blank");
             }
             this.clientType = value;
+            return this;
+        }
+
+        /**
+         * Collaboration handshake client-type override (PN-B, D4). null keeps the per-auth-form
+         * default: tyac- → assistant, apiKey/jwt → agentbot, persistentToken → text (fixed;
+         * assistant/agentbot overrides on the human form are rejected at start).
+         */
+        public Builder collaborationClientType(String value) {
+            if (value != null && value.isBlank()) {
+                throw new IllegalArgumentException("collaborationClientType must not be blank");
+            }
+            this.collaborationClientType = value;
+            return this;
+        }
+
+        /**
+         * Explicit session-ownership principal (worker.yml identity.principal-id). Overrides the
+         * form-based default; useful for the persistentToken form when ownership must be pinned.
+         */
+        public Builder principalId(String value) {
+            if (value != null && value.isBlank()) {
+                throw new IllegalArgumentException("principalId must not be blank");
+            }
+            this.configuredPrincipalId = value;
             return this;
         }
 

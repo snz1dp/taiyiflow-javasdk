@@ -282,6 +282,75 @@ class WorkerConfigLoaderTest {
     }
 
     @Test
+    void principalCredentialSecretAndPrincipalIdBindFromYaml(@TempDir Path directory) throws Exception {
+        Path configured = directory.resolve("configured.yml");
+        Files.writeString(configured, """
+                base-url: http://gw/taiyi/composer
+                auth:
+                  type: API_KEY
+                  token-secret: TAIYIFLOW_API_KEY
+                  principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL
+                identity:
+                  worker-id: worker-1
+                  principal-id: principal-uuid-1
+                """);
+
+        WorkerConfig loaded = new WorkerConfigLoader().load(configured);
+
+        assertEquals("TAIYIFLOW_PRINCIPAL_CREDENTIAL", loaded.auth().principalCredentialSecret());
+        assertEquals("principal-uuid-1", loaded.identity().principalId());
+    }
+
+    @Test
+    void omittedPrincipalFieldsDefaultToNull(@TempDir Path directory) throws Exception {
+        Path omitted = directory.resolve("omitted.yml");
+        Files.writeString(omitted, """
+                auth:
+                  type: API_KEY
+                  token-secret: TAIYIFLOW_API_KEY
+                identity:
+                  worker-id: worker-1
+                """);
+
+        WorkerConfig loaded = new WorkerConfigLoader().load(omitted);
+
+        assertNull(loaded.auth().principalCredentialSecret());
+        assertNull(loaded.identity().principalId());
+    }
+
+    @Test
+    void inlinePrincipalCredentialValueIsRejected(@TempDir Path directory) throws Exception {
+        // D1=A 反证：worker.yml 不允许内联凭证值——未知字段直接报错，绝不静默忽略。
+        Path inline = directory.resolve("inline.yml");
+        Files.writeString(inline, """
+                auth:
+                  type: API_KEY
+                  token-secret: TAIYIFLOW_API_KEY
+                  principal-credential: tyac-inline-secret
+                """);
+
+        Exception error = org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
+                () -> new WorkerConfigLoader().load(inline));
+        assertTrue(error.getMessage().contains("principal-credential"));
+        assertFalse(error.getMessage().contains("tyac-inline-secret"));
+    }
+
+    @Test
+    void inlineAuthTokenValueIsRejected(@TempDir Path directory) throws Exception {
+        Path inline = directory.resolve("inline-token.yml");
+        Files.writeString(inline, """
+                auth:
+                  type: API_KEY
+                  token: inline-api-key-value
+                """);
+
+        Exception error = org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
+                () -> new WorkerConfigLoader().load(inline));
+        assertTrue(error.getMessage().contains("token"));
+        assertFalse(error.getMessage().contains("inline-api-key-value"));
+    }
+
+    @Test
     void unknownBrowserPermissionModeFallsBackToAsk(@TempDir Path directory) throws Exception {
         Path configured = directory.resolve("configured.yml");
         Files.writeString(configured, """

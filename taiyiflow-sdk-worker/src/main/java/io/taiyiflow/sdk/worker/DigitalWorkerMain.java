@@ -74,6 +74,9 @@ public final class DigitalWorkerMain {
         if (identity.workerId() != null && !identity.workerId().isBlank()) {
             builder.identity(WorkerIdentity.of(identity.workerId(), identity.displayName()));
         }
+        if (identity.principalId() != null && !identity.principalId().isBlank()) {
+            builder.principalId(identity.principalId());
+        }
         if (extensions.workerRegistrar() != null && !extensions.workerRegistrar().isBlank()) {
             builder.workerRegistrar(instantiate(extensions.workerRegistrar(), WorkerRegistrar.class));
         }
@@ -146,7 +149,7 @@ public final class DigitalWorkerMain {
         Path workspaceSkills = skills.workspaceDir() == null
                 ? config.workspace().resolve(".snz1dp/skills") : skills.workspaceDir();
         var rest = new io.taiyiflow.sdk.transport.rest.RestClient(config.baseUrl(), auth::accessToken,
-                config.execution().requestTimeout(), java.util.Map.of());
+                config.execution().requestTimeout(), auth.principalCredentialHeaders());
         var registry = io.taiyiflow.sdk.core.skill.SkillRegistry.builder()
                 .directory(workspaceSkills, io.taiyiflow.sdk.core.skill.SkillSource.WORKSPACE)
                 .directory(skills.userDir(), io.taiyiflow.sdk.core.skill.SkillSource.USER)
@@ -190,7 +193,7 @@ public final class DigitalWorkerMain {
         WorkerConfig.Auth auth = config.auth();
         String secretName = auth.tokenSecret();
         String token = secretName == null || secretName.isBlank() ? null : secrets.get(secretName);
-        return switch (auth.type()) {
+        WorkerAuth resolved = switch (auth.type()) {
             case API_KEY -> WorkerAuth.apiKey(requireSecret(token, secretName));
             case JWT -> WorkerAuth.jwt(requireSecret(token, secretName));
             case PERSISTENT_TOKEN -> {
@@ -204,6 +207,13 @@ public final class DigitalWorkerMain {
                                 auth.credentialFile(), auth.keyFile(), config.workspace()));
             }
         };
+        // PN-B (D1=A): optional tyac- principal credential overlay, secret-indirection only.
+        String principalSecretName = auth.principalCredentialSecret();
+        if (principalSecretName != null && !principalSecretName.isBlank()) {
+            resolved = resolved.withPrincipalCredential(
+                    requireSecret(secrets.get(principalSecretName), principalSecretName));
+        }
+        return resolved;
     }
 
     private static String requireSecret(String value, String name) {

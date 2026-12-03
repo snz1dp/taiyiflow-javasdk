@@ -14,6 +14,7 @@ import io.taiyiflow.sdk.hooks.PermissionPolicy;
 import io.taiyiflow.sdk.hooks.SessionHook;
 import io.taiyiflow.sdk.hooks.StreamHook;
 import io.taiyiflow.sdk.hooks.ToolExecutionHook;
+import io.taiyiflow.sdk.transport.envelope.ChatRequest;
 import io.taiyiflow.sdk.transport.envelope.FlowMetadata;
 import io.taiyiflow.sdk.transport.rest.FlowMetadataClient;
 import io.taiyiflow.sdk.transport.rest.FlowRunClient;
@@ -109,6 +110,9 @@ public class TaiyiAgent {
     private final SkillSupplier skillSupplier;
     private final List<String> defaultSkillNames;
     private final RequestDefaults requestDefaults;
+    // PN-B: session-ownership principal defaults. Static values live in RequestDefaults;
+    // the supplier is read lazily per request (worker ready is async) and fills only unset fields.
+    private final Supplier<String> principalIdSupplier;
     private final List<Path> instructionDirectories;
     private final Integer maxSessionConcurrency;
     private final int fallbackSessionConcurrency;
@@ -167,6 +171,7 @@ public class TaiyiAgent {
         this.skillSupplier = builder.skillSupplier;
         this.defaultSkillNames = List.copyOf(builder.defaultSkillNames);
         this.requestDefaults = builder.requestDefaults;
+        this.principalIdSupplier = builder.principalIdSupplier;
         this.instructionDirectories = List.copyOf(builder.instructionDirectories);
         this.maxSessionConcurrency = builder.maxSessionConcurrency;
         this.fallbackSessionConcurrency = builder.fallbackSessionConcurrency;
@@ -547,6 +552,28 @@ public class TaiyiAgent {
         return requestDefaults;
     }
 
+    /**
+     * Lazy session-ownership principal supplier (PN-B); null when unset. Read at request
+     * assembly time so a worker's connection.ready principal is picked up without a snapshot.
+     */
+    public Supplier<String> getPrincipalIdSupplier() {
+        return principalIdSupplier;
+    }
+
+    /**
+     * Applies agent-level request defaults plus the lazy principal-ownership default.
+     * Precedence: explicit per-request value > RequestDefaults static value > lazy supplier.
+     */
+    public void applyRequestDefaults(ChatRequest request) {
+        requestDefaults.applyTo(request);
+        if (principalIdSupplier != null && request.getPrincipalId() == null) {
+            String principalId = principalIdSupplier.get();
+            if (principalId != null && !principalId.isBlank()) {
+                request.setPrincipalId(principalId);
+            }
+        }
+    }
+
     public List<Path> getInstructionDirectories() {
         return instructionDirectories;
     }
@@ -646,6 +673,7 @@ public class TaiyiAgent {
         private SkillSupplier skillSupplier;
         private List<String> defaultSkillNames = List.of();
         private RequestDefaults requestDefaults = RequestDefaults.defaults();
+        private Supplier<String> principalIdSupplier;
         private List<Path> instructionDirectories = List.of();
         private ToolRuntime.Config toolRuntimeConfig = ToolRuntime.Config.defaults();
         private boolean toolRuntimeConfigSet;
@@ -794,6 +822,28 @@ public class TaiyiAgent {
         /** Agent-level first-frame defaults; explicit per-request values always win. */
         public Builder requestDefaults(RequestDefaults requestDefaults) {
             this.requestDefaults = java.util.Objects.requireNonNull(requestDefaults, "requestDefaults");
+            return this;
+        }
+
+        /** Static session-ownership principal default (first-frame principal_id); per-request values win. */
+        public Builder principalId(String principalId) {
+            this.requestDefaults = this.requestDefaults.toBuilder().principalId(principalId).build();
+            return this;
+        }
+
+        /** Static acting-principal default (first-frame actor_principal_id); per-request values win. */
+        public Builder actorPrincipalId(String actorPrincipalId) {
+            this.requestDefaults = this.requestDefaults.toBuilder().actorPrincipalId(actorPrincipalId).build();
+            return this;
+        }
+
+        /**
+         * Lazy session-ownership principal supplier (PN-B), read per request when neither the
+         * request nor static defaults carry a principal_id. Used by DigitalWorker to pick up the
+         * connection.ready principal without racing startup.
+         */
+        public Builder principalIdSupplier(Supplier<String> supplier) {
+            this.principalIdSupplier = supplier;
             return this;
         }
 

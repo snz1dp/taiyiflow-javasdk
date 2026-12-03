@@ -10,6 +10,7 @@
   - **D4（2026-12-03 用户修订）**：WS 自报 client-type 按认证形态区分——apiKey/jwt 走网关后台认证恒为服务账号，默认自报 `agentbot`（非人类主体）；persistentToken 为人类账号，固定 `text`（desktop 终端主体），assistant 主体必须持 tyac- 凭证。后端取证见速查表第 2 行。
   - **D5（2026-12-03 概念澄清；同日两轮用户网关事实补充后定案方向）**：慧码至一融合网关只有两种认证机制——用户会话令牌（persistentToken 换取 accessToken）与后台认证（apiKey/jwt），**tyac- 不是网关认证机制**，是后端应用层凭证。**用户确认的网关事实**：①网关透传 Authorization 头，认证逻辑独立于 dev 后端，tyac- 单独过不了网关；②**网关支持 `__TOKEN__` query 认证**；③**设计上不允许直连后台服务**，tyac- 形态一律经网关部署。**由此定案的传输方向（待 C-4 实测确认）**：协同 WS 用 `Authorization: Bearer tyac-` + `__TOKEN__=<网关凭证>` query——网关按 query 认证放行并透传 Authorization，后端 WS 凭证分支**优先于**网关身份分支（`services/client/service.py:1678-1683`，注释明确"凭凭证建连不依赖网关注入的登录头"，身份取 `credential_principal.owner_user_id`），tyac- 生效。REST 侧仍受网关身份头压制（auth/utils.py:79-80），tyac- 形态的 REST 调用（如 task_result 回报）身份走网关凭证主体，需 C-4 确认主体一致性策略。
   - **D5 落地补记（2026-12-03，SDK 传输层已统一 Bearer 头）**：Java SDK（提交 `64b82bd`）与 Python SDK（提交 `3ee5831`，Phase 23）已将对话 WS 与协同 WS 握手统一为 `Authorization: Bearer` 头鉴权，**移除 `__TOKEN__` query**——依据本机融合网关实测（R5 D-WS / AL-4 环境）：网关 ssoauth 对 WS 握手只认 Bearer 头，未带头时 302 重定向登录页（SDK 侧表现为 403）；后端身份解析只读 headers，query 无消费点，保留徒增令牌进入访问/代理日志与 URL 留存的泄漏面。此前"用户确认网关支持 `__TOKEN__` query 认证"的口径与 WS 握手实测不符（query 认证能力可能仅覆盖 HTTP 下载类端点），以实测为准。**对本计划的影响**：D5 原"WS query+header 双凭证"传输方向中 query 通道已不存在，tyac- 形态经网关的传输组合**需 C-4 重新取证**（候选：网关凭证走 Bearer 头 + tyac- 走独立头/其他通道，或网关侧为 tyac- 提供放行口径）；C-4 未确认前 PN-B 不得按原双凭证方向实现传输层。显式 `credentialHeaders` 中的 Authorization 优先于 SDK 自动注入（Java/Python 一致），为 PN-B 保留凭证注入扩展点。Electron 因浏览器 WebSocket API 无法自定义请求头仍用 query，不在本次收敛范围。
+  - **D5 事实补记二（2026-12-03，用户澄清：网关透传自定义 `X-Taiyi-*` 请求头）**：独立头候选方案的**最大前提风险解除**——网关凭证走 `Authorization: Bearer` 过认证，tyac- 走独立头（如 `X-Taiyi-Principal-Credential`，命名待后端定）透传到后端，传输组合成立。**C-4① 由此收敛为独立头方案**，剩余待办不再是"找可行通道"，而是后端消费点改造与端到端实测（见 C-4 更新与 §6.1 改动面盘点）。注意：透传≠消费——后端 WS 凭证分支（service.py:1811-1830）与 REST 凭证分支（auth/utils.py:77-85）现状均只读 Authorization，**独立头在后端无消费点，须后端先行改造**，SDK 侧传输层零改动（credentialHeaders 扩展点现成）。
 - 权威来源：`../taiyiflow-dev` 后端代码（本计划所有协议字段均已逐行核实，行号见各 Phase）。
 
 ---
@@ -102,6 +103,16 @@ DigitalWorker 不再静默丢弃通知：所有 `notification.deliver` 经 `Work
 
 ## 2. Phase PN-B：tyac- 接入凭证与主体身份接通（P-1，D1=A）
 
+> **状态：SDK 侧已实施（2026-12-03），收口前全仓回归 990 tests BUILD SUCCESS（core 632 / collaboration 47 / plugins 126 / browser 16 / worker 123 / starter 32 / examples 14，0 failures 0 errors）；真实环境冒烟 R-1/R-1b/R-2 已于 2026-12-03 全部收口（10/10 PASS，本机融合网关，harness `/tmp/tyf_pnb/PnbSmoke.java`，日志 `pnb-r1r2-real-run1.log`）。R-1b 口径经用户确认修订为「网关 JWT + agentbot tyac- 叠加」（见 §7）。冒烟环境事实三项：①网关 jwtauth `maximum_expiration=600` 校验 exp−iat 跨度且 600 整被拒（300s 通过）；②tyac- 独立头叠加后 `/config` 返回 403「接入凭证仅可用于执行协同任务」（后端白名单既定语义，SDK 已优雅降级为本地配额/WS 回退，非缺陷）；③首帧 client_type 与协同握手 client-type 是两个维度（D4）——本 Flow `supported_client_types=["desktop","web"]`，SDK 首帧默认 device 被 4003 拒绝，harness 显式 `clientType("desktop")`（与 Electron 桌面运行时一致），SDK 零改动。**
+> 落地形态与改动面 §6.1 修订一致（双凭证叠加层，非第四独立形态）：
+> - `WorkerAuth.withPrincipalCredential(String)` 叠加层：前缀 `tyac-` 校验（消息脱敏）、`principalCredentialHeaders()` 产出 `X-Taiyi-Principal-Credential` 独立头、网关凭证语义（accessToken/refresh/generation/executeWithRetry）全部委托底层形态；`humanAccount()` 观察面区分 persistentToken。
+> - `WorkerConfig.Auth` 新增 `principal-credential-secret`（仅 secret 间接注入，D1=A）；`identity.principal-id` 显式归属覆盖；加载器未知字段拒绝并脱敏（Jackson 源片段不回显、cause 链丢弃），内联 `auth.token`/`auth.principal-credential` 反证测试防回归。
+> - `CollaborationPlugin`：`clientType()` 可配置（默认 text 保持既有行为）、`principalId()` 暴露 ready 回包、独立头随握手（Bearer 不动、URL 无凭证）。
+> - `DigitalWorker`：`resolveCollaborationClientType()` 按形态取默认（tyac-→assistant / apiKey/jwt→agentbot / persistentToken→固定 text，人类账号自报 assistant/agentbot 在**认证与建连之前**抛 IllegalArgumentException，零连接发起）；`sessionPrincipalId()` 请求时惰性读取（显式 identity.principal-id 优先；persistentToken 人类形态不注入）；`onKicked` 提取为包内方法，tyac- 形态 kicked reason 含"凭证"→ `onError("credential", …)` + offline，不重连风暴。
+> - `TaiyiAgent.Builder`：`principalId`/`actorPrincipalId` 静态默认 + `principalIdSupplier` 惰性供给（静态默认 > 供给器 > 不注入；显式每请求值最优先）；`RequestDefaults.toBuilder()` 补齐；`newAgent` 注入 `credentialHeaders(auth.principalCredentialHeaders())` + `principalIdSupplier(this::sessionPrincipalId)`；`DigitalWorkerMain` REST 构造点同步注入独立头。
+> - 测试：WorkerAuthTest +4（9）、WorkerConfigLoaderTest +4（12）、CollaborationProtocolTest +4（27）、RequestDefaultsTest +2（7）、TaiyiAgentBuilderTest +1（27）、新增 DigitalWorkerPrincipalIdentityTest 9 项（含反证：人类账号自报拒绝零连接、内联凭证拒绝、kicked 凭证语义/非凭证语义分流、惰性归属时序）。
+> - deploy/worker.yml 与 docs/public/worker.yml 示例同步（注释形态，默认不启用）。
+
 ### 目标
 
 Java 数字人可持 tyac- 凭证以 assistant/agentbot 主体上线；会话归属落到该主体；凭证不落 worker.yml 明文。
@@ -121,7 +132,7 @@ Java 数字人可持 tyac- 凭证以 assistant/agentbot 主体上线；会话归
    - worker.yml 示例只写 `type: principal_credential` + `token-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL`。
 3. **协同 WS 握手**（`CollaborationPlugin.java:559-560` 硬编码处），`client-type` 按认证形态取默认值（2026-12-03 用户修订：**apiKey/jwt 走网关后台认证恒为服务账号，可自报 agentbot**）：
    - **apiKey/jwt**：网关解析恒为服务账号（`auth/utils.py:210/219` 强制 `is_service_account=True`），默认自报 `agentbot`；后端 `_principal_kind_for_connection`（service.py:1855-1867）对服务账号即使不自报也解析为 agentbot 主体，显式自报使语义清晰。允许 Builder 覆盖为 `assistant`（后端对服务账号自报 assistant 同样放行，解析为该服务账号名下 assistant 主体）。
-   - **tyac- 凭证**：后端以凭证裁决主体、忽略自报值；SDK 默认自报 `assistant`，允许覆盖 `agentbot`（仅语义表达，实际以凭证为准）。**传输层注意（D5 落地补记）**：SDK 握手已统一 `Authorization: Bearer` 头且无 `__TOKEN__` query，tyac- 经网关如何送达后端凭证分支待 C-4① 定案，未定案前本形态传输实现阻塞（自报语义与其余改动面可先行）。
+   - **tyac- 凭证**：后端以凭证裁决主体、忽略自报值；SDK 默认自报 `assistant`，允许覆盖 `agentbot`（仅语义表达，实际以凭证为准）。**传输层注意（D5 事实补记二后收敛为独立头方案，2026-12-03 已实测收口）**：网关凭证走 `Authorization: Bearer` + tyac- 走独立头 `X-Taiyi-Principal-Credential`（网关透传已实测复核）；SDK 传输层零改动，后端消费点改造草案已落地并经真实网关 17/17 PASS（C-4①，见 §6.1），**本形态传输实现阻塞已解除**，PN-B 可启动；WorkerAuth 由"第四独立形态"修订为双凭证叠加层，见 §6.1。
    - **persistentToken**：人类账号（`is_service_account=False`），**固定 `text`，禁止自报 assistant/agentbot**（后端 `credential_required` 拒绝建连，service.py:1755-1756）；Builder 显式覆盖为 assistant/agentbot 时 SDK 侧直接抛 IllegalArgumentException，不发起注定失败的连接。该形态主体恒为 desktop 终端级；如需 assistant 主体须改用 tyac- 凭证。
    - `device-type` 保持 `java`（后端终端值表未知值仅影响 desktop 分支，服务账号/tyac- 分支不消费）。
 4. **`connection.ready` 暴露 principalId**：`handleConnectionReady`（现 690 附近）解析 `principal_id` 存为可观察字段；`DigitalWorker` 暴露 `principalId()`（ready 前为 null）。
@@ -224,15 +235,42 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | C-1 | assistant 主体 REST 通知创建口径（D3=A） | PN-D2 通知发送 | 与后端确认是否开放、路径与鉴权；确认前不实施 |
 | C-2 | tyac- 白名单是否扩展覆盖 `/agents/client/principals/todos` 与 notification-policy | PN-D 的 tyac- 形态可用性 | 与后端确认；未扩展前 SDK 按 §4.3 明确报错，账号凭证形态先行 |
 | C-3 | `connection.kicked` 凭证失效 reason 的结构化取值 | PN-B §2.6 判断条件 | 实施时读后端代码核实；无结构化 reason 则 tyac- 形态 kicked 一律停自动重连 |
-| C-4 | **tyac- 经网关传输组合的实测确认**（D5 原方向为 query+header 双凭证；**2026-12-03 落地补记后需重新取证**——SDK 已统一 Bearer 头并移除 `__TOKEN__` query，Java `64b82bd` / Python `3ee5831`，且本机网关实测 WS 握手只认 Bearer 头，原 query 通道不可用）。主验证项：① tyac- 形态经网关的可行传输组合——网关凭证走 Bearer 头时 tyac- 如何送达后端凭证分支（独立头/网关放行口径，需与网关侧确认；原 `Bearer tyac-` + `__TOKEN__` query 组合已被实测否定）；② 网关认证时是否仍注入 `X-Credential-*` 头及其对 WS 凭证分支的影响；③ REST 侧 tyac- 被网关身份头压制（auth/utils.py:79-80），tyac- worker 的 REST 回报（task_result 等）实际落网关凭证主体——确认该主体与 tyac- 主体 owner 一致时的对账/审计口径，不一致时是否需网关凭证选用主体 owner 的会话令牌 | PN-B 传输实现**阻塞待 C-4① 定案**（不得按原双凭证方向实现）；③ 决定 REST 回报身份策略与 R-2/R-6 断言口径 | 本机融合网关实测（AL-4 同款环境）。后端代码事实已核实：WS `_resolve_credential_principal` 命中即走 `get_loginuser_by_userid(owner_user_id)`，**不依赖网关登录头**（service.py:1678-1683 注释明示）；`get_websocket_loginuser` 让位网关头仅发生在凭证分支未命中时。R5 D-WS"WS 只认 Authorization"结论**恢复有效**（本机实测：未带 Bearer 头 302→登录页）；此前"query 认证为网关既有能力"的用户口径与 WS 握手实测不符，可能仅覆盖 HTTP 下载类端点 |
+| C-4 | **tyac- 经网关传输组合的定案与实测**（演进：D5 原 query+header 双凭证 → 2026-12-03 落地补记否定 query 通道 → **同日事实补记二收敛为独立头方案** → **同日 ①②③ 全部收口：后端改造草案落地 + 真实网关端到端 17/17 PASS，见 §6.1 实测记录**；③ 按方案 a 实施并实测验证，头名 `X-Taiyi-Principal-Credential` 实测生效，正式确认与提交入库待后端团队）。原验证项（已完成）：① **独立头方案端到端实测**——`Authorization: Bearer <网关凭证>` + `X-Taiyi-Principal-Credential: tyac-...`（头名待后端定）经网关 WS 握手与 REST 各一轮，确认头到达后端且凭证分支命中（**前提：后端消费点改造先行**，现状两分支均只读 Authorization，独立头无消费点，改动面见 §6.1）；② 网关认证时是否仍注入 `X-Credential-*` 头及其对 WS 凭证分支的影响（WS 凭证分支优先语义已核实不受影响，实测复核即可）；③ REST 侧网关身份头压制（auth/utils.py:79-80）的处理口径二选一——**方案 a**：独立头分支豁免网关头压制（tyac- 主体优先，路径白名单与人工操作拒绝清单保留；安全含义：过网关请求可用独立头声明主体，需后端团队确认接受）；**方案 b**：REST 不改，tyac- worker 的 REST 回报落网关凭证主体，确认该主体与 tyac- 主体 owner 一致时的对账/审计口径，不一致时网关凭证选用主体 owner 的会话令牌 | ~~PN-B 传输实现阻塞~~ **已解除（2026-12-03）**：①17/17 PASS、②网关仅注入 X-Credential-* 且凭证分支优先不受影响（W1/W3 实证）、③方案 a 实测生效——REST 回报身份落 tyac- 主体账号（R8 反证 3117→7），R-2/R-6 按主体账号口径断言；PN-B 可启动（SDK 传输层零改动，装配层改动面见 §6.1） | 本机融合网关实测（AL-4 同款环境）。后端代码事实已核实：WS `_resolve_credential_principal` 命中即走 `get_loginuser_by_userid(owner_user_id)`，**不依赖网关登录头**（service.py:1678-1683 注释明示）；`get_websocket_loginuser` 让位网关头仅发生在凭证分支未命中时。R5 D-WS"WS 只认 Authorization"结论**恢复有效**（本机实测：未带 Bearer 头 302→登录页）。**网关透传 `X-Taiyi-*` 为用户澄清事实（2026-12-03），①实测时一并复核** |
+
+### 6.1 C-4 独立头方案改动面盘点（2026-12-03，三侧代码核实）
+
+> **实施状态（2026-12-03）**：后端改造草案已按推荐口径落地 taiyiflow-dev 工作区（**未提交**，5 文件 +222/-8）：头名定为 `X-Taiyi-Principal-Credential`（constants.py `X_TAIYI_PRINCIPAL_CREDENTIAL_HEADER`）；REST 按**方案 a**（独立头命中 tyac- 即优先且豁免网关头压制，路径白名单/人工拒绝清单保留）；WS `_resolve_credential_principal` 复用 `extract_principal_credential`（独立头优先→Authorization 原通道含裸凭证兼容）；独立头非 tyac- 值忽略回落。测试：REST 侧 +5（独立头优先/大小写/非 tyac- 回落/网关身份豁免/人工路由仍 403）28/28 过；WS 侧 +1（网关 JWT+身份头+独立头组合建连、误放非 tyac- 值回落拒绝）93/93 过；client 全目录 249/249、base/tests auth 相关 117/117 过；ruff 改动文件零新增告警。**待办**：后端团队对头名与方案 a 安全口径的正式确认、提交入库。
+
+> **C-4① 真实网关端到端实测（2026-12-03，本机融合网关 Kong ingress :80 → 后端 :7860，后端进程已加载改造代码）——17/17 PASS，C-4① 收口**：
+> 夹具：管理侧经网关创建 agentbot 主体 `C4验收机器人`（id `6af7332a-872f-529d-9138-b8908735c76f`，服务账号 100001，served_user 100000，flow 太乙智启）并签发 tyac- 凭证；网关 JWT 走 ssoauth 路由 `/taiyi/composer/api`。
+> **REST 经网关 9 项**：R1b 网关 JWT+独立头访问白名单路径 200；R8 身份切换反证——同一路径仅网关 JWT 会话 total=3117（root），加独立头 total=7（100001），证明独立头豁免网关头压制且身份落主体账号；R7 小写头名 `x-taiyi-principal-credential` 同样命中（total=7）；R3 非白名单路径（agent-principals 管理面）403「无权调用该接口」；R5a 审批投票 `/run/tool-calls/.../decisions` 403（拒绝前缀）；R5b `/external/agent-loop/tool-results` 合法 body 403（拒绝后缀；注意空 body 会先被 422 参数校验拦截，须带合法 body 才能取证到 403）；R6 无效 tyac- 403「接入凭证无效或已被重置」；R4 独立头误放网关 JWT 值→忽略回落，仍按网关身份 200；R2 仅独立头无 Authorization→网关 ssoauth 302 拦截（独立头不是网关认证凭证，符合预期）。
+> **WS 经网关 5 项**（websockets 探针 `/tmp/tyf_c4/ws_probe.py`）：W1 网关 JWT+独立头→`connection.ready` 且 principal_id 精确匹配 agentbot 主体；W2 仅独立头→网关 401 拒握手；W3 独立头误放网关 JWT 值→回落网关登录头落 root desktop 主体；W4 无效 tyac-→`connection.error`「接入凭证无效或已被重置」；W5 对照仅网关 JWT→root desktop 主体。
+> **直连对照 5 项**（`/tmp/tyf_c4/ws_direct_probe.py` + curl）：D1/D2 直连 REST 独立头与 Bearer tyac- 原通道均 200；D3/D4/D5 直连 WS 独立头/Bearer tyac-/裸凭证三通道均 `connection.ready` 命中同一主体（裸凭证兼容保留）。
+> **网关透传复核**：Kong ssoauth 插件仅注入 `X-Credential-*` 等身份头，`X-Taiyi-Principal-Credential` 原样透传到后端（W1/R8 即证据）；网关不消费该头。
+> **观察项 OBS-C4-1（已定案 2026-12-03，用户明确）**：白名单前缀 `/agents/flows/` 带尾斜杠，裸列表路径 `/agents/flows`（无尾斜杠）不在白名单内——独立头访问列表接口 403，访问 `/agents/flows/{id}` 及其子路径正常。**定案：SDK 侧严格遵循服务端规范，凡列表请求一律带尾斜杠 `/agents/flows/`（307 重定向），不要求后端放宽前缀。** SDK 现状核查（2026-12-03）：现有 REST 客户端全部走 `/agents/flows/{id}/...` 子路径（SessionClient/ModelsClient/IntentionClient/ToolCallRecordClient），无裸列表调用点，现状已合规；后续 PN 系列新增列表能力时按本定案实现。
+> **观察项 OBS-C4-2（已定案 2026-12-03，用户明确）**：`/sessions` 前缀虽在白名单，但路由自身要求 `taiyicomposer_chatsession` 角色，服务账号无角色→403「权限不允许」。**定案：SDK 属于 Agent 侧，会话面必须走凭证通道实际可用的 `/agents/flows/{id}/sessions`，禁止使用人类会话面 `/api/v1/sessions`。** SDK 现状核查（2026-12-03）：`SessionClient` 已固定 `/api/v1/agents/flows/{flowId}/sessions`，全仓无 `/api/v1/sessions` 调用点，现状已合规；后续 PN 系列会话相关能力一律沿用此路径。
+
+**后端（taiyiflow-dev，核心改动面，须先行）**：
+1. WS 凭证分支 `services/client/service.py:1811-1830` `_resolve_credential_principal`：新增独立头读取（头名参照 `X-Taiyi-Result-Token` 惯例，常量放 `utils/constants.py:420` 旁）；独立头命中→用之，未命中→回落现有 Authorization 逻辑（直连兼容）；**独立头分支必须校验 `tyac-` 前缀**（`AGENT_PRINCIPAL_TOKEN_PREFIX`，agent_app/utils.py:25），非 tyac- 值忽略回落，防止网关凭证误放独立头误杀建连；1678-1683 凭证分支优先语义保留不动。
+2. REST 凭证分支 `services/auth/utils.py:77-85` `extract_principal_credential`：按 C-4③ 定案——方案 a 为独立头分支豁免网关头压制（白名单 `PRINCIPAL_CREDENTIAL_ALLOWED_PREFIXES` 与人工操作拒绝清单保留）；方案 b 不改。
+3. 测试同步：`base/tests/test_principal_credential_auth.py`（`test_extract_yields_to_gateway_headers`:78、`test_api_key_security_falls_back_when_gateway_headers_present`:219 按新语义改写+独立头正反例）；`tests/unit/services/client/test_service.py:1926` 补独立头变体与"网关 Bearer + 独立头 tyac-"组合用例。
+
+**Java SDK（传输层零改动，装配层 4 处 + 凭证形态）**：
+- 传输层现成：`CollaborationPlugin.applyHandshakeHeaders`（:542）、`StreamClient`（:195-200）、`RestClient.send`（:244-252）、`SseStreamClient`（:89-92）均为 credentialHeaders 先注入 + Authorization 自动注入兜底，组合天然成立。
+- 装配链改动：`DigitalWorker.java:138`（WorkerRestClient `Map.of()`）、`:141`（PlatformTaskReporter 内 RestClient）、`:234-235`（CollaborationPlugin）、`newAgent`（:469 起 Builder 链补 `.credentialHeaders(...)`）——统一传入按 auth 形态推导的凭证头。
+- **WorkerAuth 设计修订**：tyac- 不能进 Authorization（过不了网关），需**双凭证叠加层**——网关凭证（apiKey/jwt/accessToken）走 Authorization + tyac- 走独立头，即 `principalCredential` 不是 PN-B 原"第四独立形态"而是叠加字段（如 `WorkerAuth.apiKey(k).withPrincipalCredential(tyac)`），PN-B §2 设计随 C-4 定案同步修订；tyac- 仅环境变量/加密存储注入（D1=A）。配套 `WorkerConfig.Auth`/`WorkerConfigLoader`/`DigitalWorkerMain.createAuth` 新字段；测试补 `CollaborationProtocolTest`/`StreamClientTest` 独立头组合断言 + `WorkerAuthTest`/`WorkerConfigLoaderTest`。
+
+**Python SDK（同构，改动更小）**：传输层零改动（collaboration/client.py:421-423、transport/websocket.py:62、transport/rest.py:100-101）；装配层已通（worker/worker.py:335 收 credential_headers 并透传 REST:350/协同:445/agent:772）。要改：worker/auth.py 双凭证叠加形态（同 Java）；worker/config.py + cli.py 补 credential_headers 配置透传（cli.py:62 现只传 auth）或按 auth 形态自动推导。
+
+**推进顺序**：①后端头名与 C-4③ 口径确认 → ②后端两函数+测试 → ③端到端实测（C-4①，含网关透传复核）→ ④Java 装配层+WorkerAuth 叠加形态（PN-B）→ ⑤Python 对齐+双侧对照测试。
 
 ## 7. 真实验收矩阵（实施完成后执行，环境沿用 AL-4/TS-9 本机融合网关）
 
 | 编号 | 场景 | 预期 |
 |------|------|------|
-| R-1 | tyac- 凭证 worker 上线（**经融合网关**，不允许直连后端；传输组合待 C-4① 重新定案——SDK 已统一 Bearer 头，原 D5 query+header 双凭证方向作废，见决策基线 D5 落地补记） | connection.ready 含 principal_id；平台主体列表显示 assistant 在线；后端身份为 tyac- 主体 owner 账号（非网关凭证默认主体） |
-| R-1b | apiKey/jwt worker 上线（自报 agentbot） | 建连成功；ready 含 principal_id；平台主体列表显示该服务账号 agentbot 在线 |
-| R-2 | tyac- worker 发起 chat（**协同 WS 通道**，tyac- 凭证分支生效；REST 对话通道身份受网关头压制，归属口径待 C-4③） | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
+| R-1 | tyac- 凭证 worker 上线（**经融合网关**，不允许直连后端；传输组合已收敛为独立头方案——网关凭证 Bearer 头 + tyac- 独立头，C-4① 已实测收口，见 D5 事实补记二与 §6.1）。**✅ 2026-12-03 真实验收 4/4 PASS**（R-1a ready principal==assistant / R-1b ONLINE / R-1c REST 身份反证 bare=100001(7)→overlay=root(3117) / R-1d 平台主体列表 client_type=assistant 在线） | connection.ready 含 principal_id；平台主体列表显示 assistant 在线；后端身份为 tyac- 主体 owner 账号（非网关凭证默认主体） |
+| R-1b | ~~apiKey/jwt worker 上线（自报 agentbot）~~ **口径修订（2026-12-03 用户确认）**：服务账号 worker 经网关建连必须携带该账号 agentbot 主体的 tyac- 独立头（网关 JWT Bearer + agentbot tyac- 叠加，与 C-4 夹具同款）。原「纯 apiKey/jwt 无 tyac-」形态在本机网关不可达：①本机 jwtauth 路由只验签不注入身份头（生产由上游注入 X-App-Id）；②后端 WS `_resolve_credential_principal` 对非 tyac- Bearer 一律拒绝（`connection.error 接入凭证无效或已被重置`，后端既定语义，单测 `test_build_connection_with_independent_credential_header_via_gateway` 明示）——纯 apiKey/jwt 形态仅在生产网关（有身份头注入）下成立。**✅ 2026-12-03 真实验收 2/2 PASS**（R-1b-a ready principal==服务账号 agentbot / R-1b-b 平台主体列表 client_type=agentbot 在线） | 建连成功；ready 含 principal_id；平台主体列表显示该服务账号 agentbot 在线 |
+| R-2 | tyac- worker 发起 chat（**协同 WS 通道**，tyac- 凭证分支生效；REST 对话通道身份按 C-4③ 方案 a 落 tyac- 主体账号）。**✅ 2026-12-03 真实验收 4/4 PASS**（R-2a/R-2b 两形态 remote_task 真实 chat 执行 SUCCESS；R-2c assistant 会话 principal_id==assistant 主体（非人类 default 82a7756e）；R-2d agentbot 会话 principal_id==agentbot 主体） | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
 | R-3 | 人类桌面 send_todo → 该 worker（assistant 与 agentbot 各一轮） | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
 | R-4 | 账号凭证形态 createTodo → 另一 assistant | 201 + taskId；目标执行；幂等键重复 → 409 |
 | R-5 | worker 收 task_result 通知（PN-A） | Hook 观察 + 只读对账 GET 发生且仅一次；无写操作 |
