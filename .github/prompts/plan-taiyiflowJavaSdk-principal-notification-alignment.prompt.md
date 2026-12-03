@@ -9,6 +9,7 @@
   - **D3=A**：通知发送先与后端确认 assistant 主体 REST 创建口径，确认后再实施；P-4 首期只做 todos 派发与 notification-policy 读写。
   - **D4（2026-12-03 用户修订）**：WS 自报 client-type 按认证形态区分——apiKey/jwt 走网关后台认证恒为服务账号，默认自报 `agentbot`（非人类主体）；persistentToken 为人类账号，固定 `text`（desktop 终端主体），assistant 主体必须持 tyac- 凭证。后端取证见速查表第 2 行。
   - **D5（2026-12-03 概念澄清；同日两轮用户网关事实补充后定案方向）**：慧码至一融合网关只有两种认证机制——用户会话令牌（persistentToken 换取 accessToken）与后台认证（apiKey/jwt），**tyac- 不是网关认证机制**，是后端应用层凭证。**用户确认的网关事实**：①网关透传 Authorization 头，认证逻辑独立于 dev 后端，tyac- 单独过不了网关；②**网关支持 `__TOKEN__` query 认证**；③**设计上不允许直连后台服务**，tyac- 形态一律经网关部署。**由此定案的传输方向（待 C-4 实测确认）**：协同 WS 用 `Authorization: Bearer tyac-` + `__TOKEN__=<网关凭证>` query——网关按 query 认证放行并透传 Authorization，后端 WS 凭证分支**优先于**网关身份分支（`services/client/service.py:1678-1683`，注释明确"凭凭证建连不依赖网关注入的登录头"，身份取 `credential_principal.owner_user_id`），tyac- 生效。REST 侧仍受网关身份头压制（auth/utils.py:79-80），tyac- 形态的 REST 调用（如 task_result 回报）身份走网关凭证主体，需 C-4 确认主体一致性策略。
+  - **D5 落地补记（2026-12-03，SDK 传输层已统一 Bearer 头）**：Java SDK（提交 `64b82bd`）与 Python SDK（提交 `3ee5831`，Phase 23）已将对话 WS 与协同 WS 握手统一为 `Authorization: Bearer` 头鉴权，**移除 `__TOKEN__` query**——依据本机融合网关实测（R5 D-WS / AL-4 环境）：网关 ssoauth 对 WS 握手只认 Bearer 头，未带头时 302 重定向登录页（SDK 侧表现为 403）；后端身份解析只读 headers，query 无消费点，保留徒增令牌进入访问/代理日志与 URL 留存的泄漏面。此前"用户确认网关支持 `__TOKEN__` query 认证"的口径与 WS 握手实测不符（query 认证能力可能仅覆盖 HTTP 下载类端点），以实测为准。**对本计划的影响**：D5 原"WS query+header 双凭证"传输方向中 query 通道已不存在，tyac- 形态经网关的传输组合**需 C-4 重新取证**（候选：网关凭证走 Bearer 头 + tyac- 走独立头/其他通道，或网关侧为 tyac- 提供放行口径）；C-4 未确认前 PN-B 不得按原双凭证方向实现传输层。显式 `credentialHeaders` 中的 Authorization 优先于 SDK 自动注入（Java/Python 一致），为 PN-B 保留凭证注入扩展点。Electron 因浏览器 WebSocket API 无法自定义请求头仍用 query，不在本次收敛范围。
 - 权威来源：`../taiyiflow-dev` 后端代码（本计划所有协议字段均已逐行核实，行号见各 Phase）。
 
 ---
@@ -120,7 +121,7 @@ Java 数字人可持 tyac- 凭证以 assistant/agentbot 主体上线；会话归
    - worker.yml 示例只写 `type: principal_credential` + `token-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL`。
 3. **协同 WS 握手**（`CollaborationPlugin.java:559-560` 硬编码处），`client-type` 按认证形态取默认值（2026-12-03 用户修订：**apiKey/jwt 走网关后台认证恒为服务账号，可自报 agentbot**）：
    - **apiKey/jwt**：网关解析恒为服务账号（`auth/utils.py:210/219` 强制 `is_service_account=True`），默认自报 `agentbot`；后端 `_principal_kind_for_connection`（service.py:1855-1867）对服务账号即使不自报也解析为 agentbot 主体，显式自报使语义清晰。允许 Builder 覆盖为 `assistant`（后端对服务账号自报 assistant 同样放行，解析为该服务账号名下 assistant 主体）。
-   - **tyac- 凭证**：后端以凭证裁决主体、忽略自报值；SDK 默认自报 `assistant`，允许覆盖 `agentbot`（仅语义表达，实际以凭证为准）。
+   - **tyac- 凭证**：后端以凭证裁决主体、忽略自报值；SDK 默认自报 `assistant`，允许覆盖 `agentbot`（仅语义表达，实际以凭证为准）。**传输层注意（D5 落地补记）**：SDK 握手已统一 `Authorization: Bearer` 头且无 `__TOKEN__` query，tyac- 经网关如何送达后端凭证分支待 C-4① 定案，未定案前本形态传输实现阻塞（自报语义与其余改动面可先行）。
    - **persistentToken**：人类账号（`is_service_account=False`），**固定 `text`，禁止自报 assistant/agentbot**（后端 `credential_required` 拒绝建连，service.py:1755-1756）；Builder 显式覆盖为 assistant/agentbot 时 SDK 侧直接抛 IllegalArgumentException，不发起注定失败的连接。该形态主体恒为 desktop 终端级；如需 assistant 主体须改用 tyac- 凭证。
    - `device-type` 保持 `java`（后端终端值表未知值仅影响 desktop 分支，服务账号/tyac- 分支不消费）。
 4. **`connection.ready` 暴露 principalId**：`handleConnectionReady`（现 690 附近）解析 `principal_id` 存为可观察字段；`DigitalWorker` 暴露 `principalId()`（ready 前为 null）。
@@ -223,13 +224,13 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | C-1 | assistant 主体 REST 通知创建口径（D3=A） | PN-D2 通知发送 | 与后端确认是否开放、路径与鉴权；确认前不实施 |
 | C-2 | tyac- 白名单是否扩展覆盖 `/agents/client/principals/todos` 与 notification-policy | PN-D 的 tyac- 形态可用性 | 与后端确认；未扩展前 SDK 按 §4.3 明确报错，账号凭证形态先行 |
 | C-3 | `connection.kicked` 凭证失效 reason 的结构化取值 | PN-B §2.6 判断条件 | 实施时读后端代码核实；无结构化 reason 则 tyac- 形态 kicked 一律停自动重连 |
-| C-4 | **tyac- 经网关传输组合的实测确认**（D5 已定方向，用户确认网关支持 `__TOKEN__` query 认证）。主验证项：① WS `Authorization: Bearer tyac-` + `__TOKEN__=<accessToken/apiKey>` query——网关按 query 放行且 Authorization 原样透传、后端凭证分支生效（代码已核实优先，service.py:1678-1683）；② 网关 query 认证时是否仍注入 `X-Credential-*` 头（WS 凭证分支不受影响，但需确认无其他副作用）；③ REST 侧 tyac- 被网关身份头压制（auth/utils.py:79-80），tyac- worker 的 REST 回报（task_result 等）实际落网关凭证主体——确认该主体与 tyac- 主体 owner 一致时的对账/审计口径，不一致时是否需网关凭证选用主体 owner 的会话令牌 | PN-B 传输实现按 D5 方向先行（WS query+header 双凭证）；③ 决定 REST 回报身份策略与 R-2/R-6 断言口径 | 本机融合网关实测（AL-4 同款环境）。后端代码事实已核实：WS `_resolve_credential_principal` 命中即走 `get_loginuser_by_userid(owner_user_id)`，**不依赖网关登录头**（service.py:1678-1683 注释明示）；`get_websocket_loginuser` 让位网关头仅发生在凭证分支未命中时。R5 D-WS"WS 只认 Authorization"结论修正为：**无 `__TOKEN__` query 时**只认 Authorization；query 认证为网关既有能力（用户确认） |
+| C-4 | **tyac- 经网关传输组合的实测确认**（D5 原方向为 query+header 双凭证；**2026-12-03 落地补记后需重新取证**——SDK 已统一 Bearer 头并移除 `__TOKEN__` query，Java `64b82bd` / Python `3ee5831`，且本机网关实测 WS 握手只认 Bearer 头，原 query 通道不可用）。主验证项：① tyac- 形态经网关的可行传输组合——网关凭证走 Bearer 头时 tyac- 如何送达后端凭证分支（独立头/网关放行口径，需与网关侧确认；原 `Bearer tyac-` + `__TOKEN__` query 组合已被实测否定）；② 网关认证时是否仍注入 `X-Credential-*` 头及其对 WS 凭证分支的影响；③ REST 侧 tyac- 被网关身份头压制（auth/utils.py:79-80），tyac- worker 的 REST 回报（task_result 等）实际落网关凭证主体——确认该主体与 tyac- 主体 owner 一致时的对账/审计口径，不一致时是否需网关凭证选用主体 owner 的会话令牌 | PN-B 传输实现**阻塞待 C-4① 定案**（不得按原双凭证方向实现）；③ 决定 REST 回报身份策略与 R-2/R-6 断言口径 | 本机融合网关实测（AL-4 同款环境）。后端代码事实已核实：WS `_resolve_credential_principal` 命中即走 `get_loginuser_by_userid(owner_user_id)`，**不依赖网关登录头**（service.py:1678-1683 注释明示）；`get_websocket_loginuser` 让位网关头仅发生在凭证分支未命中时。R5 D-WS"WS 只认 Authorization"结论**恢复有效**（本机实测：未带 Bearer 头 302→登录页）；此前"query 认证为网关既有能力"的用户口径与 WS 握手实测不符，可能仅覆盖 HTTP 下载类端点 |
 
 ## 7. 真实验收矩阵（实施完成后执行，环境沿用 AL-4/TS-9 本机融合网关）
 
 | 编号 | 场景 | 预期 |
 |------|------|------|
-| R-1 | tyac- 凭证 worker 上线（**经融合网关**，不允许直连后端；传输组合按 D5：WS `Authorization: Bearer tyac-` + `__TOKEN__=<网关凭证>` query，C-4 实测确认） | connection.ready 含 principal_id；平台主体列表显示 assistant 在线；后端身份为 tyac- 主体 owner 账号（非网关凭证默认主体） |
+| R-1 | tyac- 凭证 worker 上线（**经融合网关**，不允许直连后端；传输组合待 C-4① 重新定案——SDK 已统一 Bearer 头，原 D5 query+header 双凭证方向作废，见决策基线 D5 落地补记） | connection.ready 含 principal_id；平台主体列表显示 assistant 在线；后端身份为 tyac- 主体 owner 账号（非网关凭证默认主体） |
 | R-1b | apiKey/jwt worker 上线（自报 agentbot） | 建连成功；ready 含 principal_id；平台主体列表显示该服务账号 agentbot 在线 |
 | R-2 | tyac- worker 发起 chat（**协同 WS 通道**，tyac- 凭证分支生效；REST 对话通道身份受网关头压制，归属口径待 C-4③） | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
 | R-3 | 人类桌面 send_todo → 该 worker（assistant 与 agentbot 各一轮） | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
