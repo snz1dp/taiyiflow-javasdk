@@ -8,7 +8,7 @@
   - **D2=B**：P-2 直接做自动对账——`WorkerHook.onNotification` + `task_result` 通知驱动任务终态核对；对账只读、taskId 幂等、状态未知不重放副作用（约束 7/8）。
   - **D3=A**：通知发送先与后端确认 assistant 主体 REST 创建口径，确认后再实施；P-4 首期只做 todos 派发与 notification-policy 读写。
   - **D4（2026-12-03 用户修订）**：WS 自报 client-type 按认证形态区分——apiKey/jwt 走网关后台认证恒为服务账号，默认自报 `agentbot`（非人类主体）；persistentToken 为人类账号，固定 `text`（desktop 终端主体），assistant 主体必须持 tyac- 凭证。后端取证见速查表第 2 行。
-  - **D5（2026-12-03 概念澄清；2026-12-03 用户补充网关事实后修订）**：慧码至一融合网关只有两种认证机制——用户会话令牌（persistentToken 换取 accessToken）与后台认证（apiKey/jwt），**tyac- 不是网关认证机制**。tyac- 是后端应用层凭证（`extract_principal_credential` 仅在无网关注入身份头时生效，`auth/utils.py:77-85`）。**用户确认的网关事实**：网关透传 Authorization 头，但网关自身认证逻辑独立于 dev 后端——tyac- 无法通过网关认证，必须叠加一种网关可识别的凭证（用户会话令牌或后台认证）过网关。**设计上不允许直连后台服务**（用户约束，2026-12-03），tyac- 形态一律经网关部署。由此产生的通道矛盾：REST 侧网关身份头存在时 tyac- 被忽略（auth/utils.py:79-80）；协同 WS 侧后端凭证解析优先（service.py:1678-1683、1811-1828），但网关是否注入 `X-Credential-*` 头决定 WS 走凭证分支还是网关身份分支（`get_websocket_loginuser` 同样让位于网关头）。PN-B 传输策略与 R-1/R-2/R-6 验收以 C-4 取证结论为准。
+  - **D5（2026-12-03 概念澄清；同日两轮用户网关事实补充后定案方向）**：慧码至一融合网关只有两种认证机制——用户会话令牌（persistentToken 换取 accessToken）与后台认证（apiKey/jwt），**tyac- 不是网关认证机制**，是后端应用层凭证。**用户确认的网关事实**：①网关透传 Authorization 头，认证逻辑独立于 dev 后端，tyac- 单独过不了网关；②**网关支持 `__TOKEN__` query 认证**；③**设计上不允许直连后台服务**，tyac- 形态一律经网关部署。**由此定案的传输方向（待 C-4 实测确认）**：协同 WS 用 `Authorization: Bearer tyac-` + `__TOKEN__=<网关凭证>` query——网关按 query 认证放行并透传 Authorization，后端 WS 凭证分支**优先于**网关身份分支（`services/client/service.py:1678-1683`，注释明确"凭凭证建连不依赖网关注入的登录头"，身份取 `credential_principal.owner_user_id`），tyac- 生效。REST 侧仍受网关身份头压制（auth/utils.py:79-80），tyac- 形态的 REST 调用（如 task_result 回报）身份走网关凭证主体，需 C-4 确认主体一致性策略。
 - 权威来源：`../taiyiflow-dev` 后端代码（本计划所有协议字段均已逐行核实，行号见各 Phase）。
 
 ---
@@ -223,15 +223,15 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | C-1 | assistant 主体 REST 通知创建口径（D3=A） | PN-D2 通知发送 | 与后端确认是否开放、路径与鉴权；确认前不实施 |
 | C-2 | tyac- 白名单是否扩展覆盖 `/agents/client/principals/todos` 与 notification-policy | PN-D 的 tyac- 形态可用性 | 与后端确认；未扩展前 SDK 按 §4.3 明确报错，账号凭证形态先行 |
 | C-3 | `connection.kicked` 凭证失效 reason 的结构化取值 | PN-B §2.6 判断条件 | 实施时读后端代码核实；无结构化 reason 则 tyac- 形态 kicked 一律停自动重连 |
-| C-4 | **融合网关叠加凭证时 tyac- 的实际生效路径**（D5，用户已确认：网关透传 Authorization 头、网关认证独立于后端、tyac- 单独过不了网关、**不允许直连后端**）：① Authorization 放 tyac-、网关凭证放 `__TOKEN__` query 时，WS 网关是否放行（R5 D-WS 取证表明 WS 网关只认 Authorization 头，此组合疑似不可行）；② Authorization 放网关凭证（accessToken/apiKey）时，网关是否注入 `X-Credential-*` 头——若注入，后端 WS `get_websocket_loginuser` 与 REST 均让位网关身份，tyac- 无处安放；③ 是否存在网关认可的 tyac- 携带位（自定义头/query）且后端可读取（后端现仅读 Authorization 头，auth/utils.py:80-84、service.py:1817） | **PN-B 阻塞项**：tyac- 形态经网关的可行传输组合；若 ①②③ 均不可行，需后端/网关侧增量（如网关对 tyac- 前缀放行不注入身份头，或后端支持从独立头读取凭证），SDK 侧无法单方面闭环 | 本机融合网关实测（AL-4 同款环境）+ 网关配置核实。后端侧已确认：有网关身份头时 REST tyac- 被忽略（auth/utils.py:79-80），WS `get_websocket_loginuser` 同样让位（auth/utils.py:119-131）；`_resolve_credential_principal`（service.py:1811）虽优先读 Authorization，但其结果仅在无网关头路径下决定身份。**取证前 PN-B 的 tyac- 真实验收（R-1/R-2/R-6）阻塞，单测与协议模型部分可先行** |
+| C-4 | **tyac- 经网关传输组合的实测确认**（D5 已定方向，用户确认网关支持 `__TOKEN__` query 认证）。主验证项：① WS `Authorization: Bearer tyac-` + `__TOKEN__=<accessToken/apiKey>` query——网关按 query 放行且 Authorization 原样透传、后端凭证分支生效（代码已核实优先，service.py:1678-1683）；② 网关 query 认证时是否仍注入 `X-Credential-*` 头（WS 凭证分支不受影响，但需确认无其他副作用）；③ REST 侧 tyac- 被网关身份头压制（auth/utils.py:79-80），tyac- worker 的 REST 回报（task_result 等）实际落网关凭证主体——确认该主体与 tyac- 主体 owner 一致时的对账/审计口径，不一致时是否需网关凭证选用主体 owner 的会话令牌 | PN-B 传输实现按 D5 方向先行（WS query+header 双凭证）；③ 决定 REST 回报身份策略与 R-2/R-6 断言口径 | 本机融合网关实测（AL-4 同款环境）。后端代码事实已核实：WS `_resolve_credential_principal` 命中即走 `get_loginuser_by_userid(owner_user_id)`，**不依赖网关登录头**（service.py:1678-1683 注释明示）；`get_websocket_loginuser` 让位网关头仅发生在凭证分支未命中时。R5 D-WS"WS 只认 Authorization"结论修正为：**无 `__TOKEN__` query 时**只认 Authorization；query 认证为网关既有能力（用户确认） |
 
 ## 7. 真实验收矩阵（实施完成后执行，环境沿用 AL-4/TS-9 本机融合网关）
 
 | 编号 | 场景 | 预期 |
 |------|------|------|
-| R-1 | tyac- 凭证 worker 上线（**经融合网关**，不允许直连后端；传输组合待 C-4 取证定案，**取证前本项阻塞**） | connection.ready 含 principal_id；平台主体列表显示 assistant 在线 |
+| R-1 | tyac- 凭证 worker 上线（**经融合网关**，不允许直连后端；传输组合按 D5：WS `Authorization: Bearer tyac-` + `__TOKEN__=<网关凭证>` query，C-4 实测确认） | connection.ready 含 principal_id；平台主体列表显示 assistant 在线；后端身份为 tyac- 主体 owner 账号（非网关凭证默认主体） |
 | R-1b | apiKey/jwt worker 上线（自报 agentbot） | 建连成功；ready 含 principal_id；平台主体列表显示该服务账号 agentbot 在线 |
-| R-2 | tyac- worker 发起 chat | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
+| R-2 | tyac- worker 发起 chat（**协同 WS 通道**，tyac- 凭证分支生效；REST 对话通道身份受网关头压制，归属口径待 C-4③） | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
 | R-3 | 人类桌面 send_todo → 该 worker（assistant 与 agentbot 各一轮） | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
 | R-4 | 账号凭证形态 createTodo → 另一 assistant | 201 + taskId；目标执行；幂等键重复 → 409 |
 | R-5 | worker 收 task_result 通知（PN-A） | Hook 观察 + 只读对账 GET 发生且仅一次；无写操作 |
