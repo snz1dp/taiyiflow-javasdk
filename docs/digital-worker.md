@@ -288,12 +288,19 @@ public interface WorkerHook {
     default void onTaskStart(CollaborationPlugin.TaskDispatch task) {}
     default void onTaskFinish(CollaborationPlugin.TaskDispatch task, TaskExecutionState state) {}
     default void onTaskWaiting(String taskId, java.util.List<String> waitingCallIds) {} // tool_suspend 冻结，本地观察
-    default void onError(String stage, Throwable error) {}   // stage: start / task / report-outbox
+    default void onNotification(com.fasterxml.jackson.databind.JsonNode delivery) {} // PN-A：通知投递原文观察
+    default void onError(String stage, Throwable error) {}   // stage: start / task / report-outbox / notification / task-result-reconcile / credential / license
     default void onStop() {}
 }
 ```
 
 钩子（Hook）异常被隔离（仅告警日志），不影响任务结果。可接日志、指标或追踪系统；日志不得包含令牌或完整业务结果。
+
+### 通知接收与 task_result 只读对账（PN-A）
+
+- 所有 `notification.deliver` / `notification.recent` 投递经 `onNotification(delivery)` 观察，入参为平台投递 payload 原文（`notification_id/delivery_id/sender_principal_id/sender_kind/sender_display_name/intent/payload/title/content/...`）；ack 由插件在 Hook 之前自动发出，Hook 抛错走 `onError("notification", …)`，不影响其余 Hook 与对账。
+- `connection.ready` 后自动 `fetchRecentNotifications(50, null)` 补拉离线期间投递（插件按 delivery_id 去重）。
+- `intent=task_result` 且 `payload.task_id` 命中本 worker 执行注册表时，发起且仅发起一次只读 `GET /api/v1/agents/client/collaborations/{task_id}`（按 task_id+status 去重；GET 失败进入 60s 短冷却，不重试风暴、不影响 ack）。平台终态与本地不一致仅告警 + `onError("task-result-reconcile", …)`，**不取消、不重放、不改写本地执行**（约束 8）；未知 taskId 零平台调用。零 Hook 默认配置下对账仍工作。
 
 ## 记忆、产物与工作区（workspace）边界
 

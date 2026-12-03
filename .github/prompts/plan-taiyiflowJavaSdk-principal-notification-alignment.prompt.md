@@ -55,6 +55,15 @@ graph LR
 
 ## 1. Phase PN-A：通知接收装配与 task_result 自动对账（P-2，D2=B）
 
+> **状态：SDK 侧已实施（2026-12-03）**。落地形态与本节改动面一致：
+> - `WorkerHook.onNotification(JsonNode delivery)` default 空实现（payload 原文，不新造协议 record）。
+> - `DigitalWorker.onNotification`（包内方法，便于测试直调）：逐 Hook 调用并隔离异常（失败 Hook 走其余 Hook 的 `onError("notification", …)`），随后驱动对账；装配链 `.onNotification(this::onNotification)`。
+> - `TaskResultReconciler`（worker 包内新类）：intent=task_result + payload.task_id 非空触发；三档——a 命中执行注册表（`TaskExecutor.stateOfTaskId`，新增包内只读探针）→ 只读 `GET /api/v1/agents/client/collaborations/{task_id}`（经 CollaborationTaskClient/WorkerRestClient，tyac- 白名单覆盖），平台终态与本地不一致仅 warn + `onError("task-result-reconcile", …)`，零写调用；b 来源方派发登记留待 PN-D（本期无登记面，注释明示）；c 未知 taskId 仅 debug、零平台调用。幂等：插件层 delivery_id 去重 + 对账层 task_id+status 去重（LRU 1000）；GET 失败 60s 短冷却（冷却期新投递不重试，冷却后放行），失败不影响 ack。平台状态映射与 TaskExecutor.reconcile 快照口径一致（success/failed/offline/timeout/expired/cancelled）。
+> - 重启补投：`connection.ready` 回调内新增 `fetchRecentNotifications(50, null)`（best-effort，失败仅 warn）——取证发现原计划"现有链路已具备"表述不准确：插件有方法但 DigitalWorker 从未调用，本次补上装配。
+> - 测试：新增 `DigitalWorkerNotificationTest` 9 项（payload 原文透传、命中在途仅一次 GET + task_id+status 去重、终态不一致告警零写（RecordingReporter 反证零交互 + 本地状态不变断言）、未知 taskId 零调用、缺 task_id 忽略、GET 失败不抛 + 冷却、零 Hook 对账仍工作、Hook 抛错 onError("notification") 且其余 Hook/对账不受影响、插件 handleMessage 端到端 + delivery_id 去重）。worker 模块 132 tests 全绿；全仓回归 999 tests BUILD SUCCESS（core 632 / collaboration 47 / plugins 126 / browser 16 / worker 132 / starter 32 / examples 14，0 failures 0 errors）。
+> - 文档：docs/collaboration.md 通知语义节 + docs/digital-worker.md WorkerHook/通知对账节已同步。
+> - 真实验收 R-5 待执行（依赖真实 task_result 通知投递，见 §7）。
+
 ### 目标
 
 DigitalWorker 不再静默丢弃通知：所有 `notification.deliver` 经 `WorkerHook.onNotification` 可观察；`intent=task_result` 且关联本 worker 派发任务的投递触发**只读终态对账**。

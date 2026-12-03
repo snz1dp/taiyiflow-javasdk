@@ -226,6 +226,15 @@ public final class TaskExecutor {
         return execution == null ? null : execution.state;
     }
 
+    /** PN-A: read-only registry probe by collaboration task id (task_result reconciliation). */
+    TaskExecutionState stateOfTaskId(String taskId) {
+        if (taskId == null || taskId.isBlank()) {
+            return null;
+        }
+        Execution execution = executions.get("task:" + taskId);
+        return execution == null ? null : execution.state;
+    }
+
     boolean cancel(CollaborationPlugin.TaskCancel cancel) {
         if (cancel.taskId == null || cancel.taskId.isBlank()) {
             return false;

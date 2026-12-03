@@ -64,6 +64,7 @@ public final class DigitalWorker {
     private final WorkerTaskHandler taskHandler;
     private final AgentSessionTaskHandler agentSessionTaskHandler;
     private final TaskExecutor taskExecutor;
+    private final TaskResultReconciler taskResultReconciler;
     private final RestClient restClient;
     private final WorkerIdentityValidator identityValidator;
     private final String configuredClientId;
@@ -163,6 +164,14 @@ public final class DigitalWorker {
             });
         }
         this.taskExecutor = new TaskExecutor(taskHandler, reporter);
+        // PN-A (D2=B): task_result notifications drive a strictly read-only terminal
+        // reconciliation; mismatches surface as onError("task-result-reconcile", …) only.
+        this.taskResultReconciler = new TaskResultReconciler(restClient,
+                taskExecutor::stateOfTaskId,
+                (taskId, platformStatus, localState) -> notifyHooks(hook -> hook.onError(
+                        "task-result-reconcile", new IllegalStateException(
+                                "Platform terminal status " + platformStatus + " differs from local "
+                                        + localState + " for task " + taskId + " (read-only, no action)"))));
         this.agentSessionTaskHandler.onControl(taskExecutor::registerControl, taskExecutor::unregisterControl);
         this.agentSessionTaskHandler.onTaskWaiting((taskId, waitingCallIds) ->
                 notifyHooks(hook -> hook.onTaskWaiting(taskId, waitingCallIds)));
@@ -273,7 +282,17 @@ public final class DigitalWorker {
                         agentSessionTaskHandler.recoverDisconnectedSessions();
                         runtime.online();
                         readyLatch.countDown();
+                        // PN-A: restart re-delivery — pull recent notifications so deliveries
+                        // missed while offline reach onNotification/task_result reconciliation.
+                        // The plugin dedups by delivery_id; failures only warn (best effort).
+                        try {
+                            collaboration.fetchRecentNotifications(50, null);
+                        } catch (RuntimeException exception) {
+                            log.warn("Failed to request recent notifications after ready: {}",
+                                    exception.getMessage());
+                        }
                     })
+                    .onNotification(this::onNotification)
                     .onKicked(this::onKicked);
             collaboration.start();
             if (!readyLatch.await(connectTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
@@ -674,6 +693,28 @@ public final class DigitalWorker {
                             + "); replace the credential secret and restart the worker")));
         }
         runtime.offline();
+    }
+
+    /**
+     * PN-A: every notification.v1 delivery is observable through WorkerHook.onNotification
+     * (payload verbatim), then intent=task_result deliveries drive the read-only reconciler.
+     * A failing hook surfaces onError("notification", …) without affecting other hooks, the
+     * reconciler or the ack (the plugin acks before this handler runs).
+     */
+    void onNotification(com.fasterxml.jackson.databind.JsonNode delivery) {
+        for (WorkerHook hook : workerHooks) {
+            try {
+                hook.onNotification(delivery);
+            } catch (RuntimeException exception) {
+                log.warn("WorkerHook.onNotification failed", exception);
+                notifyHooks(other -> {
+                    if (other != hook) {
+                        other.onError("notification", exception);
+                    }
+                });
+            }
+        }
+        taskResultReconciler.onDelivery(delivery);
     }
 
     private void notifyHooks(Consumer<WorkerHook> action) {

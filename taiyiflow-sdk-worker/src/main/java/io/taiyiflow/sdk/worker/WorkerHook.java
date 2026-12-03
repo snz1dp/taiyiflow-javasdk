@@ -22,6 +22,17 @@ public interface WorkerHook {
     default void onTaskFinish(CollaborationPlugin.TaskDispatch task, TaskExecutionState state) {
     }
 
+    /**
+     * PN-A (D2=B): observation of every notification.v1 delivery, with the platform payload
+     * verbatim (notification_id/delivery_id/sender_principal_id/sender_kind/sender_display_name/
+     * intent/payload/title/content/... — see backend notifications.build_notification_delivery_payload).
+     * The delivery is acknowledged by the plugin before hooks run; hook failures never affect
+     * the ack or other hooks. intent=task_result deliveries additionally drive a read-only
+     * terminal reconciliation (see TaskResultReconciler); this hook stays observation-only.
+     */
+    default void onNotification(com.fasterxml.jackson.databind.JsonNode delivery) {
+    }
+
     default void onError(String stage, Throwable error) {
     }
 
