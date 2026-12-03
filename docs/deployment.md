@@ -212,7 +212,7 @@ extensions:
 
 ## 经 Dashserv 网关接入的身份要求
 
-DigitalWorker 经 Dashserv 网关接入平台时，**SDK 侧认证头不变**（REST 仍发 `Authorization: Bearer`，WS 仍走 `__TOKEN__`）；`X-Credential-Username`、`X-Credential-Userid`、`X-User-Scope`、`X-App-Id` 由网关注入，后端身份实际取自这些头。部署须满足：
+DigitalWorker 经 Dashserv 网关接入平台时，**SDK 侧认证统一走 `Authorization: Bearer` 头**（REST 与 WS 握手一致；WS 不再携带 `__TOKEN__` query，网关 ssoauth 对 WS 握手只认 Bearer 头）；`X-Credential-Username`、`X-Credential-Userid`、`X-User-Scope`、`X-App-Id` 由网关注入，后端身份实际取自这些头。部署须满足：
 
 - **`X-App-Id` 必须是已注册的 Dashserv consumer（调用身份 code，即 Consumer.username），且映射到启用应用**——它不再直接等于应用代码。后端经 `GET {gateway_dashserv_api_url}/consumers/{code}` 校验 consumer 存在、`enabled=true`、`app_code` 非空，再以 `app_code` 作服务账号名四级校验（本地用户有效、XEAI 功能节点启用、存在启用应用、XEAI 用户启用）；任一失败返回 **401「服务账号或关联应用无效」**。
 - **XEAI 侧禁用即 401**：XEAI 是远程统一身份认证用户中心，应用在其中注册为功能节点；即使网关 consumer 正常，XEAI 禁用应用后服务账号路径同样拒绝。

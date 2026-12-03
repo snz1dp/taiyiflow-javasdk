@@ -214,16 +214,52 @@ class CollaborationProtocolTest {
     }
 
     @Test
-    void reconnectUrlReadsLatestAccessToken() {
+    void reconnectHandshakeReadsLatestAccessTokenViaBearerHeader() {
         AtomicReference<String> token = new AtomicReference<>("access-1");
         CollaborationPlugin plugin = new CollaborationPlugin(
                 "http://localhost", token::get, CollaborationPlugin.ROLE_COLLABORATION_WORKER,
                 "client-1", "device-1", null, Map.of());
-        assertTrue(plugin.buildWebSocketUrl().contains("__TOKEN__=access-1"));
+
+        // URL 不携带令牌 query；认证走 Authorization: Bearer 头，每次连接取最新 token。
+        assertFalse(plugin.buildWebSocketUrl().contains("__TOKEN__"));
+        assertFalse(plugin.buildWebSocketUrl().contains("access-1"));
+
+        java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        plugin.applyHandshakeHeaders(recordingWsBuilder(headers));
+        assertEquals("Bearer access-1", headers.get("Authorization"));
 
         token.set("access-2");
+        assertFalse(plugin.buildWebSocketUrl().contains("access-2"));
+        headers.clear();
+        plugin.applyHandshakeHeaders(recordingWsBuilder(headers));
+        assertEquals("Bearer access-2", headers.get("Authorization"));
+    }
 
-        assertTrue(plugin.buildWebSocketUrl().contains("__TOKEN__=access-2"));
+    @Test
+    void explicitCredentialAuthorizationWinsOverBearerToken() {
+        CollaborationPlugin plugin = new CollaborationPlugin(
+                "http://localhost", () -> "access-token", CollaborationPlugin.ROLE_COLLABORATION_WORKER,
+                "client-1", "device-1", null, Map.of("Authorization", "Bearer external-jwt"));
+        java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        plugin.applyHandshakeHeaders(recordingWsBuilder(headers));
+        assertEquals("Bearer external-jwt", headers.get("Authorization"));
+    }
+
+    /** Records header() calls so handshake auth can be asserted without a live connection. */
+    private static java.net.http.WebSocket.Builder recordingWsBuilder(java.util.Map<String, String> headers) {
+        return (java.net.http.WebSocket.Builder) java.lang.reflect.Proxy.newProxyInstance(
+                CollaborationProtocolTest.class.getClassLoader(),
+                new Class<?>[]{java.net.http.WebSocket.Builder.class},
+                (proxy, method, args) -> {
+                    if ("header".equals(method.getName())) {
+                        headers.put((String) args[0], (String) args[1]);
+                        return proxy;
+                    }
+                    if ("toString".equals(method.getName())) {
+                        return "RecordingBuilder";
+                    }
+                    return proxy;
+                });
     }
 
     @Test

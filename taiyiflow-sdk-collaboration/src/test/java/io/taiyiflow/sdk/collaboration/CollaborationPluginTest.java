@@ -55,7 +55,8 @@ class CollaborationPluginTest {
         method.setAccessible(true);
         String url = (String) method.invoke(plugin);
         assertTrue(url.startsWith("wss://api.example.com/api/v1/agents/client/websocket?"));
-        assertTrue(url.contains("__TOKEN__=key"));
+        assertFalse(url.contains("__TOKEN__"));
+        assertFalse(url.contains("key"));
         assertTrue(url.contains("connection-role=collaboration_worker"));
     }
 

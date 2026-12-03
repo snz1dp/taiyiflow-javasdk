@@ -326,15 +326,7 @@ public class CollaborationPlugin {
         }
         log.debug("Connecting collaboration WS for client {}", clientId);
         WebSocket.Builder builder = httpClient.newWebSocketBuilder();
-        credentialHeaders.forEach(builder::header);
-        // R5 缺陷修复：生产网关（长沙慧码至一AI服务融合网关）对 WS 握手只认 Authorization: Bearer 头，
-        // 不识别 __TOKEN__ query（未带头时 302 重定向到登录页，SDK 侧表现为 403）。
-        // 与 REST 通道一致携带 Bearer 头；每次连接动态取最新 token，重连不缓存过期凭证。
-        // __TOKEN__ query 保留以兼容直连后端（无网关）场景。
-        String token = accessToken.get();
-        if (token != null && !token.isBlank()) {
-            builder.header("Authorization", "Bearer " + token);
-        }
+        applyHandshakeHeaders(builder);
         builder.buildAsync(URI.create(buildWebSocketUrl()), new CollaborationListener())
                 .thenAccept(this::onConnected)
                 .exceptionally(ex -> {
@@ -538,6 +530,23 @@ public class CollaborationPlugin {
         }
     }
 
+    /**
+     * Apply handshake headers: credential headers first, then Authorization Bearer.
+     * R5 缺陷修复：生产网关（长沙慧码至一AI服务融合网关）对 WS 握手只认 Authorization: Bearer 头，
+     * 不识别令牌 query（未带头时 302 重定向到登录页，SDK 侧表现为 403）。
+     * 与 REST 通道一致携带 Bearer 头；每次连接动态取最新 token，重连不缓存过期凭证。
+     * 令牌 query 已移除：后端身份解析只读 headers，query 无兼容价值且徒增泄漏面。
+     * 显式 credentialHeaders 中的 Authorization 优先（与对话 WS 一致）。
+     */
+    void applyHandshakeHeaders(WebSocket.Builder builder) {
+        credentialHeaders.forEach(builder::header);
+        String token = accessToken.get();
+        if (token != null && !token.isBlank()
+                && credentialHeaders.keySet().stream().noneMatch(k -> k.equalsIgnoreCase("Authorization"))) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+    }
+
     String buildWebSocketUrl() {
         String base = baseUrl;
         if (base.startsWith("https://")) {
@@ -547,8 +556,9 @@ public class CollaborationPlugin {
         } else if (!base.startsWith("ws://") && !base.startsWith("wss://")) {
             base = "wss://" + base;
         }
+        // 认证走 Authorization: Bearer 头（见 connect()），URL 不再携带令牌 query。
+        // 后端身份解析只读 headers，直连后端场景同样依赖 credentialHeaders，query 无兼容价值。
         Map<String, String> query = new LinkedHashMap<>();
-        query.put("__TOKEN__", accessToken.get());
         if (!isBlank(clientId)) {
             query.put("client-id", clientId);
         }

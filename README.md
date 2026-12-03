@@ -304,7 +304,7 @@ worker.start();
 - **首帧**：连接后 10s 内发送 `ChatRequest`（input_value/session_id/tweaks/...）；消息正文在 `data.chunk`。
 - **工具调用**：流内 `client_tool` / `mcp_tool` / `built_in` 事件；结果回传走 REST `POST /api/v1/agents/client/call/result`（首帧后服务端不再读 WS）。
 - **协同 WS**：`/api/v1/agents/client/websocket`，`{type,event,payload}` 封套，`connection.ready` 后收任务。
-- **鉴权**：REST 用 `Authorization: Bearer`；WS 用 query `__TOKEN__`。
+- **鉴权**：REST 与 WS 握手均用 `Authorization: Bearer` 头；WS URL 不携带令牌 query。
 
 事件类型（11 种）与关闭码见 [docs/protocol.md](docs/protocol.md)。
 

@@ -75,7 +75,7 @@ taiyiflow-javasdk/
 - WS 首帧：`SimplifiedAPIRequest`（input_value/session_id/run_id/message_id/tweaks/files/request_type/...），10s 内发送。
 - 消息正文在 **`data.chunk`**；事件类型共 11 种（message/heartbeat/error/close/custom/bytes/tool_call/file_written/client_tool/mcp_tool/built_in）。
 - 工具调用走 **`client_tool`/`mcp_tool`/`built_in`** 流内事件；结果回传走 **REST `POST /agents/client/call/result`**（首帧后服务端不再读 WS，禁止 WS 回传）。
-- 鉴权：REST 用 `Authorization: Bearer`；WS 用 query `__TOKEN__`；后端身份实际取自 `X-Credential-*`（网关注入）。
+- 鉴权：REST 与 WS 握手均用 `Authorization: Bearer` 头（WS 不再携带 `__TOKEN__` query，网关 ssoauth 只认 Bearer 头）；后端身份实际取自 `X-Credential-*`（网关注入）。
 - 协同 WS：`{type,event,payload}` 封套；握手传 client-id/device-id（primary_cli 必须 instance_id），收 `connection.ready`；无 register 首帧。
 - 服务端实例断连恢复：AUTO 按 attach → resume → 确认原执行不可恢复后自动 start；优先复用 session_id 并换新 run_id，原会话失效才新建会话。状态未知或有不确定副作用时禁止重发；跨实例恢复依赖平台共享状态/故障接管与幂等。
 - 浏览器能力对齐 Electron 的 Chromium-only 边界：支持 HEADLESS Chromium 与 REMOTE_CDP，`set_browser_type` 对其他浏览器类型显式返回不支持。

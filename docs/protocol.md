@@ -12,7 +12,7 @@
 
 ### WebSocket
 
-- 端点：`WS /api/v1/run/{flow_id}/websocket`，鉴权用 query `__TOKEN__`。
+- 端点：`WS /api/v1/run/{flow_id}/websocket`，鉴权用 `Authorization: Bearer` 头（URL 不携带令牌 query）。
 - 首帧：连接后 **10s 内**发送 `ChatRequest` JSON；超时或非法首帧服务端关闭（4002）。
 - 首帧后服务端不再读 WS：**工具结果禁止 WS 回传**，必须走 REST。
 - 服务端推送封套：`{"event": "...", "data": {...}}`；消息正文在 `data.chunk`。
@@ -119,7 +119,8 @@
 ## 协同 WS
 
 - 端点：`/api/v1/agents/client/websocket`；封套 `{type, event, payload}`。
-- 握手 query：`__TOKEN__`、`client-id`、`device-id`、`connection-role`、`device-type=java`、`client-type=text`、`instance-id`（如有）；worker 角色附 `capabilities=notification.v1,task.remote_task.v1,task.dialogue_subtask.v1,agent_loop.resume.v1`。
+- 握手 header：`Authorization: Bearer <accessToken>`（网关 ssoauth 只认 Bearer 头，令牌 query 已移除）。
+- 握手 query：`client-id`、`device-id`、`connection-role`、`device-type=java`、`client-type=text`、`instance-id`（如有）；worker 角色附 `capabilities=notification.v1,task.remote_task.v1,task.dialogue_subtask.v1,agent_loop.resume.v1`。
 - `primary_cli` 角色必须携带 instance_id；无 register 首帧，收 `connection.ready` 即就绪。
 - 事件与回调见 [collaboration.md](collaboration.md)。
 
@@ -157,6 +158,6 @@
 
 ## 鉴权与换牌
 
-- REST：`Authorization: Bearer <accessToken>`；WS：query `__TOKEN__`。
+- REST 与 WS 握手：均为 `Authorization: Bearer <accessToken>` 头；WS URL 不携带令牌 query。
 - `accessToken(Supplier<String>)` 每次请求读取最新令牌。
 - WorkerAuth 401 换牌按认证代次合并，每个操作最多重试一次；persistentToken 确定性拒绝（400/401/403/410）清空凭据。

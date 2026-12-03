@@ -8,11 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -95,7 +93,7 @@ public class StreamClient {
         StreamHandle handle = new StreamHandle();
 
         WebSocket.Builder webSocketBuilder = httpClient.newWebSocketBuilder();
-        credentialHeaders.forEach(webSocketBuilder::header);
+        applyHandshakeHeaders(webSocketBuilder);
         CompletableFuture<WebSocket> wsFuture = webSocketBuilder
                 .buildAsync(URI.create(wsUrl), new WebSocket.Listener() {
                     private final StringBuilder textBuffer = new StringBuilder();
@@ -188,6 +186,21 @@ public class StreamClient {
         }
     }
 
+    /**
+     * Apply handshake headers: credential headers first, then Authorization Bearer.
+     * 网关（ssoauth）对 WS 握手只认 Authorization: Bearer 头，不消费令牌 query；
+     * 后端身份解析同样只读 headers。令牌每次连接动态取最新值，重连不缓存过期凭证。
+     * 显式 credentialHeaders 中的 Authorization 优先（与协同 WS 一致）。
+     */
+    void applyHandshakeHeaders(WebSocket.Builder builder) {
+        credentialHeaders.forEach(builder::header);
+        String token = accessToken.get();
+        if (token != null && !token.isBlank()
+                && credentialHeaders.keySet().stream().noneMatch(k -> k.equalsIgnoreCase("Authorization"))) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+    }
+
     private String buildWebSocketUrl() {
         String base = baseUrl;
         if (base.startsWith("https://")) {
@@ -197,8 +210,9 @@ public class StreamClient {
         } else if (!base.startsWith("ws://") && !base.startsWith("wss://")) {
             base = "wss://" + base;
         }
-        return base + "/api/v1/run/" + flowId + "/websocket?__TOKEN__="
-                + URLEncoder.encode(accessToken.get(), StandardCharsets.UTF_8);
+        // 认证走 Authorization: Bearer 头（见 stream()），URL 不再携带令牌 query，
+        // 避免令牌进入访问日志/代理日志/URL 留存。
+        return base + "/api/v1/run/" + flowId + "/websocket";
     }
 
     /**
