@@ -101,7 +101,8 @@ public record WorkerConfig(
             Boolean crossSessionMemoryEnabled,
             List<Path> instructionDirectories,
             String clientType,
-            Integer fallbackSessionConcurrency) {
+            Integer fallbackSessionConcurrency,
+            String defaultFlowId) {
         public Request {
             inputType = inputType == null ? "chat" : inputType;
             outputType = outputType == null ? "chat" : outputType;
@@ -115,6 +116,22 @@ public record WorkerConfig(
             if (fallbackSessionConcurrency < -1) {
                 throw new IllegalArgumentException("request.fallback-session-concurrency must be >= -1");
             }
+            if (defaultFlowId != null && defaultFlowId.isBlank()) {
+                throw new IllegalArgumentException("request.default-flow-id must not be blank");
+            }
+        }
+
+        /** Source-compatible constructor for callers predating request.default-flow-id. */
+        public Request(String requestType, String inputType, String outputType, String model, Boolean reasoning,
+                       Boolean internetSearch, List<String> knowledgeScopes, List<String> knowledgeDocs,
+                       Boolean autoLoopEnabled, Integer autoLoopMaxRounds, String imageGeneration, String groupId,
+                       List<String> relationSessions, String agentAppId, String agentAppOwnerId,
+                       String clientContextDir, Boolean longTermMemoryEnabled, Boolean crossSessionMemoryEnabled,
+                       List<Path> instructionDirectories, String clientType, Integer fallbackSessionConcurrency) {
+            this(requestType, inputType, outputType, model, reasoning, internetSearch, knowledgeScopes, knowledgeDocs,
+                    autoLoopEnabled, autoLoopMaxRounds, imageGeneration, groupId, relationSessions, agentAppId,
+                    agentAppOwnerId, clientContextDir, longTermMemoryEnabled, crossSessionMemoryEnabled,
+                    instructionDirectories, clientType, fallbackSessionConcurrency, null);
         }
 
         /** Source-compatible constructor for callers predating request.fallback-session-concurrency. */
@@ -145,7 +162,7 @@ public record WorkerConfig(
 
         public static Request defaults() {
             return new Request(null, null, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null, null);
         }
     }
 

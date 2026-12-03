@@ -57,6 +57,7 @@ request:
   input-type: chat
   output-type: chat
   fallback-session-concurrency: 3  # /config failure fallback; SDK default -1 unlimited, production recommendation 3
+  # default-flow-id: <flow-uuid>  # fallback flow when a task payload has no flow_id; SERVER_DEFAULT resolves /config default_flow_id at start(); unset = fail fast; explicit payload flow always wins
   # client-type: device  # first-frame client_type; the backend merges built-in skills by this value
   # model: qwen-max
   # reasoning: true

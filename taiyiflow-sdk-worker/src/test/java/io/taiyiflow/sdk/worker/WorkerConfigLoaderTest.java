@@ -145,6 +145,7 @@ class WorkerConfigLoaderTest {
         assertEquals("chat", defaults.outputType());
         assertEquals(Boolean.FALSE, defaults.autoLoopEnabled());
         assertEquals("AUTO", defaults.imageGeneration());
+        org.junit.jupiter.api.Assertions.assertNull(defaults.defaultFlowId());
         assertTrue(defaults.instructionDirectories().isEmpty());
         assertTrue(defaults.relationSessions().isEmpty());
         assertTrue(defaults.knowledgeScopes().isEmpty());
@@ -169,6 +170,7 @@ class WorkerConfigLoaderTest {
                   long-term-memory-enabled: true
                   cross-session-memory-enabled: false
                   instruction-directories: [/etc/taiyiflow/instructions]
+                  default-flow-id: fallback-flow
                 """);
         WorkerConfig.Request request = new WorkerConfigLoader().load(configured).request();
         assertEquals("qwen-max", request.model());
@@ -187,6 +189,7 @@ class WorkerConfigLoaderTest {
         assertEquals(Boolean.TRUE, request.longTermMemoryEnabled());
         assertEquals(Boolean.FALSE, request.crossSessionMemoryEnabled());
         assertEquals(java.util.List.of(Path.of("/etc/taiyiflow/instructions")), request.instructionDirectories());
+        assertEquals("fallback-flow", request.defaultFlowId());
     }
 
     @Test

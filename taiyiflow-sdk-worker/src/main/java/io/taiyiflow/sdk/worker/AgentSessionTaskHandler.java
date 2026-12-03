@@ -29,6 +29,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AgentSessionTaskHandler.class);
 
     private final Function<String, TaiyiAgent> agentFactory;
+    // Default-flow fallback: only fills a MISSING payload flow_id. An explicit payload flow
+    // always wins (platform dispatch stays authoritative); null keeps the fail-fast behavior.
+    private volatile String defaultFlowId;
     private volatile SubtaskMcpResolver mcpResolver = (flowId, names) -> mapper.createObjectNode();
     private final Map<String, TaiyiAgent> agents = new ConcurrentHashMap<>();
     private final Map<String, SessionExecution> sessions = new ConcurrentHashMap<>();
@@ -65,6 +68,16 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         this.mcpResolver = value == null ? (flowId, names) -> mapper.createObjectNode() : value;
     }
 
+    /**
+     * Default-flow fallback for dispatches whose payload carries no flow_id. The factory
+     * receives null and resolves the server default flow ({@code /config default_flow_id},
+     * same semantics as {@code TaiyiAgent.Builder} without an explicit flowId). An explicit
+     * payload flow_id always wins; this never rewrites a platform-assigned flow.
+     */
+    void defaultFlowId(String value) {
+        this.defaultFlowId = value == null || value.isBlank() ? null : value;
+    }
+
     void onTaskWaiting(BiConsumer<String, List<String>> observer) {
         this.taskWaiting = observer == null ? (taskId, waitingCallIds) -> { } : observer;
     }
@@ -78,7 +91,16 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     @Override
     public Object execute(CollaborationPlugin.TaskDispatch task, TaskProgress progress) throws Exception {
         if (task.flowId == null || task.flowId.isBlank()) {
-            throw new IllegalArgumentException("Agent session task requires flowId");
+            // Default-flow fallback: fill only a MISSING payload flow_id. The resolved value
+            // is written back so session keys, checkpoints and platform reports all carry the
+            // same flow identity. Without a configured fallback the fail-fast behavior stays.
+            String fallback = defaultFlowId;
+            if (fallback == null) {
+                throw new IllegalArgumentException(
+                        "Agent session task requires flowId (payload flow_id is missing and no default flow is configured)");
+            }
+            task.flowId = fallback;
+            log.info("Task {} has no payload flow_id; falling back to default flow {}", task.taskId, fallback);
         }
         if (task.inputValue == null || task.inputValue.isBlank()) {
             throw new IllegalArgumentException("Agent session task requires inputValue");

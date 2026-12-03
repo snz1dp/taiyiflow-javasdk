@@ -164,6 +164,48 @@ class DigitalWorkerAutoConfigurationTest {
                 });
     }
 
+    @Test
+    void defaultFlowFallbackResolutionOrder(@TempDir Path workspace) {
+        // Explicit worker request.default-flow-id wins over the platform flow-id.
+        runner(workspace)
+                .withPropertyValues(
+                        "taiyiflow.flow-id=platform-flow",
+                        "taiyiflow.worker.request.default-flow-id=worker-flow")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals("worker-flow", field(context.getBean(DigitalWorker.class), "defaultFlowId"));
+                });
+        // Platform flow-id doubles as the worker fallback when the worker section is unset.
+        runner(workspace)
+                .withPropertyValues("taiyiflow.flow-id=platform-flow")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals("platform-flow", field(context.getBean(DigitalWorker.class), "defaultFlowId"));
+                });
+        // use-default-flow maps to the SERVER_DEFAULT sentinel (resolved at start()).
+        runner(workspace)
+                .withPropertyValues("taiyiflow.use-default-flow=true")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals(DigitalWorker.USE_SERVER_DEFAULT_FLOW,
+                            field(context.getBean(DigitalWorker.class), "defaultFlowId"));
+                });
+        // Nothing configured: fail-fast behavior stays (null fallback).
+        runner(workspace)
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertNull(field(context.getBean(DigitalWorker.class), "defaultFlowId"));
+                });
+    }
+
     private static Object field(DigitalWorker worker, String name) throws Exception {
         java.lang.reflect.Field field = DigitalWorker.class.getDeclaredField(name);
         field.setAccessible(true);

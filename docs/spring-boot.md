@@ -112,6 +112,8 @@ taiyiflow:
 
 `max-session-concurrency` 语义：显式配置优先于服务端 `/config` 的 `client_max_session_concurrency`（缺省 3）；`0` 阻止一切新对话。`/config` 拉取失败时使用 `request.fallback-session-concurrency`（默认 **-1 不限**，生产建议显式设为 **3**，与 Electron 收紧语义对齐；配置值须 ≥ -1）。配额只拦 `chat()` 新执行，resume/attach/retry/repeat 不受限。详见[执行控制](execution-control.md)。
 
+`request.default-flow-id` 语义：任务 payload 缺 `flow_id` 时的兜底 flow。解析优先级为 `taiyiflow.worker.request.default-flow-id` > 顶层 `taiyiflow.flow-id` > `taiyiflow.use-default-flow`（`SERVER_DEFAULT`，start() 时解析 `/config default_flow_id`）> 不兜底（缺失即失败）。payload 显式 `flow_id` 始终优先，兜底只补缺失、绝不改写平台派发；`/config` 不可用或缺字段时保持 fail-fast。详见[数字人运行时](digital-worker.md)。
+
 浏览器需另行引入 `io.taiyiflow:taiyiflow-sdk-browser:1.0.0-SNAPSHOT`；其中 Playwright 为 optional 依赖，HEADLESS 运行时须由应用另行声明 `com.microsoft.playwright:playwright:1.49.0` 并准备 Chromium。HEADLESS 与 REMOTE_CDP 二选一；`allowed-hosts` / `allowed-cidrs` 是访问边界，不能用宽泛公网规则替代业务白名单。远程 endpoint 与 Authorization 推荐通过环境变量占位注入，配置元数据和日志不得输出实际值。技能只提供提示内容，不自动扩大 available_tools、审批、沙盒或网络权限；`skill_create/upload/delete` 属于写操作，仍走 PermissionHook。技能目录、frontmatter、来源覆盖、显式选择与供应语义见[技能配置与供应](skills.md)。
 
 ### 钩子（Hook）Bean 自动挂载
@@ -200,6 +202,7 @@ taiyiflow:
     approval-channel: PLATFORM     # PLATFORM / LOCAL_CALLBACK；权限决策先经 PermissionGate，仅 ASK 进入审批通道
     request:                       # 与 taiyiflow.request 同语义（首帧默认值，chat/chat、auto-loop 默认关）
       # fallback-session-concurrency: 3  # /config 失败回落；默认 -1 不限，生产建议 3
+      # default-flow-id: <flow-uuid>  # 任务 payload 缺 flow_id 时的兜底 flow；缺省回落 taiyiflow.flow-id，再回落 use-default-flow（SERVER_DEFAULT）；payload 显式 flow 始终优先
       # model: qwen-max
       # client-type: device        # 首帧 client_type，默认 device；服务端按此合并内置技能
       # knowledge-scopes: []

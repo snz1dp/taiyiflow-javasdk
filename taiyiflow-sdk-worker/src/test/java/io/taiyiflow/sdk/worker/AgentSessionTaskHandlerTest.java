@@ -1129,6 +1129,80 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    @Test
+    void missingPayloadFlowFallsBackToConfiguredDefaultFlow() throws Exception {
+        List<String> flows = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            flows.add(path.substring("/api/v1/run/".length(), path.length() - "/stream".length()));
+            exchange.getRequestBody().readAllBytes();
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.defaultFlowId("default-flow");
+            CollaborationPlugin.TaskDispatch task = task("fallback-input");
+            task.flowId = null;
+            ObjectNode result = (ObjectNode) handler.execute(task, progress -> { });
+            assertEquals("ok", result.required("text").asText());
+            assertEquals(List.of("default-flow"), flows);
+            // The resolved flow is written back so session keys and reports share one identity.
+            assertEquals("default-flow", task.flowId);
+        }
+    }
+
+    @Test
+    void explicitPayloadFlowAlwaysWinsOverDefaultFlow() throws Exception {
+        List<String> flows = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            flows.add(path.substring("/api/v1/run/".length(), path.length() - "/stream".length()));
+            exchange.getRequestBody().readAllBytes();
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.defaultFlowId("default-flow");
+            CollaborationPlugin.TaskDispatch task = task("explicit-input");
+            task.flowId = "flow-1";
+            handler.execute(task, progress -> { });
+            assertEquals(List.of("flow-1"), flows);
+            assertEquals("flow-1", task.flowId);
+        }
+    }
+
+    @Test
+    void missingPayloadFlowWithoutDefaultStillFailsFast() {
+        AtomicInteger agents = new AtomicInteger();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> {
+            agents.incrementAndGet();
+            return agent(flowId, () -> "token");
+        })) {
+            CollaborationPlugin.TaskDispatch task = task("no-flow");
+            task.flowId = " ";
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> handler.execute(task, progress -> { }));
+            assertTrue(error.getMessage().contains("flowId"));
+            // Counter-proof: no agent is created and no chat is started on the failure path.
+            assertEquals(0, agents.get());
+        }
+    }
+
+    @Test
+    void blankDefaultFlowIsIgnoredAndFailFastStays() {
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.defaultFlowId("  ");
+            CollaborationPlugin.TaskDispatch task = task("no-flow");
+            task.flowId = null;
+            assertThrows(IllegalArgumentException.class, () -> handler.execute(task, progress -> { }));
+        }
+    }
+
     private static String queryParam(HttpExchange exchange, String name) {
         for (String pair : exchange.getRequestURI().getRawQuery().split("&")) {
             int equals = pair.indexOf('=');

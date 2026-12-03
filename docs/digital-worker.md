@@ -64,6 +64,7 @@ worker.await();   // 常驻；SIGTERM 时 stop()
 | `subtaskTimeout(Duration)` | 1h | 单个子任务完成超时 |
 | `clientType(String)` | `device` | 首帧 `client_type`；服务端按此合并内置技能 |
 | `maxSessionConcurrency(Integer)` | null → 跟随服务端 | 会话并发配额；显式值优先，0 阻止新对话，见 [execution-control.md](execution-control.md) |
+| `defaultFlowId(String)` | null（缺失即失败） | 任务 payload 缺 `flow_id` 时的兜底 flow；`SERVER_DEFAULT` 在 start() 解析 `/config default_flow_id`；payload 显式 flow 始终优先 |
 | `enableMediaUnderstanding()` | 关闭 | 注册文档、图片、音频和视频理解工具 |
 | `skillSupplier(SkillSupplier, List<String>)` | null / 空 | 首帧技能供应与默认全文技能；attach/resume 复用快照 |
 | `skillManager(SkillManager)` | null | 与 supplier 同时配置后注册五个技能管理工具 |
@@ -178,6 +179,8 @@ public interface TaskReporter {
 ### 默认会话任务处理器
 
 `AgentSessionTaskHandler` 按 flowId 缓存 `TaiyiAgent`，同 flow + session 串行；`dialogue_subtask` 校验 requestMode 与父子 run 关联，应用能力快照后执行，返回 `{session_id, run_id, text}`。
+
+**默认 flow 兜底**：任务 payload 缺 `flow_id` 时，若配置了 `defaultFlowId(...)`（worker.yml `request.default-flow-id`），用兜底值补齐后执行，并写回任务对象使会话键、检查点与平台回报共用同一 flow 标识；`SERVER_DEFAULT` 哨兵在 start() 从 `/config default_flow_id` 解析（与 `TaiyiAgent` 无显式 flowId 时同源），`/config` 不可用或缺字段时保持缺失即失败，不猜测。payload 显式 `flow_id` 始终优先——兜底只补缺失，绝不改写平台派发。未配置兜底时维持原 fail-fast（`Agent session task requires flowId`）。
 
 会话级任务控制（TaskControl）在注册回调时同步重放待定取消；chat 前无 run 可远程取消时仅置取消标记即可阻止启动，运行循环以 200ms 有界 await 轮询标记，准备窗口内到达的取消不会丢失。
 

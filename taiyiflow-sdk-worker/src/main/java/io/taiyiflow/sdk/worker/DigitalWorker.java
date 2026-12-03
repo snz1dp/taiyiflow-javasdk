@@ -37,6 +37,13 @@ import java.util.function.Consumer;
 public final class DigitalWorker {
     private static final Logger log = LoggerFactory.getLogger(DigitalWorker.class);
 
+    /**
+     * Sentinel for {@link Builder#defaultFlowId(String)}: resolve the server default flow
+     * ({@code /config default_flow_id}) at start() and use it as the fallback for dispatches
+     * whose payload carries no flow_id. Same source as {@code TaiyiAgent.Builder.useServerDefaultFlow}.
+     */
+    public static final String USE_SERVER_DEFAULT_FLOW = "SERVER_DEFAULT";
+
     private final String baseUrl;
     private final String serviceBaseUrl;
     private final WorkerAuth auth;
@@ -86,6 +93,8 @@ public final class DigitalWorker {
     private final Duration shellCommandTimeout;
     private final Integer maxSessionConcurrency;
     private final int fallbackSessionConcurrency;
+    // Default-flow fallback (explicit flow id or USE_SERVER_DEFAULT_FLOW); null = fail fast.
+    private final String defaultFlowId;
     private final WorkerRuntime runtime;
     private final AtomicBoolean stopped = new AtomicBoolean();
 
@@ -134,6 +143,13 @@ public final class DigitalWorker {
         this.agentSessionTaskHandler = new AgentSessionTaskHandler(this::newAgent);
         if (builder.subtaskMcpResolver != null) {
             this.agentSessionTaskHandler.subtaskMcpResolver(builder.subtaskMcpResolver);
+        }
+        // Default-flow fallback for dispatches missing payload flow_id. null keeps the
+        // fail-fast behavior; USE_SERVER_DEFAULT_FLOW resolves /config default_flow_id at
+        // start() (where ServiceConfig is already fetched). Explicit payload flows always win.
+        this.defaultFlowId = builder.defaultFlowId;
+        if (builder.defaultFlowId != null && !USE_SERVER_DEFAULT_FLOW.equals(builder.defaultFlowId)) {
+            this.agentSessionTaskHandler.defaultFlowId(builder.defaultFlowId);
         }
         this.taskHandler = builder.taskHandler != null ? builder.taskHandler : (task, progress) -> {
             if (isAgentSessionTask(task)) {
@@ -244,6 +260,7 @@ public final class DigitalWorker {
             } catch (Exception e) {
                 log.warn("Failed to load /config quotas; keeping local subtask limits: {}", e.getMessage());
             }
+            resolveServerDefaultFlow(serviceConfig);
             subtaskOrchestrator = createSubtaskOrchestrator(serviceConfig);
             if (serviceConfig != null && serviceConfig.licenseExpired()) {
                 // Pre-warning only: /config.license is display-grade and the endpoint is license-exempt,
@@ -307,6 +324,31 @@ public final class DigitalWorker {
             }
             runtime.offline();
             throw e;
+        }
+    }
+
+    /**
+     * Default-flow fallback: SERVER_DEFAULT resolves /config default_flow_id at start()
+     * (ServiceConfig already fetched there). A /config failure or missing field leaves the
+     * fallback unset — dispatches missing flow_id keep failing fast instead of guessing.
+     * Explicit fallback values were wired in the constructor and are untouched here.
+     */
+    void resolveServerDefaultFlow(ServiceConfig serviceConfig) {
+        if (!USE_SERVER_DEFAULT_FLOW.equals(defaultFlowId)) {
+            return;
+        }
+        if (serviceConfig == null) {
+            log.warn("Server default flow requested but /config is unavailable; "
+                    + "tasks without payload flow_id will fail");
+            return;
+        }
+        try {
+            String resolved = serviceConfig.defaultFlowId();
+            agentSessionTaskHandler.defaultFlowId(resolved);
+            log.info("Default flow fallback resolved from /config: {}", resolved);
+        } catch (RuntimeException exception) {
+            log.warn("Server default flow unavailable; tasks without payload flow_id will fail: {}",
+                    exception.getMessage());
         }
     }
 
@@ -769,6 +811,7 @@ public final class DigitalWorker {
         private Duration shellCommandTimeout;
         private Integer maxSessionConcurrency;
         private int fallbackSessionConcurrency = -1;
+        private String defaultFlowId;
         private io.taiyiflow.sdk.core.skill.SkillSupplier skillSupplier;
         private io.taiyiflow.sdk.plugins.skill.SkillManager skillManager;
         private List<String> defaultSkillNames = List.of();
@@ -1040,6 +1083,21 @@ public final class DigitalWorker {
                 throw new IllegalArgumentException("maxSessionConcurrency must be >= 0");
             }
             this.maxSessionConcurrency = value;
+            return this;
+        }
+
+        /**
+         * Default-flow fallback for agent-session dispatches whose payload carries no
+         * flow_id (worker.yml {@code request.default-flow-id}). An explicit flow id is used
+         * as-is; {@link DigitalWorker#USE_SERVER_DEFAULT_FLOW} resolves the server default
+         * ({@code /config default_flow_id}) at start(). null (default) keeps the fail-fast
+         * behavior. A payload flow_id always wins — this never rewrites platform dispatch.
+         */
+        public Builder defaultFlowId(String value) {
+            if (value != null && value.isBlank()) {
+                throw new IllegalArgumentException("defaultFlowId must not be blank");
+            }
+            this.defaultFlowId = value;
             return this;
         }
 

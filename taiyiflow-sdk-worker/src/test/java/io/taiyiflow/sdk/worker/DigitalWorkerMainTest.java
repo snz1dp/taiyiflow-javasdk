@@ -168,6 +168,31 @@ class DigitalWorkerMainTest {
         }
     }
 
+    @Test
+    void defaultFlowIdPropagatesToWorker(@TempDir Path workspace) throws Exception {
+        WorkerConfig base = config(workspace, TestValidator.class.getName());
+        WorkerConfig.Request request = new WorkerConfig.Request(
+                null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, null, "fallback-flow");
+        WorkerConfig configured = new WorkerConfig(
+                base.baseUrl(), base.auth(), base.identity(), base.workspace(), base.clientId(),
+                base.deviceId(), base.recoveryPolicy(), base.permissionPolicy(), base.approval(),
+                base.execution(), base.extensions(), base.stateDir(), base.outbox(), base.tools(), request);
+        DigitalWorker worker = DigitalWorkerMain.build(configured, name -> "secret-value");
+        try {
+            assertEquals("fallback-flow", field(worker, "defaultFlowId"));
+        } finally {
+            worker.stop();
+        }
+
+        DigitalWorker defaults = DigitalWorkerMain.build(base, name -> "secret-value");
+        try {
+            org.junit.jupiter.api.Assertions.assertNull(field(defaults, "defaultFlowId"));
+        } finally {
+            defaults.stop();
+        }
+    }
+
     private static Object field(DigitalWorker worker, String name) throws Exception {
         java.lang.reflect.Field field = DigitalWorker.class.getDeclaredField(name);
         field.setAccessible(true);

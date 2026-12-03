@@ -124,6 +124,7 @@ request:                                      # 首帧请求默认值；单次�
   input-type: chat                            # 默认 chat
   output-type: chat                           # 默认 chat
   fallback-session-concurrency: 3             # /config 失败回落；SDK 缺省 -1 不限，生产建议 3
+  # default-flow-id: <flow-uuid>              # 任务 payload 缺 flow_id 时的兜底 flow；SERVER_DEFAULT 在启动时解析 /config default_flow_id；缺省不兜底（缺失即失败）；payload 显式 flow 始终优先
   # client-type: device                       # 首帧 client_type，默认 device；服务端按此合并内置技能
   # model: qwen-max                           # 须在平台 available_model_keys 范围内
   # reasoning: true

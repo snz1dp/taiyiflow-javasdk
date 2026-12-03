@@ -91,6 +91,20 @@ public class DigitalWorkerAutoConfiguration {
         if (properties.getRequest().getClientType() != null && !properties.getRequest().getClientType().isBlank()) {
             builder.clientType(properties.getRequest().getClientType());
         }
+        // Default-flow fallback for dispatches missing payload flow_id: explicit
+        // taiyiflow.worker.request.default-flow-id wins; otherwise the platform-level
+        // taiyiflow.flow-id (TaiyiAgent binding) doubles as the worker fallback.
+        // SERVER_DEFAULT resolves /config default_flow_id at worker start.
+        String defaultFlowId = properties.getRequest().getDefaultFlowId();
+        if (defaultFlowId == null || defaultFlowId.isBlank()) {
+            defaultFlowId = platform.getFlowId();
+        }
+        if ((defaultFlowId == null || defaultFlowId.isBlank()) && platform.isUseDefaultFlow()) {
+            defaultFlowId = DigitalWorker.USE_SERVER_DEFAULT_FLOW;
+        }
+        if (defaultFlowId != null && !defaultFlowId.isBlank()) {
+            builder.defaultFlowId(defaultFlowId);
+        }
         WorkerRegistrar registrar = workerRegistrar.getIfAvailable();
         if (registrar != null) {
             builder.workerRegistrar(registrar);

@@ -126,6 +126,9 @@ public final class DigitalWorkerMain {
         if (request.clientType() != null && !request.clientType().isBlank()) {
             builder.clientType(request.clientType());
         }
+        if (request.defaultFlowId() != null && !request.defaultFlowId().isBlank()) {
+            builder.defaultFlowId(request.defaultFlowId());
+        }
         builder.fallbackSessionConcurrency(request.fallbackSessionConcurrency())
                 .requestDefaults(defaults.build())
                 .instructionDirectories(request.instructionDirectories());
