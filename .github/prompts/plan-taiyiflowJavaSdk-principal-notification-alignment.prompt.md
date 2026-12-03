@@ -7,6 +7,7 @@
   - **D1=A**：tyac- 接入凭证仅环境变量/独立加密凭证存储注入，worker.yml 不落明文，与 persistentToken 同级脱敏（约束 11）。
   - **D2=B**：P-2 直接做自动对账——`WorkerHook.onNotification` + `task_result` 通知驱动任务终态核对；对账只读、taskId 幂等、状态未知不重放副作用（约束 7/8）。
   - **D3=A**：通知发送先与后端确认 assistant 主体 REST 创建口径，确认后再实施；P-4 首期只做 todos 派发与 notification-policy 读写。
+  - **D4（2026-12-03 用户修订）**：WS 自报 client-type 按认证形态区分——apiKey/jwt 走网关后台认证恒为服务账号，默认自报 `agentbot`（非人类主体）；persistentToken 为人类账号，固定 `text`（desktop 终端主体），assistant 主体必须持 tyac- 凭证。后端取证见速查表第 2 行。
 - 权威来源：`../taiyiflow-dev` 后端代码（本计划所有协议字段均已逐行核实，行号见各 Phase）。
 
 ---
@@ -34,6 +35,7 @@ graph LR
 | 事实 | 后端位置 |
 |------|---------|
 | WS 建连裁决：tyac- 凭证唯一确定主体，client_type 跟随主体 kind；非凭证自报 assistant/agentbot 且非服务账号 → 拒绝建连 | `client/service.py:1678-1760` |
+| apiKey/jwt 经网关解析恒为服务账号（`is_service_account=True`）；服务账号连接即 agentbot 主体（自报 assistant 也放行）；persistentToken 为人类账号，只能 desktop 终端主体 | `auth/utils.py:210/219`、`client/service.py:1855-1867` |
 | `connection.ready` 回包含 **`principal_id`** 与协商后 `capabilities` | `client/service.py:644-657` |
 | tyac- REST 白名单：`/run/`、`/sessions`、`/agents/flows/`、`/agents/download/`、`/agents/client/call/`、`/agents/client/collaborations`；显式拒绝 `/run/tool-calls/` 前缀与 `/tool-results` 后缀 | `auth/utils.py:61-100` |
 | tyac- 身份解析：assistant → 所有者本人账号；agentbot → 服务账号 | `auth/utils.py` `_principal_credential_loginuser` |
@@ -115,24 +117,25 @@ Java 数字人可持 tyac- 凭证以 assistant/agentbot 主体上线；会话归
    - 仅从 `auth.token-secret` 指向的 SecretProvider 取值（环境变量 `EnvironmentSecretProvider` 或用户自定义加密存储实现）。
    - **拒绝任何明文 token 字段**：若 worker.yml 出现内联凭证值直接报错（D1=A；加载器现无内联字段，保持并加对照测试防回归）。
    - worker.yml 示例只写 `type: principal_credential` + `token-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL`。
-3. **协同 WS 握手**（`CollaborationPlugin.java:559-560` 硬编码处）：
-   - `client-type` 改为可配置；持 tyac- 凭证时**后端以凭证裁决主体、忽略自报值**，SDK 侧默认自报 `assistant`（与 DigitalWorker 定位一致），允许 Builder 覆盖为 `agentbot`。
-   - `device-type` 保持 `java`（后端终端值表未知值仅影响 desktop 分支，tyac- 分支不消费）。
-   - 非 tyac- 形态（apiKey/jwt/persistentToken）保持现状 `text`，**不自报 assistant/agentbot**（否则非服务账号会被拒绝建连）。
+3. **协同 WS 握手**（`CollaborationPlugin.java:559-560` 硬编码处），`client-type` 按认证形态取默认值（2026-12-03 用户修订：**apiKey/jwt 走网关后台认证恒为服务账号，可自报 agentbot**）：
+   - **apiKey/jwt**：网关解析恒为服务账号（`auth/utils.py:210/219` 强制 `is_service_account=True`），默认自报 `agentbot`；后端 `_principal_kind_for_connection`（service.py:1855-1867）对服务账号即使不自报也解析为 agentbot 主体，显式自报使语义清晰。允许 Builder 覆盖为 `assistant`（后端对服务账号自报 assistant 同样放行，解析为该服务账号名下 assistant 主体）。
+   - **tyac- 凭证**：后端以凭证裁决主体、忽略自报值；SDK 默认自报 `assistant`，允许覆盖 `agentbot`（仅语义表达，实际以凭证为准）。
+   - **persistentToken**：人类账号（`is_service_account=False`），**固定 `text`，禁止自报 assistant/agentbot**（后端 `credential_required` 拒绝建连，service.py:1755-1756）；Builder 显式覆盖为 assistant/agentbot 时 SDK 侧直接抛 IllegalArgumentException，不发起注定失败的连接。该形态主体恒为 desktop 终端级；如需 assistant 主体须改用 tyac- 凭证。
+   - `device-type` 保持 `java`（后端终端值表未知值仅影响 desktop 分支，服务账号/tyac- 分支不消费）。
 4. **`connection.ready` 暴露 principalId**：`handleConnectionReady`（现 690 附近）解析 `principal_id` 存为可观察字段；`DigitalWorker` 暴露 `principalId()`（ready 前为 null）。
 5. **会话归属**：
    - `TaiyiAgent.Builder` 新增 `principalId(String)` / `actorPrincipalId(String)` 默认值，注入 `ChatRequest`（字段与对照测试已齐备，仅补赋值链：Builder → RequestDefaults → 每次 chat 请求 → 恢复请求）。
-   - DigitalWorker 装配：tyac- 形态下默认把 ready 返回的 principalId 设为 agent 请求默认值（**注意时序**：ready 是异步的，采用"请求发送时惰性读取"而非启动时快照，避免首条消息早于 ready 时归属丢失）。
-   - `worker.yml` 新增可选 `identity.principal-id`（显式覆盖，供非 tyac- 形态但需指定归属的场景）；缺省不传，行为与现状完全一致（约束：零配置兼容）。
+   - DigitalWorker 装配：**tyac- 与 apiKey/jwt 形态**均默认把 ready 返回的 principalId 设为 agent 请求默认值（apiKey/jwt 服务账号连接同样解析出 agentbot 主体并回包 principal_id）；persistentToken 形态 ready 回包为 desktop 终端主体，**不默认注入归属**（保持现状人类默认主体语义）。**注意时序**：ready 是异步的，采用"请求发送时惰性读取"而非启动时快照，避免首条消息早于 ready 时归属丢失。
+   - `worker.yml` 新增可选 `identity.principal-id`（显式覆盖，供 persistentToken 形态需指定归属等场景）；缺省按上述形态默认。
 6. **凭证重置踢线**：后端重置凭证会踢连接（`connection.kicked`），现有 `onKicked → runtime.offline()` 链路保留；tyac- 为静态凭证，**不自动重连风暴**——kicked 原因含凭证失效语义时停止重试并 `onError("credential", …)` 提示外部更换凭证后重启（单实例容器由平台拉起，约束 8）。实施时核实 kicked payload 的 reason 字段取值再定判断条件；若后端无结构化 reason，则 tyac- 形态下 kicked 一律停止自动重连。
 
 ### 测试
 
 - `WorkerAuthTest`：tyac- 前缀校验、脱敏（toString/异常消息不含凭证全文）。
 - `WorkerConfigLoaderTest`：principal_credential 类型 + token-secret 解析；缺 secret 报错；明文内联拒绝（反证）。
-- `CollaborationPluginTest`：tyac- 形态握手 client-type=assistant（可覆盖 agentbot）；apiKey 形态仍 text；ready 后 principalId() 可读。
+- `CollaborationPluginTest`：tyac- 形态握手 client-type=assistant（可覆盖 agentbot）；apiKey/jwt 形态默认 agentbot（可覆盖 assistant）；persistentToken 形态固定 text，覆盖为 assistant/agentbot 抛 IllegalArgumentException（反证：零连接发起）；ready 后 principalId() 可读。
 - `ChatRequest` 对照测试补 principal_id/actor_principal_id 赋值链断言（协议模型改动须同步对照单测，开发约定）。
-- kicked → 停止重连 + onError；零配置默认行为不变（回归）。
+- kicked → 停止重连 + onError；persistentToken 零配置默认行为不变（回归）。
 
 ### 验收
 
@@ -225,16 +228,18 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | 编号 | 场景 | 预期 |
 |------|------|------|
 | R-1 | tyac- 凭证 worker 上线 | connection.ready 含 principal_id；平台主体列表显示 assistant 在线 |
-| R-2 | 该 worker 发起 chat | ChatSession.principal_id 归属该 assistant 主体（非人类 default） |
-| R-3 | 人类桌面 send_todo → 该 worker | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
+| R-1b | apiKey/jwt worker 上线（自报 agentbot） | 建连成功；ready 含 principal_id；平台主体列表显示该服务账号 agentbot 在线 |
+| R-2 | tyac- worker 发起 chat | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
+| R-3 | 人类桌面 send_todo → 该 worker（assistant 与 agentbot 各一轮） | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
 | R-4 | 账号凭证形态 createTodo → 另一 assistant | 201 + taskId；目标执行；幂等键重复 → 409 |
 | R-5 | worker 收 task_result 通知（PN-A） | Hook 观察 + 只读对账 GET 发生且仅一次；无写操作 |
 | R-6 | 凭证重置踢线 | worker 停止自动重连 + onError；更换凭证重启后恢复 |
-| R-7 | 零配置回归 | apiKey 形态默认行为与改造前一致（client-type=text、无 principal 归属） |
+| R-7 | persistentToken 零配置回归 | 默认行为与改造前一致（client-type=text、desktop 终端主体、无 principal 归属注入） |
+| R-7b | persistentToken 自报 assistant/agentbot | SDK 侧 IllegalArgumentException，零连接发起 |
 
 ## 8. 风险与回退
 
-- **协议面改动集中在增量字段与新增形态**，默认路径（apiKey/jwt/persistentToken + text）零行为变化，R-7 为守门测试；任一批次回归失败可单独 revert 该 Phase 提交。
+- **persistentToken 默认路径零行为变化**（text + desktop 终端主体），R-7 为守门测试；**apiKey/jwt 默认路径为有意变更**（text→agentbot 自报 + principal 归属注入，2026-12-03 用户修订）：后端对服务账号本就解析 agentbot 主体，主体归属不变，变化仅在自报语义与 chat 归属显式化，R-1b/R-2 覆盖；任一批次回归失败可单独 revert 该 Phase 提交。
 - PN-A 对账严格只读，最坏情况是多余 GET 与日志，无副作用风险。
 - PN-B 时序风险（ready 前首条消息）用惰性读取规避；若真实验收发现归属仍丢失，回退为"tyac- 形态下等待 ready 后再放行首条 chat"（需评估启动延迟，列为备选而非默认）。
 - 每 Phase 独立提交，提交信息格式沿用 `feat: PN-x …` / `docs: …`；全仓 `./mvnw test` 作为每批次合入门禁。
