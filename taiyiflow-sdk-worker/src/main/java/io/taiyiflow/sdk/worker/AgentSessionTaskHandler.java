@@ -366,6 +366,16 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                     if (state == SessionState.CANCELLED || state == SessionState.INTERRUPTED) {
                         throw new TaskCancelledException();
                     }
+                    if (state == SessionState.DISCONNECTED) {
+                        // 断连是传输态而非任务终态：服务端 run 可能仍在执行，立即抛异常会经
+                        // completeFailure 把任务误标 failed（终态锁死后续恢复回报）。与
+                        // watchAdoptedOutcome 的等待语义对齐：保持 RUNNING，等待恢复轮
+                        // （connection.ready → recoverDisconnectedSessions）、平台 resume
+                        // 通知或 AUTO 恢复线程推进状态；确定性失败由 failRecovery → ERROR
+                        // 表达，仍走下方失败分支回报。
+                        control.awaitRecovery();
+                        continue;
+                    }
                     if (state == SessionState.CONNECTING || state == SessionState.STREAMING
                             || state == SessionState.TOOL_CALLING || state == SessionState.PAUSING
                             || state == SessionState.RESUMING || state == SessionState.RESTARTING) {
@@ -395,7 +405,10 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             return state == SessionState.CONNECTING || state == SessionState.STREAMING
                     || state == SessionState.TOOL_CALLING || state == SessionState.PAUSING
                     || state == SessionState.PAUSED || state == SessionState.WAITING
-                    || state == SessionState.RESUMING || state == SessionState.RESTARTING;
+                    || state == SessionState.RESUMING || state == SessionState.RESTARTING
+                    // DISCONNECTED 期间 execute() 循环仍在等待恢复（任务 RUNNING）：平台 resume
+                    // 通知必须回 already_running，而不是替换 sessions 注册项造成孤儿执行。
+                    || state == SessionState.DISCONNECTED;
         }
 
         private boolean canAdoptCheckpoint() {
@@ -534,6 +547,28 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             if (detached) {
                 // Unwind the run loop; TaskExecutor.detachAll marks the execution
                 // REPORT_UNKNOWN so no terminal status is reported to the platform.
+                throw new TaskDetachedException();
+            }
+        }
+
+        /**
+         * DISCONNECTED is a transport state, not a task outcome: the server run may still be
+         * executing. Wait for a recovery driver (connection.ready recovery round, platform
+         * resume notification, or the AUTO recovery thread) to move the state forward, keeping
+         * the cancel/detach/invalidate exits live. Only deterministic failures (failRecovery →
+         * ERROR) leave this wait towards the failure branch; the run loop never reports a
+         * false failure on the disconnect itself.
+         */
+        private void awaitRecovery() throws InterruptedException {
+            synchronized (monitor) {
+                while (valid && !detached && !cancelRequested
+                        && session.getState() == SessionState.DISCONNECTED) {
+                    // 恢复不经 monitor 通知（recoverDisconnectedSessions / AUTO recover 直接
+                    // 驱动 session 状态机），轮询兜底观察状态迁移。
+                    monitor.wait(200);
+                }
+            }
+            if (detached) {
                 throw new TaskDetachedException();
             }
         }

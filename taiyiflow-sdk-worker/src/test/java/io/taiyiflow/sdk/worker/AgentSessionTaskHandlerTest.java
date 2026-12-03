@@ -933,6 +933,202 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    @Test
+    void executeWaitsThroughDisconnectUntilRecoveryRoundCompletes() throws Exception {
+        // 反证用例（断连假失败审查 §5.4）：MANUAL 策略下 execute() 驱动任务遇 EOF 断连
+        // 必须保持等待（不抛异常、不回报 failed）；connection.ready 恢复轮把会话推到
+        // DONE 后，execute() 正常返回结果。修复前 run() 循环立即抛
+        // "Agent session ended in state DISCONNECTED"。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            String message = "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n";
+            if (turn.incrementAndGet() == 1) {
+                // EOF without a close event drops the session into DISCONNECTED under MANUAL.
+                respond(exchange, 200, message);
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            // The disconnect must not settle the task: no result, no failure, still waiting.
+            Thread.sleep(300);
+            assertFalse(result.isDone(), "execute() must wait through DISCONNECTED, not report failure");
+
+            handler.recoverDisconnectedSessions();
+
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            assertEquals("run-1", completed.required("run_id").asText());
+            assertEquals(2, requests.size());
+            assertEquals("resume", requests.get(1).required("execution_mode").asText());
+            assertEquals("checkpoint-1", requests.get(1).required("checkpoint_id").asText());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void disconnectedExecuteAnswersResumeNotificationAlreadyRunning() throws Exception {
+        // DISCONNECTED 期间 execute() 循环仍在等待恢复（任务 RUNNING）：平台 resume 通知
+        // 必须回 already_running，不得替换 sessions 注册项造成孤儿执行；恢复仍由恢复轮驱动。
+        AtomicInteger turn = new AtomicInteger();
+        AtomicInteger checkpointCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange -> {
+            checkpointCalls.incrementAndGet();
+            respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                    + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]");
+        });
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            assertEquals(List.of("already_running"), acks);
+            assertEquals(0, checkpointCalls.get());
+            assertFalse(result.isDone());
+
+            handler.recoverDisconnectedSessions();
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            assertEquals(2, turn.get());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancelReleasesExecuteWhileWaitingThroughDisconnect() throws Exception {
+        // DISCONNECTED 等待中 cancel 必须仍能生效：任务以 cancelled 收口，绝不回报 success。
+        AtomicInteger cancelCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+        });
+        server.createContext("/api/v1/run/sessions/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            cancelCalls.incrementAndGet();
+            respond(exchange, 202, "{\"session_id\":\"client-session\",\"run_id\":\"run-1\","
+                    + "\"status\":\"cancel_requested\"}");
+        });
+        server.start();
+        AtomicReference<TaskControl> control = new AtomicReference<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.onControl((task, value) -> control.set(value), (task, value) -> value.invalidate());
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+            assertFalse(result.isDone());
+
+            control.get().cancel();
+
+            ExecutionException error = assertThrows(ExecutionException.class,
+                    () -> result.get(5, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof TaskCancelledException);
+            assertEquals(1, cancelCalls.get());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void detachReleasesExecuteWhileWaitingThroughDisconnect() throws Exception {
+        // 本地 shutdown detach（约束 8）在 DISCONNECTED 等待中必须仍能解绕 run 循环：
+        // TaskDetachedException → REPORT_UNKNOWN，不向平台回报任何终态。
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+        });
+        server.start();
+        AtomicReference<TaskControl> control = new AtomicReference<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.onControl((task, value) -> control.set(value), (task, value) -> value.invalidate());
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+            assertFalse(result.isDone());
+
+            control.get().detach();
+
+            ExecutionException error = assertThrows(ExecutionException.class,
+                    () -> result.get(5, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof TaskDetachedException);
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void autoRecoveryExhaustionStillReportsDeterministicFailure() throws Exception {
+        // 确定性失败语义保留：AUTO 恢复耗尽（failRecovery → ERROR）后 execute() 仍须
+        // 抛异常回报 failed；等待分支只豁免传输态 DISCONNECTED，不豁免 ERROR。
+        AtomicInteger turns = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            turns.incrementAndGet();
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[]"));
+        server.createContext("/api/v1/agents/flows/flow-1/sessions/client-session", exchange ->
+                respond(exchange, 200, "{\"session_id\":\"client-session\",\"run_status\":\"running\","
+                        + "\"executing\":true,\"executing_run_id\":\"other-run\"}"));
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId ->
+                TaiyiAgent.builder()
+                        .baseUrl(baseUrl)
+                        .accessToken(() -> "token")
+                        .flowId(flowId)
+                        .streamProtocol(StreamProtocol.SSE)
+                        .recoveryPolicy(RecoveryPolicy.AUTO)
+                        .recoveryMaxAttempts(1)
+                        .recoveryBackoff(java.time.Duration.ofMillis(10), java.time.Duration.ofMillis(20))
+                        .build())) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            ExecutionException error = assertThrows(ExecutionException.class,
+                    () -> result.get(10, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof IllegalStateException);
+            assertTrue(error.getCause().getMessage().contains("ended in state ERROR"),
+                    "actual: " + error.getCause().getMessage());
+            awaitValue(() -> handler.countSessionsInState(SessionState.ERROR) == 1);
+            assertTrue(turns.get() >= 1);
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
     private static String queryParam(HttpExchange exchange, String name) {
         for (String pair : exchange.getRequestURI().getRawQuery().split("&")) {
             int equals = pair.indexOf('=');
