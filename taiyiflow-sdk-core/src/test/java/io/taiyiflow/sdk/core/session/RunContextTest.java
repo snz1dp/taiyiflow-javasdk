@@ -274,4 +274,94 @@ class RunContextTest {
         context.begin(next);
         assertFalse(context.isSnapshotResumable());
     }
+
+    // ---- GS-B: server-initiated network freeze marker ----
+
+    private StreamEvent networkFreezeRequested(String runId) throws Exception {
+        return new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"agent_loop_network_freeze_requested\",\"run_id\":\"" + runId + "\","
+                        + "\"run_status\":\"network_freezing\",\"pause_reason\":\"network\","
+                        + "\"requires_user_resume\":false,\"retry_after\":1}"));
+    }
+
+    private StreamEvent networkCheckpoint(String runId) throws Exception {
+        return new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"agent_loop_checkpoint_created\",\"run_id\":\"" + runId + "\","
+                        + "\"checkpoint_id\":\"cp-n1\",\"checkpoint_status\":\"ready\","
+                        + "\"pause_reason\":\"network\",\"requires_user_resume\":false}"));
+    }
+
+    @Test
+    void freezeRequestedEventArmsMarkerAndRetryHint() throws Exception {
+        RunContext context = startedContext();
+        assertFalse(context.isNetworkFreezeSeen());
+
+        context.update(networkFreezeRequested("run-1"));
+
+        assertTrue(context.isNetworkFreezeSeen());
+        assertEquals(1, context.getRetryAfterHintSeconds());
+    }
+
+    @Test
+    void networkCheckpointAloneArmsMarkerWhenFreezeEventLost() throws Exception {
+        RunContext context = startedContext();
+        context.update(networkCheckpoint("run-1"));
+        assertTrue(context.isNetworkFreezeSeen());
+        assertEquals("cp-n1", context.getCheckpointId());
+    }
+
+    @Test
+    void freezeEventsFromAnotherRunDoNotArmMarker() throws Exception {
+        RunContext context = startedContext();
+        context.update(networkFreezeRequested("run-other"));
+        context.update(networkCheckpoint("run-other"));
+        assertFalse(context.isNetworkFreezeSeen());
+    }
+
+    @Test
+    void userPauseCheckpointNeverArmsFreezeMarker() throws Exception {
+        RunContext context = startedContext();
+        context.update(new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"agent_loop_checkpoint_created\",\"run_id\":\"run-1\","
+                        + "\"checkpoint_status\":\"paused\",\"pause_reason\":\"user\","
+                        + "\"requires_user_resume\":true}")));
+        assertFalse(context.isNetworkFreezeSeen());
+    }
+
+    @Test
+    void consumeFreezeDrivesOneSettlementAndLaterFreezeRearms() throws Exception {
+        RunContext context = startedContext();
+        context.update(networkFreezeRequested("run-1"));
+        context.update(networkCheckpoint("run-1"));
+        assertTrue(context.isNetworkFreezeSeen());
+
+        context.consumeNetworkFreeze();
+        assertFalse(context.isNetworkFreezeSeen());
+
+        context.update(networkFreezeRequested("run-1"));
+        assertTrue(context.isNetworkFreezeSeen());
+    }
+
+    @Test
+    void beginResetsFreezeMarkerAndRetryHint() throws Exception {
+        RunContext context = startedContext();
+        context.update(networkFreezeRequested("run-1"));
+        assertTrue(context.isNetworkFreezeSeen());
+
+        ChatRequest next = new ChatRequest("again", "session-1");
+        next.setRunId("run-2");
+        context.begin(next);
+        assertFalse(context.isNetworkFreezeSeen());
+        assertNull(context.getRetryAfterHintSeconds());
+    }
+
+    @Test
+    void drainingRetryHintRecordedAndInvalidValuesIgnored() {
+        RunContext context = startedContext();
+        context.noteRetryAfterHint(3);
+        assertEquals(3, context.getRetryAfterHintSeconds());
+        context.noteRetryAfterHint(-1);
+        context.noteRetryAfterHint(null);
+        assertEquals(3, context.getRetryAfterHintSeconds());
+    }
 }

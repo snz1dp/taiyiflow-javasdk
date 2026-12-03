@@ -37,4 +37,13 @@ class CloseCodesTest {
     void describeUnknownCode() {
         assertEquals("Unknown close code: 9999", CloseCodes.describe(9999));
     }
+
+    @Test
+    void serviceRestartIsRecoverableNotError() {
+        // GS-A/D5: backend close_connections_for_shutdown closes collaboration/tunnel WS with
+        // 1012 "service restart" during graceful shutdown. Recoverable, never a terminal error.
+        assertEquals(1012, CloseCodes.SERVICE_RESTART);
+        assertFalse(CloseCodes.isError(CloseCodes.SERVICE_RESTART));
+        assertEquals("Service restart (server draining)", CloseCodes.describe(CloseCodes.SERVICE_RESTART));
+    }
 }

@@ -203,4 +203,101 @@ class StreamEventTest {
         assertNull(event.getCheckpointStatus());
         assertNull(event.getToolCall());
     }
+
+    // ---- GS-A: server-initiated network freeze (graceful shutdown) ----
+    // Payload mirrors the backend publisher verbatim:
+    //   services/agent_loop/control.py::_publish_network_freeze_event
+
+    private static final String NETWORK_FREEZE_REQUESTED_JSON =
+            "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_network_freeze_requested\","
+                    + "\"session_id\":\"s-1\",\"run_id\":\"r-1\",\"execution_attempt_id\":\"a-1\","
+                    + "\"run_status\":\"network_freezing\",\"pause_reason\":\"network\","
+                    + "\"requires_user_resume\":false,\"retry_after\":1,"
+                    + "\"checkpoint_id\":null,\"request_id\":null}}";
+
+    private static final String NETWORK_RESUMABLE_CHECKPOINT_JSON =
+            "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_checkpoint_created\","
+                    + "\"session_id\":\"s-1\",\"run_id\":\"r-1\",\"checkpoint_id\":\"cp-n1\","
+                    + "\"checkpoint_status\":\"ready\",\"pause_reason\":\"network\","
+                    + "\"requires_user_resume\":false}}";
+
+    @Test
+    void networkFreezeRequestedMatchesBackendPayloadFieldByField() throws Exception {
+        StreamEvent event = mapper.readValue(NETWORK_FREEZE_REQUESTED_JSON, StreamEvent.class);
+        assertTrue(event.isMessage());
+        assertTrue(event.isNetworkFreezeRequested());
+        assertFalse(event.isCheckpointCreated());
+        assertFalse(event.isUserPauseCheckpoint());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertEquals("network_freezing", event.getRunStatus());
+        assertEquals("network", event.getPauseReason());
+        assertEquals(1, event.getRetryAfterSeconds());
+        // No error field: this is a recoverable freeze, never an error event.
+        assertNull(event.getErrorMessage());
+        assertFalse(event.isError());
+    }
+
+    @Test
+    void networkFreezeCompatibilityFormsRecognized() throws Exception {
+        // Electron isServerInitiatedNetworkFreeze parity: run_status/status/type/code forms.
+        for (String field : new String[]{"run_status", "status", "type", "code"}) {
+            StreamEvent event = mapper.readValue(
+                    "{\"event\":\"message\",\"data\":{\"" + field + "\":\"network_freezing\"}}",
+                    StreamEvent.class);
+            assertTrue(event.isNetworkFreezeRequested(), field);
+        }
+    }
+
+    @Test
+    void userPauseIsNeverANetworkFreeze() throws Exception {
+        assertFalse(mapper.readValue(USER_PAUSE_CHECKPOINT_JSON, StreamEvent.class)
+                .isNetworkFreezeRequested());
+        StreamEvent userWithFreezingStatus = mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"run_status\":\"network_freezing\","
+                        + "\"pause_reason\":\"user\"}}", StreamEvent.class);
+        assertFalse(userWithFreezingStatus.isNetworkFreezeRequested());
+        assertFalse(mapper.readValue(
+                "{\"event\":\"custom\",\"data\":{\"name\":\"agent_loop_network_freeze_requested\"}}",
+                StreamEvent.class).isNetworkFreezeRequested());
+        assertFalse(new StreamEvent("message", null).isNetworkFreezeRequested());
+    }
+
+    @Test
+    void networkResumableCheckpointRequiresExplicitFalse() throws Exception {
+        StreamEvent event = mapper.readValue(NETWORK_RESUMABLE_CHECKPOINT_JSON, StreamEvent.class);
+        assertTrue(event.isNetworkResumableCheckpoint());
+        assertFalse(event.isUserPauseCheckpoint());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertEquals("cp-n1", event.getCheckpointId());
+        // Missing requires_user_resume stays conservative (Electron strict === false parity).
+        assertFalse(mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_checkpoint_created\","
+                        + "\"pause_reason\":\"network\"}}", StreamEvent.class)
+                .isNetworkResumableCheckpoint());
+        // requires_user_resume=true is a user-driven pause, never auto-resumable.
+        assertFalse(mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"name\":\"agent_loop_checkpoint_created\","
+                        + "\"pause_reason\":\"network\",\"requires_user_resume\":true}}",
+                StreamEvent.class).isNetworkResumableCheckpoint());
+        // Other pause reasons never match.
+        assertFalse(mapper.readValue(TOOL_SUSPEND_CHECKPOINT_JSON, StreamEvent.class)
+                .isNetworkResumableCheckpoint());
+        assertFalse(mapper.readValue(USER_PAUSE_CHECKPOINT_JSON, StreamEvent.class)
+                .isNetworkResumableCheckpoint());
+    }
+
+    @Test
+    void retryAfterHintParsingIsConservative() throws Exception {
+        assertEquals(1, mapper.readValue(NETWORK_FREEZE_REQUESTED_JSON, StreamEvent.class)
+                .getRetryAfterSeconds());
+        assertNull(mapper.readValue(NETWORK_RESUMABLE_CHECKPOINT_JSON, StreamEvent.class)
+                .getRetryAfterSeconds());
+        assertNull(mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"retry_after\":\"1\"}}", StreamEvent.class)
+                .getRetryAfterSeconds());
+        assertNull(mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"retry_after\":-1}}", StreamEvent.class)
+                .getRetryAfterSeconds());
+        assertNull(new StreamEvent("message", null).getRetryAfterSeconds());
+    }
 }

@@ -1203,6 +1203,185 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    // ---- GS-C: server-initiated network freeze (graceful shutdown) full worker chain ----
+
+    private static final String GS_FREEZE_EVENT =
+            "event: message\ndata: {\"name\":\"agent_loop_network_freeze_requested\","
+                    + "\"session_id\":\"client-session\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"run_status\":\"network_freezing\","
+                    + "\"pause_reason\":\"network\",\"requires_user_resume\":false,\"retry_after\":1,"
+                    + "\"checkpoint_id\":null,\"request_id\":null}\n\n";
+
+    private static final String GS_NETWORK_CHECKPOINT =
+            "event: message\ndata: {\"name\":\"agent_loop_checkpoint_created\","
+                    + "\"session_id\":\"client-session\",\"run_id\":\"run-1\","
+                    + "\"checkpoint_id\":\"checkpoint-1\",\"checkpoint_status\":\"ready\","
+                    + "\"pause_reason\":\"network\",\"requires_user_resume\":false}\n\n";
+
+    @Test
+    void executeWaitsThroughNetworkFreezeCloseWithRunFinishedUntilRecoveryRound() throws Exception {
+        // GS-C 反证：服务端优雅停机主动冻结（freeze + network checkpoint + close 带
+        // run_finished:true）时，execute() 驱动任务绝不能把冻结 close 误判任务成功；
+        // 必须保持 DISCONNECTED 等待，恢复轮 resume 后才回报真实结果。
+        // core 冻结分支缺失时本用例失败（false DONE → 提前回报 "part"）。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            String working = "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n";
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, working + GS_FREEZE_EVENT + GS_NETWORK_CHECKPOINT
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            Thread.sleep(300);
+            assertFalse(result.isDone(),
+                    "freeze close with run_finished=true must not settle the task as success");
+
+            handler.recoverDisconnectedSessions();
+
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            assertEquals(2, requests.size());
+            assertEquals("resume", requests.get(1).required("execution_mode").asText());
+            assertEquals("checkpoint-1", requests.get(1).required("checkpoint_id").asText());
+            assertEquals("", requests.get(1).required("input_value").asText());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void networkFreezeWithoutRunFinishedAlsoWaitsAndResumesViaRecoveryRound() throws Exception {
+        // 原始流冻结 close 不带 run_finished（后端承诺形态）：同样 DISCONNECTED 等待，
+        // 恢复轮驱动 resume，不重放 start。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            String working = "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n";
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, working + GS_FREEZE_EVENT + GS_NETWORK_CHECKPOINT);
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+            assertFalse(result.isDone());
+
+            handler.recoverDisconnectedSessions();
+
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            assertEquals(2, requests.size());
+            assertEquals("start", requests.get(0).required("execution_mode").asText());
+            assertEquals("resume", requests.get(1).required("execution_mode").asText());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancelReleasesExecuteWhileWaitingThroughNetworkFreeze() throws Exception {
+        // 冻结 DISCONNECTED 等待中 cancel 出口保持可达：任务 cancelled 收口，绝不回报 success。
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                    + GS_FREEZE_EVENT + GS_NETWORK_CHECKPOINT
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.createContext("/api/v1/run/sessions/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            respond(exchange, 202, "{\"session_id\":\"client-session\",\"run_id\":\"run-1\","
+                    + "\"status\":\"cancel_requested\"}");
+        });
+        server.start();
+        AtomicReference<TaskControl> control = new AtomicReference<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.onControl((task, value) -> control.set(value), (task, value) -> value.invalidate());
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+            assertFalse(result.isDone());
+
+            control.get().cancel();
+
+            ExecutionException error = assertThrows(ExecutionException.class,
+                    () -> result.get(5, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof TaskCancelledException);
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void resumeNotificationDuringNetworkFreezeAnswersAlreadyRunningThenRecoveryRoundResumes() throws Exception {
+        // 冻结 DISCONNECTED 期间平台 resume 通知与本地恢复轮竞争：通知回 already_running
+        // （不建立第二个 resume），恢复轮独占推进；最终只有一条 resume 请求。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                        + GS_FREEZE_EVENT + GS_NETWORK_CHECKPOINT
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            assertEquals(List.of("already_running"), acks);
+            assertFalse(result.isDone());
+
+            handler.recoverDisconnectedSessions();
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            assertEquals(2, requests.size(), "exactly one resume, no duplicate execution");
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
     private static String queryParam(HttpExchange exchange, String name) {
         for (String pair : exchange.getRequestURI().getRawQuery().split("&")) {
             int equals = pair.indexOf('=');

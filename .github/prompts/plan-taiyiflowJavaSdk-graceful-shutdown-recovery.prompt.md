@@ -1,7 +1,7 @@
 # Plan: Java SDK 服务端优雅停机主动冻结恢复对齐（S 系列之后的 GS 系列）
 
 - 日期：2026-12-03
-- 状态：立项（取证完成，未实施）；本文是 Java SDK 侧唯一权威实施计划，后续进展只更新本文
+- 状态：**GS-A–GS-D SDK 侧已实施（2026-12-03，全仓回归通过）；GS-E 真实平台验收待后端分支部署**；本文是 Java SDK 侧唯一权威实施计划，后续进展只更新本文
 - 上游权威：`../taiyiflow-dev/.github/prompts/plan-agentLoopGracefulShutdownAndClientRecovery.prompt.md`（后端批次 1–4 与 Electron E1–E3 / CLI C1–C3 已实施，提交：后端 `261a3ae770`、Electron `cca2f0d4`、CLI `37679e6`+`d172439`，分支 `feature/agent-loop-graceful-shutdown`，未推送）
 - 参照实现：Electron `cca2f0d4`（`agent-loop-control.js` 谓词 / SSE+WS lifecycle 接线 / `remote-run-observer.js` networkFreezeSeen / `useAgentLoopExecution.js` origin 转交）
 - 影响模块：`taiyiflow-sdk-core`（主）、`taiyiflow-sdk-worker`（回归+补测）、`taiyiflow-sdk-collaboration`（观察项）；starter/plugins/browser 预期零改动
@@ -145,9 +145,46 @@
 
 ## 7. 完成定义
 
-- [ ] GS-A 协议谓词 + CloseCodes 对照单测通过。
-- [ ] GS-B 冻结标记 + close 优先级落地，T-B2/T-B3 反证用例修复前失败、修复后通过。
-- [ ] GS-C worker/协同零主代码改动（或最小改动）+ 全链路回归通过。
-- [ ] GS-D 全仓 `./mvnw test` BUILD SUCCESS，无既有语义回归（user pause/tool_suspend/D-AI2-CONSUMED/断连假失败整改用例全绿）。
+- [x] GS-A 协议谓词 + CloseCodes 对照单测通过。
+- [x] GS-B 冻结标记 + close 优先级落地，T-B2/T-B3 反证用例修复前失败、修复后通过。
+- [x] GS-C worker/协同零主代码改动 + 全链路回归通过。
+- [x] GS-D 全仓 `./mvnw test` BUILD SUCCESS，无既有语义回归（user pause/tool_suspend/D-AI2-CONSUMED/断连假失败整改用例全绿）。
 - [ ] GS-E 真实平台 R-1~R-5 验收（待后端部署），报告落盘并登记 AGENTS.md。
-- [ ] 本文更新实施状态、实际偏离与未闭环项。
+- [x] 本文更新实施状态、实际偏离与未闭环项。
+
+## 8. 实施记录（2026-12-03，GS-A–GS-D 收口）
+
+### 8.1 实际改动面
+
+主代码（4 文件，全部 core；worker/collaboration/plugins/browser/starter **零主代码改动**，符合预期）：
+
+- `transport/envelope/StreamEvent.java`：`isNetworkFreezeRequested()`（name 主判定 + run_status/status/type/code=network_freezing 兼容形态，排除 pause_reason=user）、`isNetworkResumableCheckpoint()`（pause_reason=network 且 **显式布尔 false**，缺字段保守不置位，Electron `=== false` 严格对齐）、`getRetryAfterSeconds()`（非负整数解析，非法 null）。
+- `transport/envelope/CloseCodes.java`：`SERVICE_RESTART=1012` + describe("Service restart (server draining)")；isError(1012)=false 维持。
+- `core/session/RunContext.java`：`networkFreezeSeen` + `retryAfterHintSeconds`；update(StreamEvent) 按谓词置位（沿用 run_id 归属过滤，他 run 事件不置位）；begin() 清零；`isNetworkFreezeSeen()/consumeNetworkFreeze()/getRetryAfterHintSeconds()/noteRetryAfterHint()`。
+- `core/session/AgentSessionImpl.java`：
+  - `handleStreamClose`：冻结分支插在 snapshot 分支之后、terminalStreamError 判定之前（D2）；**license 终态例外**——`terminalErrorType()` 为 license 码时不走冻结分支，仍 failRecovery（T-B7）；其余残留流错误不掩盖持久冻结事实，由检查点探测决定可恢复性。
+  - `beginDisconnect`：CAS 成功后 `consumeNetworkFreeze()`（一次冻结驱动一次断连判定）+ `noteDrainingRetryAfter(error)`。
+  - `startExecution`：resume/restart 模式 `consumeNetworkFreeze()`（与 consumeSnapshot 同位；attach 保留冻结观察）。
+  - `recoveryBackoff`：retry_after 提示作首轮及后续退避**下限**，受 recoveryMaxBackoff 封顶，不缩短既有退避、不改重试次数（D3）。
+  - `noteDrainingRetryAfter`：仅 HTTP 503 结构化 detail 的 retry_after；recover() probeError 路径同步消费。
+  - `settleAfterStreamClose` 无需单独插分支：其 else 委托 handleStreamClose，冻结分支自然覆盖（T-B11 验证）。
+
+### 8.2 测试矩阵落地
+
+- `StreamEventTest` +5（freeze 载荷逐字段对照后端 publisher、兼容形态、user pause 排除、显式 false 保守判定、retry_after 解析）；`CloseCodesTest` +1（1012 可恢复非 error）。
+- `RunContextTest` +7（置位/他 run 过滤/user pause 不置位/consume 一次断言/begin 清零/hint 记录）。
+- 新增 `AgentSessionNetworkFreezeTest` 14 项（SSE 夹具，镜像 AgentSessionRecoveryTest 风格）：T-B1（AUTO resume 契约：execution_mode=resume/空 input/同 run_id/checkpoint 版本）、**T-B2/T-B3 反证已留存**（stash 主代码后运行：`expected: <DISCONNECTED> but was: <DONE>` ×2，修复后全过）、T-B4 乱序×2、T-B5 重复冻结一次恢复+resume close 权威 DONE、T-B6 user pause 优先、T-B7 license 不被冻结吞掉、T-B8 attach 冻结→DISCONNECTED→resume DONE、T-B9 503 server_draining 有界重试+retry_after 下限（elapsed≥900ms 且 <6s）+耗尽 ERROR 不重放 start、T-B10 1012 分类可恢复、T-B11 工具执行中冻结收口 TOOL_CALLING→DISCONNECTED。
+- `AgentSessionTaskHandlerTest` +4（GS-C）：冻结 close 带 run_finished:true 不假成功（反证）+恢复轮 resume、不带 run_finished 形态、冻结等待中 cancel 出口、平台 resume 通知 already_running 与恢复轮去重（恰一条 resume）。32/32 过。
+- `CollaborationPluginTest` +1：1012 onClose → scheduleReconnect 且 plugin 不停止。14/14 过。
+- WS 传输镜像说明：core 单测夹具为 SSE（与既有 RecoveryTest 一致）；WS 与 SSE 共用同一 SessionEventQueue→handleStreamClose 状态机，冻结判定与传输无关；1012 的 WS 侧分类经 CloseCodes.describe→isNonRecoverableClose 前缀断言覆盖（T-B10），真实 WS 1012 全链路留 GS-E R-5。
+
+### 8.3 偏离与说明
+
+- D2 细化：冻结分支对 **license 终态错误让位**（计划 T-B7 要求），通过 `terminalErrorType()` 判 license 码实现；非 license 残留错误不掩盖冻结事实（后端冻结时原流不会再发业务 error，残留错误多为传输噪声，检查点探测兜底）。
+- D3 实现为**每轮退避下限**（非仅首轮）：hint 在 begin() 清零前持续有效，语义仍是有界提示，测试证实不超预算。
+- T-B10 以分类断言 + EOF 共享路径覆盖（SSE 夹具无法注入裸 WS close code），真实 1012 链路归 GS-E R-5。
+- 全仓回归：`./mvnw test` **BUILD SUCCESS，1038 tests（48+659+126+13+145+33+14），0 失败 0 错误，1 skip（既有）**；本次新增测试方法 32 项（StreamEvent 5 + CloseCodes 1 + RunContext 7 + AgentSessionNetworkFreezeTest 14 + worker 4 + 协同 1），其余计数差来自 PN-A 收口后未重新统计的基线漂移。
+
+### 8.4 未闭环项
+
+- **GS-E（待环境）**：后端 `feature/agent-loop-graceful-shutdown` 未合并部署，R-1~R-5 真实平台验收待执行；发布顺序对齐上游 §11（SDK 兼容改动先行，旧后端行为不变——所有新谓词对旧协议载荷均不触发）。

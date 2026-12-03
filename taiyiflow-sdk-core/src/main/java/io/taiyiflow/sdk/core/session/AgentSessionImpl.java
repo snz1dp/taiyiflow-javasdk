@@ -602,6 +602,10 @@ public class AgentSessionImpl implements AgentSession {
         // attach() keeps the snapshot observable so its run_finished=true close is not misread DONE.
         if ("resume".equals(request.getExecutionMode()) || "restart".equals(request.getExecutionMode())) {
             runContext.consumeSnapshot();
+            // GS: a real resume/restart supersedes the previous freeze observation; the resumed
+            // execution's own terminal close is authoritative unless a NEW freeze arrives.
+            // attach keeps the freeze observable (its run_finished=true close is subscription end).
+            runContext.consumeNetworkFreeze();
         }
         if (notifyStart) {
             toolExecutionObserved = false;
@@ -1212,6 +1216,19 @@ public class AgentSessionImpl implements AgentSession {
             beginDisconnect(generation, "attach-snapshot-resumable", null);
             return;
         }
+        if (serverCloseReceived && runContext.isNetworkFreezeSeen()
+                && !LicenseExpiredException.isLicenseCode(terminalErrorType())) {
+            // GS: server-initiated network freeze (graceful shutdown). The freeze fact outranks
+            // run_finished=true on the close (attach subscription end / cross-instance replay):
+            // the run is frozen at a resumable checkpoint, NOT completed. User pause / cancel /
+            // tool_suspend keep their precedence above; a license terminal error still fails
+            // recovery (renewal required, never auto-resumed). Other residual stream errors do
+            // not mask the durable freeze fact — the checkpoint probe decides recoverability.
+            // Settle DISCONNECTED so AUTO recovery / the worker recovery round resumes from the
+            // checkpoint without replaying the start.
+            beginDisconnect(generation, "network-freeze", null);
+            return;
+        }
         log.info("Session {} stream closed: {}", sessionId, reason);
         if (terminalStreamError != null) {
             failRecovery(generation, terminalStreamError);
@@ -1262,6 +1279,10 @@ public class AgentSessionImpl implements AgentSession {
                 || !state.compareAndSet(current, SessionState.DISCONNECTED)) {
             return;
         }
+        // GS: one freeze fact drives exactly one disconnect settlement; a later freeze on the
+        // resumed execution re-arms the marker via RunContext.update.
+        runContext.consumeNetworkFreeze();
+        noteDrainingRetryAfter(error);
         releaseResumeLease();
         stopStreamWatchdog();
         StreamClient.StreamHandle handle = streamHandle;
@@ -1328,6 +1349,7 @@ public class AgentSessionImpl implements AgentSession {
                 }
                 if (probeError != null) {
                     lastError = probeError;
+                    noteDrainingRetryAfter(probeError);
                     if (isNonRecoverable(probeError)) {
                         failRecovery(disconnectedGeneration, probeError);
                         return;
@@ -1423,12 +1445,43 @@ public class AgentSessionImpl implements AgentSession {
         double factor = Math.pow(2, attempt - 1);
         long baseMillis = Math.max(1, (long) Math.min(max.toMillis(), min.toMillis() * factor));
         long delay = ThreadLocalRandom.current().nextLong(Math.max(1, baseMillis / 2), baseMillis + 1);
+        // GS/D3: retry_after from the freeze event / 503 server_draining is a lower-bound hint
+        // only — it never shortens the client's own bounded backoff nor changes the attempt
+        // budget, and stays capped by recoveryMaxBackoff.
+        Integer hintSeconds = runContext.getRetryAfterHintSeconds();
+        if (hintSeconds != null) {
+            delay = Math.max(delay, Math.min(max.toMillis(), hintSeconds * 1000L));
+        }
         try {
             Thread.sleep(delay);
             return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
+        }
+    }
+
+    /** Machine error type of the residual terminal stream error, or null. */
+    private String terminalErrorType() {
+        Throwable error = terminalStreamError;
+        return error instanceof LicenseExpiredException license ? license.getCode() : null;
+    }
+
+    /** Extract a retry_after hint from a draining rejection (HTTP 503 type=server_draining). */
+    private void noteDrainingRetryAfter(Throwable error) {
+        Throwable current = error instanceof CompletionException && error.getCause() != null
+                ? error.getCause() : error;
+        if (!(current instanceof RestClient.RestException rest) || rest.getStatusCode() != 503) {
+            return;
+        }
+        JsonNode detail = rest.getDetail();
+        if (detail == null || !detail.isObject()) {
+            return;
+        }
+        JsonNode retryAfter = detail.get("retry_after");
+        if (retryAfter != null && retryAfter.isNumber() && retryAfter.canConvertToInt()
+                && retryAfter.intValue() >= 0) {
+            runContext.noteRetryAfterHint(retryAfter.intValue());
         }
     }
 

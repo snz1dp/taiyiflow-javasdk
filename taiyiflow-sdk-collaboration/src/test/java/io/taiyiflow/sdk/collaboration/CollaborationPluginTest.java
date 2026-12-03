@@ -186,6 +186,36 @@ class CollaborationPluginTest {
     }
 
     @Test
+    void serviceRestartClose1012SchedulesReconnectNotTerminal() throws Exception {
+        // GS-C: backend close_connections_for_shutdown closes the collaboration WS with
+        // 1012 "service restart" during graceful shutdown. The plugin must treat it as a
+        // recoverable disconnect (bounded reconnect), never a terminal stop.
+        CollaborationPlugin plugin = new CollaborationPlugin("http://127.0.0.1:1", "key");
+        AtomicBoolean aborted = new AtomicBoolean();
+        WebSocket socket = socket(aborted);
+        prepareActiveConnection(plugin, socket);
+        try {
+            WebSocket.Listener listener = newListener(plugin);
+            listener.onClose(socket, 1012, "service restart");
+
+            assertFalse(plugin.isConnected());
+            assertTrue(plugin.isRunning(), "1012 must not stop the plugin");
+            assertTrue(((AtomicBoolean) getField(plugin, "reconnectScheduled")).get(),
+                    "a reconnect must be scheduled after 1012");
+        } finally {
+            plugin.stop();
+        }
+    }
+
+    private static WebSocket.Listener newListener(CollaborationPlugin plugin) throws Exception {
+        Class<?> listenerClass = Class.forName(
+                "io.taiyiflow.sdk.collaboration.CollaborationPlugin$CollaborationListener");
+        var constructor = listenerClass.getDeclaredConstructor(CollaborationPlugin.class);
+        constructor.setAccessible(true);
+        return (WebSocket.Listener) constructor.newInstance(plugin);
+    }
+
+    @Test
     void reconnectBackoffIsBoundedAndIncludesJitter() {
         for (int i = 0; i < 20; i++) {
             long initial = CollaborationPlugin.reconnectDelayMillis(0);

@@ -47,6 +47,16 @@ public class RunContext {
     // attach-snapshot DISCONNECTED fallback. Cleared when a new execution begins or when a
     // fresh run_snapshot arrives (new observation supersedes the consumed one, D-AI2-CONSUMED).
     private boolean snapshotConsumed;
+    // Server-initiated network freeze (graceful shutdown): proven by an
+    // agent_loop_network_freeze_requested event or a network checkpoint with explicit
+    // requires_user_resume=false. The freeze fact outranks a run_finished=true close (attach
+    // subscription end / replay): the run is frozen, NOT done. Cleared when a new execution
+    // begins (begin) and consumed once the freeze drove a DISCONNECTED settlement, so one
+    // freeze drives exactly one disconnect decision; a later freeze re-arms it.
+    private boolean networkFreezeSeen;
+    // retry_after seconds hint from the latest freeze event / draining rejection; only a
+    // lower bound for the client's own bounded recovery backoff, never a retry-count change.
+    private Integer retryAfterHintSeconds;
 
     public synchronized void begin(ChatRequest request) {
         runId = request.getRunId();
@@ -71,6 +81,8 @@ public class RunContext {
         snapshotRunStatus = null;
         snapshotCheckpointResumable = false;
         snapshotConsumed = false;
+        networkFreezeSeen = false;
+        retryAfterHintSeconds = null;
     }
 
     public synchronized void update(StreamEvent event) {
@@ -101,6 +113,16 @@ public class RunContext {
         JsonNode version = data.get("checkpoint_version");
         if (version != null && version.canConvertToInt()) {
             checkpointVersion = version.intValue();
+        }
+        if (event.isNetworkFreezeRequested() || event.isNetworkResumableCheckpoint()) {
+            // GS: the freeze fact is recorded regardless of event order (freeze before/after
+            // checkpoint, or checkpoint alone when the freeze event was lost). A user pause
+            // checkpoint never reaches here (isNetworkResumableCheckpoint excludes it).
+            networkFreezeSeen = true;
+            Integer hint = event.getRetryAfterSeconds();
+            if (hint != null) {
+                retryAfterHintSeconds = hint;
+            }
         }
         if (event.isToolCallStatus()) {
             JsonNode toolCall = data.get("tool_call");
@@ -164,6 +186,32 @@ public class RunContext {
     /** Mark the attach snapshot consumed: a resume has begun, so its terminal close is authoritative. */
     public synchronized void consumeSnapshot() {
         snapshotConsumed = true;
+    }
+
+    /**
+     * True when a server-initiated network freeze was observed for this run and has not yet
+     * driven a disconnect settlement. Outranks a run_finished=true close: the run is frozen
+     * at a resumable checkpoint, not completed.
+     */
+    public synchronized boolean isNetworkFreezeSeen() {
+        return networkFreezeSeen;
+    }
+
+    /** Consume the freeze fact: it drove one DISCONNECTED settlement; a later freeze re-arms it. */
+    public synchronized void consumeNetworkFreeze() {
+        networkFreezeSeen = false;
+    }
+
+    /** Latest retry_after seconds hint (freeze event / draining rejection), or null. */
+    public synchronized Integer getRetryAfterHintSeconds() {
+        return retryAfterHintSeconds;
+    }
+
+    /** Record a retry_after hint from a draining rejection (HTTP 503 server_draining). */
+    public synchronized void noteRetryAfterHint(Integer seconds) {
+        if (seconds != null && seconds >= 0) {
+            retryAfterHintSeconds = seconds;
+        }
     }
 
     private static void replaceIds(Set<String> target, JsonNode array) {

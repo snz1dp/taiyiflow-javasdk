@@ -141,6 +141,66 @@ public class StreamEvent {
     }
 
     /**
+     * {@code message} event with {@code data.name=agent_loop_network_freeze_requested}: the
+     * server instance is draining (graceful shutdown) and freezes this run at a network
+     * checkpoint. Unlike an error event it carries NO {@code error} field; the run stays
+     * auto-resumable ({@code requires_user_resume=false}) and the stream closes right after
+     * the checkpoint-created event. Mirrors the backend
+     * {@code services/agent_loop/control.py::_publish_network_freeze_event} payload; the
+     * {@code run_status=network_freezing} compatibility form matches Electron's
+     * {@code isServerInitiatedNetworkFreeze} predicate. A user pause is never a network freeze.
+     */
+    public boolean isNetworkFreezeRequested() {
+        if (isNamedMessage("agent_loop_network_freeze_requested")) {
+            return true;
+        }
+        if (data == null || !isMessage()) {
+            return false;
+        }
+        if ("user".equals(namedDataText("pause_reason"))) {
+            return false;
+        }
+        return "network_freezing".equals(namedDataText("run_status"))
+                || "network_freezing".equals(namedDataText("status"))
+                || "network_freezing".equals(namedDataText("type"))
+                || "network_freezing".equals(namedDataText("code"));
+    }
+
+    /**
+     * Checkpoint event of a run frozen by a server-initiated network freeze
+     * ({@code pause_reason=network} AND explicit {@code requires_user_resume=false}). The
+     * missing-field case stays conservative (not auto-resumable), matching Electron's strict
+     * {@code === false} check: an older backend without the field must not trigger automatic
+     * recovery. This event alone proves the freeze even when the freeze-requested event was
+     * lost (cross-instance publish failure).
+     */
+    public boolean isNetworkResumableCheckpoint() {
+        if (!isCheckpointCreated() || !"network".equals(getPauseReason())) {
+            return false;
+        }
+        JsonNode requiresUserResume = data.get("requires_user_resume");
+        return requiresUserResume != null && requiresUserResume.isBoolean()
+                && !requiresUserResume.asBoolean();
+    }
+
+    /**
+     * {@code retry_after} seconds hint carried by a network-freeze / checkpoint event. The
+     * client still applies its own bounded backoff; this is only a lower-bound hint. Returns
+     * null when absent or not a non-negative number.
+     */
+    public Integer getRetryAfterSeconds() {
+        if (data == null) {
+            return null;
+        }
+        JsonNode value = data.get("retry_after");
+        if (value == null || !value.isNumber() || !value.canConvertToInt()) {
+            return null;
+        }
+        int seconds = value.intValue();
+        return seconds >= 0 ? seconds : null;
+    }
+
+    /**
      * {@code message} event with {@code data.name=tool_call_status}: a tool call record status
      * change (including explicit suspension, {@code tool_call.status=waiting}).
      */

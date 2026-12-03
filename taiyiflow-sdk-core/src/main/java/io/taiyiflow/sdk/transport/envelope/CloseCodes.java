@@ -11,6 +11,13 @@ public final class CloseCodes {
     /** Normal closure */
     public static final int NORMAL = 1000;
 
+    /**
+     * Service restart: the server instance is draining (graceful shutdown) and closes
+     * collaboration / tunnel WebSockets with 1012 "service restart". Recoverable — the client
+     * reconnects with bounded backoff; never a terminal error.
+     */
+    public static final int SERVICE_RESTART = 1012;
+
     public static final int INVALID_PATH = 4000;
 
     public static final int AUTH_FAILED = 4001;
@@ -26,6 +33,7 @@ public final class CloseCodes {
     public static String describe(int code) {
         return switch (code) {
             case NORMAL -> "Normal closure";
+            case SERVICE_RESTART -> "Service restart (server draining)";
             case INVALID_PATH -> "Invalid WebSocket endpoint path";
             case AUTH_FAILED -> "Authentication failed";
             case INVALID_FIRST_FRAME -> "First frame timeout or invalid request";
