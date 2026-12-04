@@ -503,6 +503,11 @@ public class AgentSessionImpl implements AgentSession {
         ChatRequest request = new ChatRequest("", sessionId);
         request.setRunId(runContext.getRunId());
         request.setExecutionMode(mode);
+        // Recovery must carry the original request_type (Electron assits-chat-core
+        // sends request_type on resume too). Omitting it lets the backend fall back
+        // to the client_type default (desktop -> agent -> hermes), which mismatches
+        // the checkpoint's runtime_strategy for ask/plan runs and blocks resume.
+        request.setRequestType(runContext.getRequestType());
         request.setAvailableTools(runContext.getAvailableTools());
         request.setClientMcpServers(runContext.getClientMcpServers());
         request.setRequestedSkillNames(runContext.getSkillSupply().requestedSkillNames());

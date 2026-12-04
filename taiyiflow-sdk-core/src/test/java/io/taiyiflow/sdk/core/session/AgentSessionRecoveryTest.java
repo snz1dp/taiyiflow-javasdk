@@ -139,6 +139,79 @@ class AgentSessionRecoveryTest {
     }
 
     @Test
+    void resumeAndAttachCarryOriginalRequestType() throws Exception {
+        // GS-E R-1 regression: recoveryRequest() must replay the original request_type
+        // (Electron assits-chat-core sends request_type on resume too). Omitting it lets
+        // the backend fall back to the client_type default (desktop -> agent -> hermes),
+        // which mismatches the checkpoint runtime_strategy of an ask run and blocks resume
+        // with agent_loop_runtime_strategy_mismatch.
+        streamBehaviors.add(this::initialRunAndHold);
+        streamBehaviors.add((exchange, request) -> complete(exchange));
+        agent = TaiyiAgent.builder()
+                .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .apiKey("key")
+                .flowId("flow-1")
+                .clientId("client-1")
+                .deviceId("device-1")
+                .clientType("desktop")
+                .streamProtocol(StreamProtocol.SSE)
+                .permissionPolicy(io.taiyiflow.sdk.hooks.PermissionPolicy.AUTO)
+                .recoveryPolicy(RecoveryPolicy.MANUAL)
+                .recoveryBackoff(Duration.ofMillis(1), Duration.ofMillis(2))
+                .recoveryMaxAttempts(1)
+                .requestDefaults(io.taiyiflow.sdk.RequestDefaults.builder().requestType("ask").build())
+                .build();
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+        assertEquals("ask", streamRequests.get(0).required("request_type").asText());
+        session.pause();
+        checkpointResponse = """
+                [{"id":"checkpoint-1","session_id":"session-1","run_id":"run-1",
+                  "status":"ready","version":3}]
+                """;
+
+        session.resume();
+
+        assertTrue(session.await(Duration.ofSeconds(5)), () -> "state=" + session.getState());
+        assertEquals(SessionState.DONE, session.getState());
+        JsonNode resume = streamRequests.get(1);
+        assertEquals("resume", resume.required("execution_mode").asText());
+        assertEquals("ask", resume.required("request_type").asText(),
+                "resume must carry the original request_type, not the client_type default");
+    }
+
+    @Test
+    void attachCarriesOriginalRequestType() throws Exception {
+        streamBehaviors.add(this::initialRunAndHold);
+        streamBehaviors.add((exchange, request) -> complete(exchange));
+        agent = TaiyiAgent.builder()
+                .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .apiKey("key")
+                .flowId("flow-1")
+                .clientId("client-1")
+                .deviceId("device-1")
+                .clientType("desktop")
+                .streamProtocol(StreamProtocol.SSE)
+                .permissionPolicy(io.taiyiflow.sdk.hooks.PermissionPolicy.AUTO)
+                .recoveryPolicy(RecoveryPolicy.MANUAL)
+                .recoveryBackoff(Duration.ofMillis(1), Duration.ofMillis(2))
+                .recoveryMaxAttempts(1)
+                .requestDefaults(io.taiyiflow.sdk.RequestDefaults.builder().requestType("plan").build())
+                .build();
+        AgentSession session = agent.newSession("session-1").chat("hello");
+        awaitRun(session);
+        session.pause();
+
+        session.attach();
+
+        assertTrue(session.await(Duration.ofSeconds(5)));
+        JsonNode attach = streamRequests.get(1);
+        assertEquals("attach", attach.required("execution_mode").asText());
+        assertEquals("plan", attach.required("request_type").asText(),
+                "attach must carry the original request_type for backend context parity");
+    }
+
+    @Test
     void userPauseFromAnotherClientKeepsSessionResumable() throws Exception {
         streamBehaviors.add(AgentSessionRecoveryTest::runThenUserPause);
         streamBehaviors.add((exchange, request) -> complete(exchange));

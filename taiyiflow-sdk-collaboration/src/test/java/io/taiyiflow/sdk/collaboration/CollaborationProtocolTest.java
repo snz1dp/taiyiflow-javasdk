@@ -368,9 +368,11 @@ class CollaborationProtocolTest {
                 """;
 
         plugin.handleMessage(message);
+        // GS: the platform redelivers the SAME notification_id until an ack arrives; an
+        // unacknowledged notification must reach the handler again (no receipt-based dedup).
         plugin.handleMessage(message);
 
-        assertEquals(1, received.size());
+        assertEquals(2, received.size());
         CollaborationPlugin.ResumeRequest request = received.get(0);
         assertEquals("checkpoint-1:4", request.notificationId);
         assertEquals("checkpoint-1", request.checkpointId);
@@ -389,6 +391,10 @@ class CollaborationProtocolTest {
         assertEquals("checkpoint-1", ack.get("payload").get("checkpoint_id").asText());
         assertEquals(4, ack.get("payload").get("checkpoint_version").asInt());
         assertEquals("accepted", ack.get("payload").get("result").asText());
+
+        // After the terminal ack, further redeliveries of the same notification are suppressed.
+        plugin.handleMessage(message);
+        assertEquals(2, received.size());
     }
 
     @Test
@@ -403,6 +409,38 @@ class CollaborationProtocolTest {
         JsonNode ack = plugin.sent.remove();
         assertEquals("agent_loop.resume_notification_ack", ack.get("event").asText());
         assertEquals("ignored_unsupported", ack.get("payload").get("result").asText());
+    }
+
+    @Test
+    void resumeHandlerFailureDoesNotSwallowPlatformRedelivery() {
+        // GS regression (r2d): the first delivery fails transiently (503 server_draining)
+        // without any ack; the platform redelivers the SAME notification_id. The redelivery
+        // must reach the handler again — receipt-based dedup stranded the checkpoint forever.
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        AtomicInteger attempts = new AtomicInteger();
+        java.util.List<CollaborationPlugin.ResumeRequest> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+        plugin.onResumeRequested(request -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalStateException("REST error 503");
+            }
+            received.add(request);
+        });
+        String message = """
+                {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"checkpoint-9:2","checkpoint_id":"checkpoint-9","checkpoint_version":2,"session_id":"session-9","run_id":"run-9","flow_id":"flow-9"}}
+                """;
+
+        plugin.handleMessage(message);
+        assertTrue(received.isEmpty());
+        assertTrue(plugin.sent.isEmpty());
+
+        plugin.handleMessage(message);
+        assertEquals(1, received.size());
+        assertEquals("checkpoint-9:2", received.get(0).notificationId);
+
+        plugin.sendResumeNotificationAck("checkpoint-9:2", "checkpoint-9", 2, "accepted");
+        assertEquals("accepted", plugin.sent.remove().get("payload").get("result").asText());
+        plugin.handleMessage(message);
+        assertEquals(1, received.size());
     }
 
     @Test
@@ -568,8 +606,18 @@ class CollaborationProtocolTest {
 
         assertEquals(2, attempts.get());
         assertEquals(1, received.size());
+        // GS: without a terminal ack the platform keeps redelivering the same notification_id;
+        // every redelivery must reach the handler (in-flight duplicates are gated downstream
+        // by the worker's already_running answer and the session resume lease).
         plugin.handleMessage(message);
-        assertEquals(2, attempts.get());
+        assertEquals(3, attempts.get());
+        assertEquals(2, received.size());
+
+        // Only a sent terminal ack suppresses further redeliveries.
+        plugin.sendResumeNotificationAck("n-redeliver", "checkpoint-1", 3, "accepted");
+        assertEquals("accepted", plugin.sent.remove().get("payload").get("result").asText());
+        plugin.handleMessage(message);
+        assertEquals(3, attempts.get());
     }
 
     @Test

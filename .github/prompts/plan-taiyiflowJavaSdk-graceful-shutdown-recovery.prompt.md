@@ -1,7 +1,7 @@
 # Plan: Java SDK 服务端优雅停机主动冻结恢复对齐（S 系列之后的 GS 系列）
 
 - 日期：2026-12-03
-- 状态：**GS-A–GS-D SDK 侧已实施（2026-12-03，全仓回归通过）；GS-E 真实平台验收待后端分支部署**；本文是 Java SDK 侧唯一权威实施计划，后续进展只更新本文
+- 状态：**GS-A–GS-D SDK 侧已实施（2026-12-03）；GS-E R2 worker MANUAL 恢复轮已于 2026-12-04 真实平台收口（r2t 轮 10/10 PASS，本机融合网关 + :7865 测试后端）**，期间修复 D-GS-RESUME-REG（resumeAgentLoop 重投撞 core 注册表）并加固 resume 通知 ack 终态去重与恢复 request_type 回传，全仓回归 1047 tests 通过；报告见 `acceptance-taiyiflowJavaSdk-gs-real-platform.prompt.md`。本文是 Java SDK 侧唯一权威实施计划，后续进展只更新本文
 - 上游权威：`../taiyiflow-dev/.github/prompts/plan-agentLoopGracefulShutdownAndClientRecovery.prompt.md`（后端批次 1–4 与 Electron E1–E3 / CLI C1–C3 已实施，提交：后端 `261a3ae770`、Electron `cca2f0d4`、CLI `37679e6`+`d172439`，分支 `feature/agent-loop-graceful-shutdown`，未推送）
 - 参照实现：Electron `cca2f0d4`（`agent-loop-control.js` 谓词 / SSE+WS lifecycle 接线 / `remote-run-observer.js` networkFreezeSeen / `useAgentLoopExecution.js` origin 转交）
 - 影响模块：`taiyiflow-sdk-core`（主）、`taiyiflow-sdk-worker`（回归+补测）、`taiyiflow-sdk-collaboration`（观察项）；starter/plugins/browser 预期零改动
@@ -149,7 +149,7 @@
 - [x] GS-B 冻结标记 + close 优先级落地，T-B2/T-B3 反证用例修复前失败、修复后通过。
 - [x] GS-C worker/协同零主代码改动 + 全链路回归通过。
 - [x] GS-D 全仓 `./mvnw test` BUILD SUCCESS，无既有语义回归（user pause/tool_suspend/D-AI2-CONSUMED/断连假失败整改用例全绿）。
-- [ ] GS-E 真实平台 R-1~R-5 验收（待后端部署），报告落盘并登记 AGENTS.md。
+- [x] GS-E R2 worker MANUAL 恢复轮真实平台验收（2026-12-04，r2t 轮 10/10 PASS），报告落盘 `acceptance-taiyiflowJavaSdk-gs-real-platform.prompt.md`；期间修复 D-GS-RESUME-REG（重投复用/驱逐 core 注册会话）、resume 通知去重改为 ack 终态口径、恢复帧补 request_type。R-1/R-3/R-4/R-5 如需全矩阵复跑按报告环境项执行。
 - [x] 本文更新实施状态、实际偏离与未闭环项。
 
 ## 8. 实施记录（2026-12-03，GS-A–GS-D 收口）

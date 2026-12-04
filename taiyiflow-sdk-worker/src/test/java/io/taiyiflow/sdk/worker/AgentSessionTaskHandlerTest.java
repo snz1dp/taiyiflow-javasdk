@@ -35,6 +35,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1379,6 +1381,115 @@ class AgentSessionTaskHandlerTest {
             assertEquals(2, requests.size(), "exactly one resume, no duplicate execution");
         } finally {
             caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void resumeRedeliveryReusesCoreRegisteredSessionWhenHandlerEntryWasEvicted() throws Exception {
+        // D-GS-RESUME-REG 反证：handler 注册项被移除但 core SessionManager 仍持有该会话
+        // （DISCONNECTED）时，平台重投的 resume 通知必须复用已注册会话完成恢复，而不是
+        // newSession 撞 "Session ID is already registered" 把 checkpoint 永久搁浅。
+        // 修复前本用例在 resumeAgentLoop 抛 IllegalStateException。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            if (turn.incrementAndGet() == 1) {
+                // EOF without close → DISCONNECTED under MANUAL; core keeps the registration.
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        AtomicReference<TaiyiAgent> agentRef = new AtomicReference<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> {
+            TaiyiAgent agent = agent(flowId, () -> "token");
+            agentRef.set(agent);
+            return agent;
+        })) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+            assertFalse(result.isDone());
+
+            // Simulate the handler-map eviction while the core registration survives
+            // (the exact r2f stranding shape observed on the real platform).
+            TaiyiAgent agent = agentRef.get();
+            assertNotNull(agent.getSessionManager().getSession("client-session"));
+            java.lang.reflect.Field sessionsField = AgentSessionTaskHandler.class.getDeclaredField("sessions");
+            sessionsField.setAccessible(true);
+            ((Map<?, ?>) sessionsField.get(handler)).clear();
+
+            assertDoesNotThrow(() -> handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add));
+
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            awaitValue(() -> !acks.isEmpty());
+            assertEquals(List.of("accepted"), acks);
+            assertEquals(2, requests.size());
+            assertEquals("resume", requests.get(1).required("execution_mode").asText());
+            assertEquals("checkpoint-1", requests.get(1).required("checkpoint_id").asText());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void resumeRedeliveryEvictsStaleCoreRegistrationBeforeCreatingFreshSession() throws Exception {
+        // D-GS-RESUME-REG：core 注册项处于不可收养状态（非 IDLE/DISCONNECTED/ERROR/frozen）
+        // 且 handler 无注册项时，必须先移除陈旧注册再新建会话，绝不能撞注册表异常。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"resumed\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        AtomicReference<TaiyiAgent> agentRef = new AtomicReference<>();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> {
+            TaiyiAgent agent = agent(flowId, () -> "token");
+            agentRef.set(agent);
+            return agent;
+        })) {
+            // Force the handler to create its agent, then plant a stale core registration
+            // in a non-adoptable state (STREAMING) with no handler entry.
+            CollaborationPlugin.TaskDispatch probe = task("probe");
+            probe.sessionId = "other-session";
+            handler.execute(probe, progress -> { });
+            TaiyiAgent agent = agentRef.get();
+            io.taiyiflow.sdk.AgentSession stale = agent.newSession("client-session");
+            java.lang.reflect.Field stateField =
+                    io.taiyiflow.sdk.core.session.AgentSessionImpl.class.getDeclaredField("state");
+            stateField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            AtomicReference<SessionState> state =
+                    (AtomicReference<SessionState>) stateField.get(stale);
+            state.set(SessionState.STREAMING);
+
+            assertDoesNotThrow(() -> handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add));
+
+            awaitValue(() -> !acks.isEmpty());
+            assertEquals(List.of("accepted"), acks);
+            // The fresh session reaches DONE (the probe task on other-session is DONE too);
+            // the evicted stale registration must be gone from the core registry.
+            awaitValue(() -> handler.countSessionsInState(SessionState.DONE) == 2);
+            assertNull(agent.getSessionManager().getSession("client-session"),
+                    "stale core registration must be evicted, not collide with the fresh session");
+            assertEquals(1, requests.stream()
+                    .filter(request -> "client-session".equals(request.required("session_id").asText())
+                            && "resume".equals(request.path("execution_mode").asText()))
+                    .count());
         }
     }
 

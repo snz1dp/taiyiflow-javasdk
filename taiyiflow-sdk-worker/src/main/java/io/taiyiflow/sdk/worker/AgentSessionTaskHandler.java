@@ -287,10 +287,40 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             if (existing != null) {
                 sessions.remove(key, existing);
             }
-            SessionExecution execution = new SessionExecution(agent, request.sessionId);
+            // D-GS-RESUME-REG: the handler map entry may have been evicted while the core
+            // SessionManager still holds a registration for this session id (e.g. a session
+            // whose terminal transition has not detached yet, or a stale registration left by
+            // an earlier execution). Blindly calling newSession(sessionId) then throws
+            // "Session ID is already registered" on EVERY platform redelivery, stranding the
+            // checkpoint forever. Reuse the registered session when it can adopt the
+            // checkpoint; otherwise evict the stale registration before creating a fresh one.
+            io.taiyiflow.sdk.core.session.AgentSessionImpl registered =
+                    agent.getSessionManager().getSession(request.sessionId);
+            SessionExecution execution;
+            if (registered != null && canAdopt(registered.getState())) {
+                String currentRunId = registered.getRunContext().getRunId();
+                if (currentRunId != null && !currentRunId.equals(match.getRunId())) {
+                    ack.accept("ignored_stale");
+                    return;
+                }
+                // Reuse keeps any live execute() loop on the same session object: it waits
+                // through RESUMING and reports the real terminal outcome itself.
+                execution = new SessionExecution(registered);
+            } else {
+                if (registered != null) {
+                    agent.getSessionManager().removeSession(request.sessionId);
+                }
+                execution = new SessionExecution(agent, request.sessionId);
+            }
             sessions.put(key, execution);
             execution.resumeCheckpoint(match, ack);
         }
+    }
+
+    /** Mirror of core requireCheckpointResumeState: a checkpoint carries the full run identity. */
+    private static boolean canAdopt(SessionState state) {
+        return state == SessionState.IDLE || state == SessionState.DISCONNECTED
+                || state == SessionState.ERROR || state.isFrozen();
     }
 
     @Override
@@ -312,7 +342,12 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         private final AtomicBoolean resumeAccepted = new AtomicBoolean();
 
         private SessionExecution(TaiyiAgent agent, String sessionId) {
-            this.session = sessionId == null ? agent.newSession() : agent.newSession(sessionId);
+            this(sessionId == null ? agent.newSession() : agent.newSession(sessionId));
+        }
+
+        /** Wrap an already-registered core session (D-GS-RESUME-REG reuse path). */
+        private SessionExecution(AgentSession session) {
+            this.session = session;
             this.session.onStream(new StreamHook() {
                 @Override
                 public void onChunk(String ignored, String chunk) {
@@ -434,9 +469,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         }
 
         private boolean canAdoptCheckpoint() {
-            SessionState state = session.getState();
-            return state == SessionState.IDLE || state == SessionState.DISCONNECTED
-                    || state == SessionState.ERROR;
+            return canAdopt(session.getState());
         }
 
         /** tool_suspend 冻结：任务仍在执行（RUNNING），等待平台 ready 后的 resume 通知唤醒。 */

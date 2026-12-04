@@ -93,7 +93,7 @@ public class CollaborationPlugin {
     private volatile Consumer<ResumeRequest> resumeRequestedHandler;
     private volatile Consumer<JsonNode> checkpointStateHandler;
     private volatile Consumer<JsonNode> originAvailableHandler;
-    private final Set<String> seenResumeNotifications = Collections.newSetFromMap(
+    private final Set<String> ackedResumeNotifications = Collections.newSetFromMap(
             Collections.synchronizedMap(new LinkedHashMap<>(128, 0.75f, false) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
@@ -352,6 +352,8 @@ public class CollaborationPlugin {
             payload.put("result", result);
         }
         sendEnvelope("agent_loop.resume_notification_ack", payload);
+        // Terminal settlement: only a sent ack suppresses redelivery of this notification_id.
+        ackedResumeNotifications.add(notificationId);
     }
 
     private void connect() {
@@ -977,7 +979,13 @@ public class CollaborationPlugin {
             log.warn("Ignoring resume request with missing required fields for checkpoint {}", checkpointId);
             return;
         }
-        if (!seenResumeNotifications.add(notificationId)) {
+        // GS: the platform redelivers the SAME notification_id (checkpoint_id:version) with
+        // exponential backoff until an ack arrives. Dedup must therefore key on the terminal
+        // ack, not on receipt: a handler that failed transiently (e.g. 503 server_draining)
+        // never acked, and swallowing its redelivery would strand the checkpoint forever.
+        // In-flight duplicates are still suppressed by the worker's per-session resume gate
+        // (already_running) and the session-level resume lease.
+        if (ackedResumeNotifications.contains(notificationId)) {
             return;
         }
         String expiresAt = text(payload, "expires_at");
@@ -1010,9 +1018,7 @@ public class CollaborationPlugin {
         try {
             handler.accept(request);
         } catch (RuntimeException exception) {
-            // Release the dedup claim so the platform's redelivery is not swallowed: the resume
-            // was never handed off, and no ack was sent. Downstream lease/per-key gates keep retries safe.
-            seenResumeNotifications.remove(notificationId);
+            // No terminal ack was sent; the platform's redelivery must reach the handler again.
             log.error("Resume request handler failed for checkpoint {}", checkpointId, exception);
         }
     }
