@@ -92,16 +92,17 @@ Bearer 是 tyac- 接入凭证？
 
 **后果**：Java 数字人只能被动收活，**不能主动请示汇报**（发通知）或向其他主体派待办，与「可请示汇报」的产品定位不符。
 
-### P-5（低）ScheduleTools 不支持 notice/voice_broadcast 调度
+### P-5（低）ScheduleTools 不支持 notice/voice_broadcast 调度 —— **已并入 S 系列（2026-12-04，S-14）**
 
 - `CREATE_FIELDS` 白名单不含 `action_kind/notice_payload/principal_id`；`ScheduleRoute` 无 principal 维度。
-- 后端 `router.py:90` 对这两类 action 走服务端主体通知路由。
-- 与已落盘的 `review-taiyiflowJavaSdk-schedule-security-gap.prompt.md`（S 系列）重叠，**建议并入该报告追踪，不重复立项**。
+- 后端 `services/schedule/router.py:92-93`（2026-12-04 复核）对这两类 action 走服务端主体通知路由。
+- 与已落盘的 `review-taiyiflowJavaSdk-schedule-security-gap.prompt.md`（S 系列）重叠，**已按建议登记为该报告 S-14**，随 PN-D 实施，不重复立项。
 
-### P-6（低）技能缓存键文档与实现不符
+### P-6（低）技能缓存键文档与实现不符 —— **已修正（2026-12-04）**
 
 - `docs/skills.md:172` 声称缓存键含「调用方 principal」；实际 `AgentSessionImpl:559-561` 用 `flowId + "\0" + sessionId` 合成 principal。
 - 会话本身账号隔离，实际混用风险低，定性为**文档口径修正项**。
+- 处置：`docs/skills.md` §6 缓存条目已改为如实描述——默认装配下 principal 为 `flowId + sessionId` 合成隔离键（`SkillQuery`），非平台主体 ID；自定义 `SkillProvider` 可传真实主体 ID。实现零改动。
 
 ### 撤销项：taskFromPayload 字段丢弃（原 G-C）
 

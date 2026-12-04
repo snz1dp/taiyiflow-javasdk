@@ -63,6 +63,8 @@ worker.await();   // 常驻；SIGTERM 时 stop()
 | `subtaskMaxParallelism(int)` | 4 | 本地上限；服务端 `max_parallelism_subtask` 只收紧（0 禁用 `run_subtask` 供应） |
 | `subtaskTimeout(Duration)` | 1h | 单个子任务完成超时 |
 | `clientType(String)` | `device` | 首帧 `client_type`；服务端按此合并内置技能 |
+| `collaborationClientType(String)` | 按认证形态（见下文） | 协同握手自报 `client-type`（与首帧 `client_type` 是两个维度）；tyac- 形态默认 `assistant`（可覆盖 `agentbot`），apiKey/jwt 默认 `agentbot`（可覆盖 `assistant`），persistentToken 固定 `text`（覆盖为 assistant/agentbot 在**建连前**抛 IllegalArgumentException） |
+| `principalId(String)` | null → 按形态惰性取默认 | 显式会话归属主体（worker.yml `identity.principal-id`），优先于形态默认；见下文「协同主体身份」 |
 | `maxSessionConcurrency(Integer)` | null → 跟随服务端 | 会话并发配额；显式值优先，0 阻止新对话，见 [execution-control.md](execution-control.md) |
 | `defaultFlowId(String)` | null（缺失即失败） | 任务 payload 缺 `flow_id` 时的兜底 flow；`SERVER_DEFAULT` 在 start() 解析 `/config default_flow_id`；payload 显式 flow 始终优先 |
 | `enableMediaUnderstanding()` | 关闭 | 注册文档、图片、音频和视频理解工具 |
@@ -92,6 +94,7 @@ TaskExecutionState getTaskState(task); // QUEUED/RUNNING/WAITING/PAUSED/SUCCESS/
                                       // WAITING = 工具挂起冻结（tool_suspend），等平台 resume 唤醒
 boolean isConnected();
 String getInstanceId();               // 仅 PRIMARY_CLI 角色非 null
+String principalId();                 // connection.ready 确认的协同主体 id；ready 前为 null（PN-B）
 
 MemoryClient memories();              // 平台记忆 REST
 FileClient files();                   // 平台文件 REST
@@ -145,6 +148,58 @@ new EncryptedFileCredentialStore(credentialFile, keyFile, workspace); // 强制�
 ```
 
 AES-256-GCM 加密、密钥不存在时 SecureRandom 生成、原子写入、POSIX 0600；`clear()` 只删凭据文件不删密钥。
+
+## 协同主体身份（PN-B）
+
+### 概念：三类协同主体
+
+平台侧（后端 `agent_principal` 模型）把协同连接的身份归为三类**主体（principal）**，worker 的连接与会话归属都落到具体主体上：
+
+| 主体 kind | 名称 | 归属 | 要点 |
+|-----------|------|------|------|
+| `desktop` | 桌面终端主体 | 人类账号 | 按 client_type 区分终端；persistentToken 形态的默认归属 |
+| `assistant` | 后台数字助理（个人数字助理） | owner 本人账号 | **每人一个**；汇报对象自动回填为 owner 的 desktop 默认主体；**出站硬约束：只能向同一 owner 的主体发送**，跨 owner 一律拒绝（策略不可放开）；凭证由 owner 本人自助签发 |
+| `agentbot` | 智能体机器人 | 服务账号 | **按 flow 区分**；两种形态二选一——**代表人形态**（served_user_id 非空，汇报对象=被服务人）/ **独立服务形态**（配部门，汇报对象=派活人回落 report_to，默认拒绝一切外来联系，需管理员显式配名单）；凭证仅管理侧可签发 |
+
+主体由平台登记与治理，SDK 不创建、不改写主体；worker 只能通过持有对应主体的接入凭证（tyac-）以该主体身份上线。
+
+### tyac- 接入凭证叠加（双凭证层）
+
+tyac- 凭证**不是第四种认证形态**，而是叠加在网关凭证之上的静态主体凭证：
+
+```java
+WorkerAuth.apiKey(apiKey).withPrincipalCredential(principalCredential); // tyac- 前缀，否则抛异常
+WorkerAuth.jwt(jwt).withPrincipalCredential(principalCredential);
+```
+
+- **传输**：网关凭证保持 `Authorization: Bearer`；tyac- 走独立头 `X-Taiyi-Principal-Credential`（网关透传，后端优先消费、豁免网关身份头压制；**绝不进 URL query**）。底层形态的认证/刷新/401 换牌语义完全不变。
+- **注入约束（D1=A）**：凭证只能经环境变量或加密密钥存储注入，**不得写入 worker.yml 明文**。配置化入口用 `auth.principal-credential-secret` 指定环境变量名（与 `token-secret` 同款间接引用）。
+- **主体裁决**：后端以凭证裁决主体、忽略自报值；SDK 自报 client-type 仅表达语义（见 Builder 表 `collaborationClientType`）。
+- **凭证失效**：tyac- 形态收到 `connection.kicked` 且 reason 含「凭证」时走 `onError("credential", …)` 并 offline，**不自动重连**（凭证重置是管理操作，重连风暴无意义）；换发新凭证后重启 worker。
+
+### principalId 与会话归属
+
+- `worker.principalId()` 返回 `connection.ready` 确认的主体 id（ready 前为 null）。
+- 会话归属采用**请求时惰性读取**（ready 是异步的，避免首条消息早于 ready 时归属丢失）：显式 `principalId(...)`（worker.yml `identity.principal-id`）优先；否则 tyac-/apiKey/jwt 形态默认注入 ready 确认的主体 id，persistentToken 人类形态**不注入**（保持平台人类默认主体语义）。
+- 效果：tyac- worker 发起的 chat 会话 `principal_id` 归属该 assistant/agentbot 主体，而非网关凭证的人类默认主体（真实验收 R-2c/R-2d）。
+
+### 配置示例（worker.yml）
+
+```yaml
+auth:
+  type: API_KEY
+  token-secret: TAIYIFLOW_API_KEY               # 网关凭证的环境变量名
+  principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL  # tyac- 凭证的环境变量名（可选）
+identity:
+  worker-id: backend-worker-1
+  display-name: Backend Digital Worker
+  # principal-id: ""                            # 可选；显式会话归属主体，缺省按形态惰性取 ready 确认值
+```
+
+### 边界（当前版本）
+
+- todo 任务接收执行（`task.todo.v1` 能力）与 todos 派发/notification-policy 客户端**尚未实施**（PN-C/PN-D）；当前主体身份用于上线、chat 归属与通知接收对账（PN-A）。
+- assistant 主体主动发通知待后端确认口径（C-1），SDK 未预造接口。
 
 ## 任务执行与可靠性
 

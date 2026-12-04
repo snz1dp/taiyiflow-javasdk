@@ -120,6 +120,15 @@
 - 新会话执行后不设会话标题（Electron 设「定时任务标题：{name}」，client-collab.js:2411-2433）。
 - 回报不带 `duration_ms`（后端 report 接口接受该字段）。
 
+#### S-14【中】notice/voice_broadcast 调度不支持（P-5 并入，2026-12-04 登记）
+
+- 来源：`review-taiyiflowJavaSdk-principal-notification-gap.prompt.md` P-5，按该报告建议并入本报告追踪，不重复立项。
+- Java 现状：`ScheduleTools.CREATE_FIELDS` 白名单不含 `action_kind/notice_payload/principal_id`；`ScheduleRoute` 无 principal 维度（PN-B 后 principalId 已可由 connection.ready 归属，但尚未接入 schedule 路由）。
+- 后端事实（2026-12-04 复核）：`services/schedule/router.py:92-93` 对 `action_kind in {notice, voice_broadcast}` 或 `client_type=dialogue` 走 `_route_to_principal_notice` 服务端主体通知路由（`create_principal_notice`，含 target_principal_id/ttl/dedup_key/deliver_when_offline 语义），**不派发到客户端执行**。
+- 后果：Java 无法创建通知/播报类定时任务；即使创建，此类任务由服务端消费，客户端执行分支无需改动。
+- 整改方向：`CREATE_FIELDS`/schema 补 `action_kind/notice_payload`（notice_payload 结构以后端 schemas.py 为准）；principal 路由维度与 PN-D（todos 派发/notification-policy）共用 `PrincipalClient` 身份面，实施依赖 PN-B principalId 归属（已就绪）与 D3=A 通知发送口径确认（C-1）。
+- 优先级：随 PN-D 一并实施，不单独排期。
+
 ## 3. 安全守卫差距（Electron ff1c50e2 增量）
 
 Java `DangerousCommandGuard` 的 M2 基础版（find -exec/-delete、嵌套预算 4 层、eval/env -S 深层拒绝）**已对齐**（2026-12-01 落地，AJ-1/2/3 真实验收 47/47）。以下为 12-02 Electron 新增内容的差距：
@@ -178,6 +187,7 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
 3. **P1 执行**（S-8/S-9/S-10）：schedule 分支消费 metadata.reasoning/model/request_mode/timeout_seconds；command 模式走 shell 边界执行；超时按 timeout 回报。
 4. **P1 回报**（S-11）：StreamEvent 补 split_assistant_message 识别；结果增加 summary 与 duration_ms（S-13 顺带）。
 5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。
+6. **随 PN-D**（S-14，原 P-5）：notice/voice_broadcast 调度字段与 principal 路由维度，依赖 D3=A 通知口径确认（C-1），不单独排期。
 
 每批完成后按项目惯例运行最窄回归（`./mvnw test -pl <module> -am`），协议模型改动补对照单测；P0 安全批次建议追加与 Electron security.js 的逐键反证用例。
 
@@ -198,3 +208,4 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
 | S-12 | 单轮 recoverDisconnectedSessions | agent-loop-recovery-policy.js；a8998a13/bde8491b/6cb121ec |
 | G-1/G-2 | DangerousCommandGuard.java:575-578 | ff1c50e2 security.js 三层拦截 |
 | G-3 | ShellPlugin schema 仅 command/cwd/background | ff1c50e2 guardLoaderEnv |
+| S-14 | ScheduleTools.java CREATE_FIELDS/OPTION_KEYS 无 action_kind/notice_payload；ScheduleRoute 无 principal 维度 | services/schedule/router.py:92-93（2026-12-04 复核，原审查记 router.py:90）；P 系列审查 P-5 |

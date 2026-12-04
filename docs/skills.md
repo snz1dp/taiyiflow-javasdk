@@ -169,7 +169,7 @@ DigitalWorker 使用 `tools.skills` 下的同名配置，另有 `sync-mode`；�
 
 - 新 start 首帧自动构造技能供应；attach/resume 复用本轮已保存的技能快照，不重新扫描目录或平台。
 - 技能包只进入首帧协议与受控能力快照，不写入 `command_payload`、Outbox 或长期结果库。
-- 平台正文缓存默认 5 分钟、最多 64 项；缓存键包含调用方 principal、flow、session、技能 ID 和版本，避免跨身份或会话混用。
+- 平台正文缓存默认 5 分钟、最多 64 项；缓存键包含 principal、flow、session、技能 ID 和版本。注意：SDK 默认装配下 principal 是 `flowId + sessionId` 合成的隔离键（`SkillQuery`），并非调用方平台主体 ID——会话本身已按账号隔离，实际无跨身份混用风险；自定义 `SkillProvider` 可传入真实主体 ID 参与缓存键。
 - 首帧只发送逻辑相对目录和技能内容，不发送本机绝对路径。
 - 技能正文和附件属于不可信提示内容，不会扩大 `available_tools`、审批、沙盒、网络、环境变量或子任务权限。
 

@@ -80,6 +80,8 @@ base-url: http://taiyiflow-platform:8080     # 必填（用户通道）
 auth:                                         # 必填
   type: API_KEY                               # API_KEY | JWT | PERSISTENT_TOKEN
   token-secret: TAIYIFLOW_API_KEY             # 环境变量名（不是令牌本身！）
+  # principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL  # 可选；tyac- 主体凭证的环境变量名
+                                              # （不是凭证本身！叠加层，见 digital-worker.md「协同主体身份」）
   # PERSISTENT_TOKEN 时：
   # device-id: backend-device-1               # 缺省回退顶层 device-id
   # credential-file: /var/lib/taiyiflow-credentials/credentials.json  # 必填
@@ -89,6 +91,7 @@ identity:                                     # 必填
   display-name: Backend Digital Worker        # 注册路径必填
   role: COLLABORATION_WORKER                  # COLLABORATION_WORKER | PRIMARY_CLI
   abilities: []                               # 只声明已实现的能力，如 [shell, files, search]
+  # principal-id: ""                          # 可选；显式会话归属主体，缺省按认证形态惰性取 ready 确认值
 workspace: /var/lib/taiyiflow/worker          # 必填
 state-dir: /var/lib/taiyiflow/runtime-state   # 可选；缺省 → 内存发件箱（Outbox，重启丢失未确认记录）
 client-id: ""                                 # 可选；缺省随机 UUID
