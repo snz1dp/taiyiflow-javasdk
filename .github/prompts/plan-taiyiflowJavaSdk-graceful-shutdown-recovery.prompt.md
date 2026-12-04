@@ -188,3 +188,15 @@
 ### 8.4 未闭环项
 
 - **GS-E（待环境）**：后端 `feature/agent-loop-graceful-shutdown` 未合并部署，R-1~R-5 真实平台验收待执行；发布顺序对齐上游 §11（SDK 兼容改动先行，旧后端行为不变——所有新谓词对旧协议载荷均不触发）。
+
+### 8.5 GS-E 前置复核（2026-12-03 深夜，用户定案本轮继续挂起）
+
+对 GS-E 环境前置与协议对照做了收口前复核，结论：**SDK 侧无遗留改动，GS-E 仅差后端部署**。
+
+1. **后端分支现状**：`feature/agent-loop-graceful-shutdown` 本地与 origin 均在，HEAD `291e90be9f`（已 merge `feature/extplugins`，含 GS 立项后合并进来的新提交）；**未合入** `feature/extplugins`。本机 :7860 运行的是 `feature/extplugins` 的 VSCode debugpy + Gunicorn 调试会话（TaiyiflowUvicornWorker，workers=1），该分支 `main.py`/`server.py` 无 DrainingAdmissionMiddleware/排空逻辑——直接对其 SIGTERM 只会硬断连，不构成 GS-E 有效验收。
+2. **部署路径已核实**（用户选择 defer，未执行）：分支差异 83 文件；运行面关键差异仅 `main.py`（+DrainingAdmissionMiddleware：HTTP 503 `server_draining`+`Retry-After:1`、WS 握手后 1012、`/health`+`/api/health_check` 放行）与 `server.py`（TaiyiflowServer.shutdown 先 `drain_local_agent_loops()` 再关连接；worker 5s 心跳防排空误判 timeout）。用户 `.vscode/launch.json` 已改为同款 gunicorn 启动参数（未提交），切分支重启调试会话即可部署。
+3. **协议对照复核（对分支 HEAD，非立项时快照）**：`_publish_network_freeze_event` 载荷与 `StreamEventTest.NETWORK_FREEZE_REQUESTED_JSON` 逐字段一致（name/session_id/run_id/execution_attempt_id/run_status=network_freezing/pause_reason=network/requires_user_resume=false/retry_after=1/checkpoint_id=null/request_id=null，`event: message` 封套）；`shutdown.py` 常量 `SERVER_DRAINING_RETRY_AFTER_SECONDS=1`、默认排空 30s、`TAIYIFLOW_SHUTDOWN_DRAIN_TIMEOUT_SECONDS` 可调；`close_connections_for_shutdown` 以 `close(1012, "service restart")` 去重收口——均与 §3.1 取证一致，SDK 谓词/CloseCodes 无需跟随改动。
+4. **在途工具冻结语义确认**：后端 `_request_network_freeze` 冻结成功时以 `pause_reason=network` 终结在途工具（`client_offline` + NETWORK_FREEZE_CLIENT_ERROR「网络恢复后客户端将尝试补报实际结果」）并中断回调；SDK 侧 late-result 防线（AgentSessionImpl 迟到结果丢弃 + CheckpointToolResultsAdapter 对账）语义匹配，GS-E R-4「客户端工具在途冻结」按此口径断言。
+5. **回归复核（2026-12-04）**：收口提交 `29610d3` 后工作区干净，重跑全仓 `./mvnw test` **BUILD SUCCESS（exit 0）**，surefire 汇总 **1042 tests（core 659 + plugins 126 + browser 16 + collaboration 48 + worker 146 + starter 33 + examples 14），0 失败 0 错误，1 skip（既有）**。较 §8.3 的 1038 多 4 项，为收口后 worker 侧新增用例（含 DigitalWorkerDefaultFlowTest 5 项等）的基线漂移，非 GS 改动；GS 关键用例 AgentSessionNetworkFreezeTest 14 / AgentSessionTaskHandlerTest 32 / DigitalWorkerNotificationTest 9 全绿。
+
+GS-E 执行清单（待用户切换后端分支后按 §5 批次 GS-E 执行）：R-1 单实例 SIGTERM 冻结恢复 / R-2 worker MANUAL 恢复轮 / R-3 draining 窗口 503+refused / R-4 边界并发 / R-5 协同 1012 全链路；夹具复用 DF-*/TS-* 模式，报告落 `acceptance-taiyiflowJavaSdk-graceful-shutdown.prompt.md`。
