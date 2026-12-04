@@ -231,6 +231,57 @@ class DigitalWorkerTest {
         }
     }
 
+    @Test
+    void todoDispatchRoutesThroughAgentSessionHandler(@TempDir Path workspace) throws Exception {
+        // PN-C: task_kind=todo 必须命中 isAgentSessionTask，走默认 AgentSessionTaskHandler
+        // 执行链（此处无流服务，执行以失败回报收尾——证明路由命中而非 "No worker task handler"）。
+        AtomicReference<String> failure = new AtomicReference<>();
+        AtomicReference<String> failedTaskKind = new AtomicReference<>();
+        CountDownLatch reported = new CountDownLatch(1);
+        DigitalWorker worker = baseBuilder(workspace)
+                .identityValidator((identity, role, abilities) -> { })
+                .taskReporter(new TaskReporter() {
+                    @Override
+                    public void running(CollaborationPlugin.TaskDispatch task,
+                                        com.fasterxml.jackson.databind.JsonNode progress) {
+                    }
+
+                    @Override
+                    public void success(CollaborationPlugin.TaskDispatch task, Object result) {
+                        reported.countDown();
+                    }
+
+                    @Override
+                    public void failure(CollaborationPlugin.TaskDispatch task, String error) {
+                        failedTaskKind.set(task.taskKind);
+                        failure.set(error);
+                        reported.countDown();
+                    }
+                })
+                .build();
+        var runtimeField = DigitalWorker.class.getDeclaredField("runtime");
+        runtimeField.setAccessible(true);
+        ((WorkerRuntime) runtimeField.get(worker)).online();
+        var dispatch = DigitalWorker.class.getDeclaredMethod("dispatch", CollaborationPlugin.TaskDispatch.class);
+        dispatch.setAccessible(true);
+        CollaborationPlugin.TaskDispatch task = new CollaborationPlugin.TaskDispatch();
+        task.taskId = "todo-1";
+        task.taskKind = "todo";
+        task.taskType = "task";
+        task.inputValue = "整理周报";
+        task.requestMode = "agent";
+        // 无 flow_id 且无默认 flow → AgentSessionTaskHandler fail-fast，证明进入了该执行链。
+        try {
+            assertTrue((Boolean) dispatch.invoke(worker, task));
+            assertTrue(reported.await(5, TimeUnit.SECONDS));
+            assertEquals("todo", failedTaskKind.get());
+            assertTrue(failure.get().contains("flowId"),
+                    "expected AgentSessionTaskHandler flowId fail-fast, got: " + failure.get());
+        } finally {
+            worker.stop();
+        }
+    }
+
     private static DigitalWorker.Builder baseBuilder(Path workspace) {
         return DigitalWorker.builder()
                 .baseUrl("http://127.0.0.1:1")

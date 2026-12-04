@@ -32,6 +32,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     // Default-flow fallback: only fills a MISSING payload flow_id. An explicit payload flow
     // always wins (platform dispatch stays authoritative); null keeps the fail-fast behavior.
     private volatile String defaultFlowId;
+    // PN-C: the flow this worker is bound to (builder flowId; null = server-default form).
+    // A todo whose payload flow_id differs is refused instead of silently switching flows.
+    private volatile String boundFlowId;
     private volatile SubtaskMcpResolver mcpResolver = (flowId, names) -> mapper.createObjectNode();
     private final Map<String, TaiyiAgent> agents = new ConcurrentHashMap<>();
     private final Map<String, SessionExecution> sessions = new ConcurrentHashMap<>();
@@ -78,6 +81,16 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         this.defaultFlowId = value == null || value.isBlank() ? null : value;
     }
 
+    /**
+     * PN-C: the worker's bound flow (DigitalWorker builder flowId). When set, a todo whose
+     * payload flow_id differs is refused with an explicit failure — the platform resolved
+     * that flow for the target principal, and silently switching flows is out of scope.
+     * Null (server-default binding) keeps the payload-authoritative behavior.
+     */
+    void boundFlowId(String value) {
+        this.boundFlowId = value == null || value.isBlank() ? null : value;
+    }
+
     void onTaskWaiting(BiConsumer<String, List<String>> observer) {
         this.taskWaiting = observer == null ? (taskId, waitingCallIds) -> { } : observer;
     }
@@ -90,6 +103,16 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
 
     @Override
     public Object execute(CollaborationPlugin.TaskDispatch task, TaskProgress progress) throws Exception {
+        // PN-C: refuse a cross-flow todo BEFORE any agent/session is created. The platform
+        // resolved the todo's flow_id for the target principal's bound flow; a mismatch with
+        // this worker's binding fails explicitly instead of silently switching flows.
+        String bound = boundFlowId;
+        if ("todo".equals(task.taskKind) && bound != null
+                && task.flowId != null && !task.flowId.isBlank() && !bound.equals(task.flowId)) {
+            throw new IllegalArgumentException("todo task flow_id " + task.flowId
+                    + " does not match the worker's bound flow " + bound
+                    + "; cross-flow todo execution is not supported");
+        }
         if (task.flowId == null || task.flowId.isBlank()) {
             // Default-flow fallback: fill only a MISSING payload flow_id. The resolved value
             // is written back so session keys, checkpoints and platform reports all carry the
@@ -113,6 +136,26 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         SessionExecution execution = sessions.computeIfAbsent(
                 key, ignored -> new SessionExecution(agent, task.sessionId));
         return execution.run(task);
+    }
+
+    /**
+     * PN-C: todo tasks carry prompt/request_mode/flow_id (backend dispatch_todo_task).
+     * The prompt already landed in inputValue via taskFromPayload; request_mode must be
+     * forwarded explicitly — chat(String) would drop it and fall back to RequestDefaults.
+     * A missing request_mode stays null so agent-level defaults apply (backend always
+     * sends one, defaulting to "agent"); an invalid value fails fast before any stream.
+     */
+    private ChatRequest todoChatRequest(CollaborationPlugin.TaskDispatch task) {
+        ChatRequest request = new ChatRequest();
+        request.setInputValue(task.inputValue);
+        if (task.requestMode != null && !task.requestMode.isBlank()) {
+            if (!Set.of("ask", "plan", "agent").contains(task.requestMode)) {
+                throw new IllegalArgumentException("todo task requires a valid request_mode, got: "
+                        + task.requestMode);
+            }
+            request.setRequestType(task.requestMode);
+        }
+        return request;
     }
 
     private ChatRequest chatRequest(CollaborationPlugin.TaskDispatch task) throws Exception {
@@ -388,6 +431,8 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 }
                 if ("dialogue_subtask".equals(task.taskKind)) {
                     session.chat(chatRequest(task));
+                } else if ("todo".equals(task.taskKind)) {
+                    session.chat(todoChatRequest(task));
                 } else {
                     session.chat(task.inputValue);
                 }

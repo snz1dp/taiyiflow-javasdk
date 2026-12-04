@@ -51,8 +51,13 @@ public class CollaborationPlugin {
     private static final long RECONNECT_DELAY_MS = 5_000;
     private static final long MAX_RECONNECT_DELAY_MS = 60_000;
     private static final long INBOUND_SILENCE_TIMEOUT_MS = 90_000;
+    // PN-C: task.todo.v1 is gated by the backend TASK_KIND_CAPABILITIES map (dispatch and
+    // queued redelivery both filter on it); coordination.v1 has no backend consumer yet and
+    // is declared for forward compatibility with Electron. Unconditional for every client
+    // type: todo targeting is adjudicated by principal kind, not by declared capabilities.
     private static final String WORKER_CAPABILITIES =
-            "notification.v1,task.remote_task.v1,task.dialogue_subtask.v1,agent_loop.resume.v1";
+            "notification.v1,task.remote_task.v1,task.dialogue_subtask.v1,task.todo.v1,"
+                    + "coordination.v1,agent_loop.resume.v1";
 
     private final String baseUrl;
     private final Supplier<String> accessToken;
@@ -891,6 +896,15 @@ public class CollaborationPlugin {
         task.scheduleId = text(payload, "schedule_id");
         task.runRecordId = text(payload, "run_record_id");
         task.requestMode = firstText(command, payload, "request_mode");
+        // PN-C: observation-only todo fields (backend dispatch_todo_task command_payload).
+        // Never used for execution decisions; notify_on_terminal is consumed server-side.
+        String targetPrincipalId = firstText(command, payload, "target_principal_id");
+        task.targetPrincipalId = targetPrincipalId.isBlank() ? null : targetPrincipalId;
+        JsonNode notifyNode = command.path("notify_on_terminal");
+        if (!notifyNode.isMissingNode() && !notifyNode.isNull()) {
+            task.notifyOnTerminal = notifyNode.isBoolean() ? notifyNode.asBoolean()
+                    : Boolean.parseBoolean(notifyNode.asText(""));
+        }
         task.payload = payload;
         return task;
     }
@@ -1090,6 +1104,10 @@ public class CollaborationPlugin {
         public String runRecordId;
         public String requestMode;
         public String instanceId;
+        /** PN-C: todo target principal (observation only; null when absent). */
+        public String targetPrincipalId;
+        /** PN-C: server-consumed terminal-notice flag (observation only; null when absent). */
+        public Boolean notifyOnTerminal;
         public JsonNode payload;
     }
 

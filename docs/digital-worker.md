@@ -196,9 +196,18 @@ identity:
   # principal-id: ""                            # 可选；显式会话归属主体，缺省按形态惰性取 ready 确认值
 ```
 
+### todo 任务接收执行（PN-C）
+
+持 assistant/agentbot 主体的 worker 可接收并执行平台 `send_todo` 派发的待办任务（`task_kind=todo`）：
+
+- **能力声明**：协同握手能力串无条件包含 `task.todo.v1`（后端派发门禁与排队补投均按此过滤）与 `coordination.v1`（前向兼容）。desktop 主体连接声明该能力无副作用——todo 目标校验按主体 kind 而非能力。
+- **执行链**：todo 与 remote_task 同构（command 含 `prompt/request_mode/flow_id`），走同一 `AgentSessionTaskHandler` 执行链；`request_mode` 显式透传到 ChatRequest（ask/plan/agent，非法值 fail-fast；缺失时回落 RequestDefaults）。taskId 幂等、取消、暂停、断连恢复语义与 remote_task 完全一致。
+- **跨 flow 守卫**：todo 的 `flow_id` 由平台按目标主体绑定 flow 解析。worker 有绑定 flow（显式 `defaultFlowId` 或 SERVER_DEFAULT 解析值）且 payload flow 不一致时，**拒绝执行并回报 failed**（明确错误消息），不静默换 flow；未绑定 flow 时 payload 保持权威。
+- **终态通知**：`notify_on_terminal` 由服务端消费（向来源主体发 task_result 通知），SDK 不自行发通知，仅照常回报任务结果。`TaskDispatch.targetPrincipalId`/`notifyOnTerminal` 为可空观察字段，仅供 Hook 观察，不参与执行决策。
+
 ### 边界（当前版本）
 
-- todo 任务接收执行（`task.todo.v1` 能力）与 todos 派发/notification-policy 客户端**尚未实施**（PN-C/PN-D）；当前主体身份用于上线、chat 归属与通知接收对账（PN-A）。
+- todos 派发/notification-policy 客户端**尚未实施**（PN-D）；当前主体身份用于上线、chat 归属、todo 接收执行（PN-C）与通知接收对账（PN-A）。
 - assistant 主体主动发通知待后端确认口径（C-1），SDK 未预造接口。
 
 ## 任务执行与可靠性

@@ -1580,6 +1580,176 @@ class AgentSessionTaskHandlerTest {
         return task;
     }
 
+    // ---- PN-C: todo tasks ----
+
+    /** Backend dispatch_todo_task command shape (delivery key "command"). */
+    private CollaborationPlugin.TaskDispatch todoTask(String flowId, String requestMode) {
+        ObjectNode payload = mapper.createObjectNode()
+                .put("task_id", "todo-1")
+                .put("task_kind", "todo")
+                .put("version", 1);
+        ObjectNode command = payload.putObject("command")
+                .put("schema_version", 1)
+                .put("prompt", "整理本周周报")
+                .put("flow_id", flowId)
+                .put("target_principal_id", "principal-target")
+                .put("notify_on_terminal", true);
+        if (requestMode != null) {
+            command.put("request_mode", requestMode);
+        }
+        return CollaborationPlugin.taskFromPayload(payload, "task");
+    }
+
+    @Test
+    void todoTaskForwardsRequestModeAndReturnsResult() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"todo-done\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(todoTask("flow-1", "plan"), progress -> { });
+
+            assertEquals("todo-done", result.required("text").asText());
+            assertEquals(1, requests.size());
+            assertEquals("整理本周周报", requests.get(0).required("input_value").asText());
+            // request_mode 必须透传，不能被 chat(String) 丢弃回落默认。
+            assertEquals("plan", requests.get(0).required("request_type").asText());
+            // todo 无 child/source run 关联，不得伪造 parentId/runId（对照 dialogue_subtask）。
+            assertTrue(requests.get(0).path("parent_id").isMissingNode()
+                    || requests.get(0).path("parent_id").isNull());
+        }
+    }
+
+    @Test
+    void todoTaskWithoutRequestModeFallsBackToAgentDefaults() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId ->
+                TaiyiAgent.builder()
+                        .baseUrl(baseUrl)
+                        .accessToken(() -> "token")
+                        .flowId(flowId)
+                        .streamProtocol(StreamProtocol.SSE)
+                        .recoveryPolicy(RecoveryPolicy.MANUAL)
+                        .requestDefaults(io.taiyiflow.sdk.RequestDefaults.builder()
+                                .requestType("ask").build())
+                        .build())) {
+            handler.execute(todoTask("flow-1", null), progress -> { });
+            assertEquals("ask", requests.get(0).required("request_type").asText());
+        }
+    }
+
+    @Test
+    void todoTaskWithMismatchedFlowFailsWithoutChat() throws Exception {
+        AtomicInteger chatRequests = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-2/stream", exchange -> {
+            chatRequests.incrementAndGet();
+            respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.boundFlowId("flow-1");
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> handler.execute(todoTask("flow-2", "agent"), progress -> { }));
+            assertTrue(error.getMessage().contains("flow-2"));
+            assertTrue(error.getMessage().contains("cross-flow"));
+            // 反证：不静默换 flow，也不发起任何 chat。
+            assertEquals(0, chatRequests.get());
+        }
+    }
+
+    @Test
+    void todoTaskWithoutBoundFlowKeepsPayloadAuthoritative() throws Exception {
+        // 未绑定 flow（无 defaultFlowId 的独立 handler / SERVER_DEFAULT 未解析）时，
+        // payload flow_id 保持权威——与 remote_task 既有语义一致，不误拒。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-2/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(todoTask("flow-2", "agent"), progress -> { });
+            assertEquals("ok", result.required("text").asText());
+            assertEquals(1, requests.size());
+        }
+    }
+
+    @Test
+    void todoTaskWithInvalidRequestModeFailsFast() throws Exception {
+        AtomicInteger chatRequests = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            chatRequests.incrementAndGet();
+            respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> handler.execute(todoTask("flow-1", "command"), progress -> { }));
+            assertTrue(error.getMessage().contains("request_mode"));
+            assertEquals(0, chatRequests.get());
+        }
+    }
+
+    @Test
+    void todoTaskCancelSemanticsMatchRemoteTask() throws Exception {
+        CountDownLatch firstRequest = new CountDownLatch(1);
+        CountDownLatch streamRelease = new CountDownLatch(1);
+        AtomicInteger cancelCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                holdFirstStream(exchange, firstRequest, streamRelease));
+        server.createContext("/api/v1/run/sessions/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            cancelCalls.incrementAndGet();
+            respond(exchange, 202, "{\"status\":\"cancel_requested\"}");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            CollaborationPlugin.TaskDispatch task = todoTask("flow-1", "agent");
+            AtomicReference<TaskControl> control = new AtomicReference<>();
+            handler.onControl((registered, registeredControl) -> {
+                if (registered == task) {
+                    control.set(registeredControl);
+                }
+            }, (ignored, ignoredControl) -> { });
+            ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                Future<Object> running = executor.submit(() -> handler.execute(task, progress -> { }));
+                assertTrue(firstRequest.await(5, TimeUnit.SECONDS));
+                assertNotNull(control.get());
+                control.get().cancel();
+                streamRelease.countDown();
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> running.get(5, TimeUnit.SECONDS));
+                assertTrue(failure.getCause() instanceof TaskCancelledException);
+                assertEquals(1, cancelCalls.get(), "todo cancel issues the same remote cancel as remote_task");
+            } finally {
+                streamRelease.countDown();
+                executor.shutdownNow();
+            }
+        }
+    }
+
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");

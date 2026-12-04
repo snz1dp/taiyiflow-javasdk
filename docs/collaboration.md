@@ -18,7 +18,7 @@ new CollaborationPlugin(baseUrl, accessTokenSupplier, role, clientId, deviceId, 
 
 - 角色常量：`ROLE_COLLABORATION_WORKER = "collaboration_worker"`、`ROLE_PRIMARY_CLI = "primary_cli"`；其他角色抛异常。
 - `clientId` 与 `deviceId` 至少一个非空；`primary_cli` 必须提供 `instanceId`。
-- worker 角色握手附能力声明：`notification.v1, task.remote_task.v1, task.dialogue_subtask.v1, agent_loop.resume.v1`。
+- worker 角色握手附能力声明：`notification.v1, task.remote_task.v1, task.dialogue_subtask.v1, task.todo.v1, coordination.v1, agent_loop.resume.v1`（`task.todo.v1` 为后端 todo 派发门禁能力；`coordination.v1` 前向兼容，后端暂无消费点）。
 - 默认节奏：心跳 30s、入站静默超时 90s、重连基础延迟 5s / 上限 60s（指数退避 + 抖动）；`activityTimeouts(...)` 可在 start 前调整。
 
 ### 回调注册

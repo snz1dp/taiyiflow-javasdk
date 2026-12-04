@@ -195,6 +195,15 @@ Java 数字人可持 tyac- 凭证以 assistant/agentbot 主体上线；会话归
 
 单测全绿 + 真实环境 R-3（见 §5）。
 
+> **进展（2026-12-04）：PN-C SDK 侧已实施，单测收口；真实验收 R-3 待执行。**
+> - **能力声明**：`WORKER_CAPABILITIES` 追加 `task.todo.v1, coordination.v1`（无条件、所有形态统一），与后端 `protocol.py CLIENT_CAPABILITY_TODO_V1/COORDINATION_V1` 对照测试逐一比对（`CollaborationProtocolTest.workerCapabilitiesMatchBackendProtocolStrings`）。
+> - **执行分支**：`isAgentSessionTask` 追加 `"todo"`；`SessionExecution.run` 新增 todo 分支走 `todoChatRequest(task)`——`request_mode` 显式透传 ChatRequest（chat(String) 会丢弃 request_mode 回落 RequestDefaults，此为核实后补的缺口）；非法 request_mode fail-fast（零 chat 发起），缺失时回落 agent 级 RequestDefaults（后端恒发默认 agent）。todo 不伪造 parentId/runId（无 child/source run 关联，与 dialogue_subtask 区分）。
+> - **跨 flow 守卫（实施口径细化）**：新增 `AgentSessionTaskHandler.boundFlowId`（包内 setter）——DigitalWorker 构造器在显式 `defaultFlowId` 时绑定、`resolveServerDefaultFlow` 在 SERVER_DEFAULT 解析成功后绑定；execute() 入口对 todo 校验 payload flow_id ≠ 绑定 flow 即抛 IllegalArgumentException（经 TaskExecutor.completeFailure 回报 failed，明确错误消息含 cross-flow），**先于任何 agent/session 创建**。未绑定 flow（独立 handler / SERVER_DEFAULT 未解析）时 payload 保持权威，不误拒——与 remote_task 既有语义一致。原计划表述"与 agent 绑定 flow 比对"在实现上不可行（agentFactory 按 payload flowId 建 agent，二者恒等），故以 worker 级绑定 flow 为比对基准。
+> - **taskFromPayload**：`TaskDispatch` 补 `targetPrincipalId`（String 可空）/`notifyOnTerminal`（Boolean 可空，false 与缺失可区分）观察字段；原始 payload 保留；notify_on_terminal 由服务端消费（service.py:3307），SDK 不自行发终态通知。
+> - **测试**：协同 +3（能力串对照 / todo dispatch 解析+ack / 观察字段缺省 null）；`AgentSessionTaskHandlerTest` +6（request_mode 透传+结果 / 缺省回落 defaults / 跨 flow 拒绝反证零 chat / 未绑定不拒 / 非法 request_mode fail-fast / 取消语义与 remote_task 一致含远端 cancel 断言）；`DigitalWorkerTest` +1（todo 路由命中 AgentSessionTaskHandler 执行链）。全仓 `./mvnw test` **1053 tests，0 failures，1 skipped（既有），BUILD SUCCESS**。
+> - **文档**：`docs/digital-worker.md` 新增「todo 任务接收执行（PN-C）」小节并更新边界；`docs/collaboration.md` 能力串同步。
+> - **待办**：真实验收 R-3（人类桌面 send_todo → assistant/agentbot worker 各一轮，todo 投递/执行/结果回报/来源方 task_result 通知）。
+
 ---
 
 ## 4. Phase PN-D：todos 派发与通知策略客户端（P-4 首期，D3=A）

@@ -359,6 +359,67 @@ class CollaborationProtocolTest {
     }
 
     @Test
+    void workerCapabilitiesMatchBackendProtocolStrings() {
+        // 与后端 services/client/protocol.py CLIENT_CAPABILITY_* 逐一对照（开发约定）。
+        RecordingPlugin worker = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        String url = worker.buildWebSocketUrl();
+        assertTrue(url.contains("notification.v1"));
+        assertTrue(url.contains("task.remote_task.v1"));
+        assertTrue(url.contains("task.dialogue_subtask.v1"));
+        // PN-C：todo 门禁能力（TASK_KIND_CAPABILITIES）与 Electron 前向兼容能力。
+        assertTrue(url.contains("task.todo.v1"));
+        assertTrue(url.contains("coordination.v1"));
+        assertTrue(url.contains("agent_loop.resume.v1"));
+    }
+
+    @Test
+    void todoDispatchParsesCommandShapeAndObservationFields() throws Exception {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        CountDownLatch handled = new CountDownLatch(1);
+        AtomicReference<CollaborationPlugin.TaskDispatch> received = new AtomicReference<>();
+        plugin.onTask(task -> {
+            received.set(task);
+            handled.countDown();
+        });
+        // 后端 dispatch_todo_task command_payload 同构（下发键为 command）。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"task.dispatch","payload":{"task_id":"todo-1","task_kind":"todo","version":3,"source_principal_type":"user","command":{"schema_version":1,"prompt":"整理周报","request_mode":"plan","flow_id":"flow-1","target_principal_id":"principal-target","notify_on_terminal":true}}}
+                """);
+
+        assertTrue(handled.await(3, TimeUnit.SECONDS));
+        CollaborationPlugin.TaskDispatch task = received.get();
+        assertEquals("todo", task.taskKind);
+        assertEquals("整理周报", task.inputValue);
+        assertEquals("plan", task.requestMode);
+        assertEquals("flow-1", task.flowId);
+        assertEquals("principal-target", task.targetPrincipalId);
+        assertEquals(Boolean.TRUE, task.notifyOnTerminal);
+        // 原始 payload 保留不变（观察字段不参与执行决策）。
+        assertEquals("todo-1", task.payload.path("task_id").asText());
+        // ack 照常发送（taskId 幂等/版本语义与 remote_task 一致）。
+        JsonNode ack = plugin.sent.remove();
+        assertEquals("task.ack", ack.get("event").asText());
+        assertEquals("todo-1", ack.get("payload").get("task_id").asText());
+    }
+
+    @Test
+    void taskFromPayloadLeavesTodoObservationFieldsNullWhenAbsent() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        JsonNode payload = mapper.readTree("""
+                {"task_id":"task-1","task_kind":"remote_task","command":{"flow_id":"flow-1","input_value":"run"}}
+                """);
+        CollaborationPlugin.TaskDispatch task = CollaborationPlugin.taskFromPayload(payload, "task");
+        org.junit.jupiter.api.Assertions.assertNull(task.targetPrincipalId);
+        org.junit.jupiter.api.Assertions.assertNull(task.notifyOnTerminal);
+        // notify_on_terminal=false 与缺失可区分。
+        JsonNode falsePayload = mapper.readTree("""
+                {"task_id":"todo-2","task_kind":"todo","command":{"prompt":"p","notify_on_terminal":false}}
+                """);
+        assertEquals(Boolean.FALSE,
+                CollaborationPlugin.taskFromPayload(falsePayload, "task").notifyOnTerminal);
+    }
+
+    @Test
     void resumeRequestDeliversTypedFieldsAndDeduplicatesByNotificationId() {
         RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
         java.util.List<CollaborationPlugin.ResumeRequest> received = new java.util.concurrent.CopyOnWriteArrayList<>();

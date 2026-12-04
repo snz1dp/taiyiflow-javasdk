@@ -150,6 +150,9 @@ public final class DigitalWorker {
         this.defaultFlowId = builder.defaultFlowId;
         if (builder.defaultFlowId != null && !USE_SERVER_DEFAULT_FLOW.equals(builder.defaultFlowId)) {
             this.agentSessionTaskHandler.defaultFlowId(builder.defaultFlowId);
+            // PN-C: an explicit default-flow binding is also the worker's bound flow for
+            // the todo cross-flow guard. SERVER_DEFAULT stays unbound until /config resolves.
+            this.agentSessionTaskHandler.boundFlowId(builder.defaultFlowId);
         }
         this.taskHandler = builder.taskHandler != null ? builder.taskHandler : (task, progress) -> {
             if (isAgentSessionTask(task)) {
@@ -345,6 +348,8 @@ public final class DigitalWorker {
         try {
             String resolved = serviceConfig.defaultFlowId();
             agentSessionTaskHandler.defaultFlowId(resolved);
+            // PN-C: the resolved server default is the worker's bound flow for the todo guard.
+            agentSessionTaskHandler.boundFlowId(resolved);
             log.info("Default flow fallback resolved from /config: {}", resolved);
         } catch (RuntimeException exception) {
             log.warn("Server default flow unavailable; tasks without payload flow_id will fail: {}",
@@ -678,6 +683,9 @@ public final class DigitalWorker {
     private static boolean isAgentSessionTask(CollaborationPlugin.TaskDispatch task) {
         return "remote_task".equals(task.taskKind)
                 || "dialogue_subtask".equals(task.taskKind)
+                // PN-C: todo shares the remote_task command shape (prompt/request_mode/flow_id)
+                // and runs through the same AgentSessionTaskHandler chain.
+                || "todo".equals(task.taskKind)
                 || "schedule".equals(task.taskType);
     }
 

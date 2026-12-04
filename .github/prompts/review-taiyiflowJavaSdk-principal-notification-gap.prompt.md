@@ -78,12 +78,13 @@ Bearer 是 tyac- 接入凭证？
 
 **后果**：通知（含协同任务终态 `task_result`、`ask`、`reminder`）在数字人侧**静默丢失且不可恢复**。
 
-### P-3（中）能力协商缺 `task.todo.v1`，执行分支不识别 todo
+### P-3（中）能力协商缺 `task.todo.v1`，执行分支不识别 todo —— **已实施闭环（2026-12-04，PN-C）**
 
 - `WORKER_CAPABILITIES` 仅声明 `notification.v1, task.remote_task.v1, task.dialogue_subtask.v1, agent_loop.resume.v1`。
 - `DigitalWorker.isAgentSessionTask` 只认 `remote_task/dialogue_subtask/schedule`。
 - 即使 P-1 解决，todo 任务仍会被能力过滤拒投、或投递后无处理分支。
 - 附注：`coordination.v1`（Electron 有声明）在后端**无任何消费点**，仅前向兼容标记，缺失暂无功能影响，列为对齐项随 P-3 一并补。
+- **闭环记录**：PN-C 已实施——能力串补 `task.todo.v1, coordination.v1`；isAgentSessionTask 补 todo；todoChatRequest 显式透传 request_mode；boundFlowId 跨 flow 守卫；taskFromPayload 补 targetPrincipalId/notifyOnTerminal 观察字段（G-C 撤销项的顺带建议一并落地）。详见 PN 计划 §3 进展块；真实验收 R-3 待执行。
 
 ### P-4（中）无主动通知/待办派发面
 
