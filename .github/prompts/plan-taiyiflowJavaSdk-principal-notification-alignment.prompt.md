@@ -62,7 +62,7 @@ graph LR
 > - 重启补投：`connection.ready` 回调内新增 `fetchRecentNotifications(50, null)`（best-effort，失败仅 warn）——取证发现原计划"现有链路已具备"表述不准确：插件有方法但 DigitalWorker 从未调用，本次补上装配。
 > - 测试：新增 `DigitalWorkerNotificationTest` 9 项（payload 原文透传、命中在途仅一次 GET + task_id+status 去重、终态不一致告警零写（RecordingReporter 反证零交互 + 本地状态不变断言）、未知 taskId 零调用、缺 task_id 忽略、GET 失败不抛 + 冷却、零 Hook 对账仍工作、Hook 抛错 onError("notification") 且其余 Hook/对账不受影响、插件 handleMessage 端到端 + delivery_id 去重）。worker 模块 132 tests 全绿；全仓回归 999 tests BUILD SUCCESS（core 632 / collaboration 47 / plugins 126 / browser 16 / worker 132 / starter 32 / examples 14，0 failures 0 errors）。
 > - 文档：docs/collaboration.md 通知语义节 + docs/digital-worker.md WorkerHook/通知对账节已同步。
-> - 真实验收 R-5 待执行（依赖真实 task_result 通知投递，见 §7）。
+> - 真实验收 R-5 已于 2026-12-05 收口（19/19 PASS × 2 轮，报告 acceptance-taiyiflowJavaSdk-pna-r5-real-platform.prompt.md）：真实 task_result 投递经 S-14 调度 notice 通道驱动（协同任务终态通知方向恒为执行→人类来源主体，智能体 worker 不在收件范围——后端既定语义，详见报告 §1）。
 
 ### 目标
 
@@ -195,14 +195,14 @@ Java 数字人可持 tyac- 凭证以 assistant/agentbot 主体上线；会话归
 
 单测全绿 + 真实环境 R-3（见 §5）。
 
-> **进展（2026-12-04）：PN-C SDK 侧已实施，单测收口；真实验收 R-3 待执行。**
+> **进展（2026-12-04）：PN-C SDK 侧已实施，单测收口；真实验收 R-3 已于 2026-12-05 收口（22/22 PASS）。**
 > - **能力声明**：`WORKER_CAPABILITIES` 追加 `task.todo.v1, coordination.v1`（无条件、所有形态统一），与后端 `protocol.py CLIENT_CAPABILITY_TODO_V1/COORDINATION_V1` 对照测试逐一比对（`CollaborationProtocolTest.workerCapabilitiesMatchBackendProtocolStrings`）。
 > - **执行分支**：`isAgentSessionTask` 追加 `"todo"`；`SessionExecution.run` 新增 todo 分支走 `todoChatRequest(task)`——`request_mode` 显式透传 ChatRequest（chat(String) 会丢弃 request_mode 回落 RequestDefaults，此为核实后补的缺口）；非法 request_mode fail-fast（零 chat 发起），缺失时回落 agent 级 RequestDefaults（后端恒发默认 agent）。todo 不伪造 parentId/runId（无 child/source run 关联，与 dialogue_subtask 区分）。
 > - **跨 flow 守卫（实施口径细化）**：新增 `AgentSessionTaskHandler.boundFlowId`（包内 setter）——DigitalWorker 构造器在显式 `defaultFlowId` 时绑定、`resolveServerDefaultFlow` 在 SERVER_DEFAULT 解析成功后绑定；execute() 入口对 todo 校验 payload flow_id ≠ 绑定 flow 即抛 IllegalArgumentException（经 TaskExecutor.completeFailure 回报 failed，明确错误消息含 cross-flow），**先于任何 agent/session 创建**。未绑定 flow（独立 handler / SERVER_DEFAULT 未解析）时 payload 保持权威，不误拒——与 remote_task 既有语义一致。原计划表述"与 agent 绑定 flow 比对"在实现上不可行（agentFactory 按 payload flowId 建 agent，二者恒等），故以 worker 级绑定 flow 为比对基准。
 > - **taskFromPayload**：`TaskDispatch` 补 `targetPrincipalId`（String 可空）/`notifyOnTerminal`（Boolean 可空，false 与缺失可区分）观察字段；原始 payload 保留；notify_on_terminal 由服务端消费（service.py:3307），SDK 不自行发终态通知。
 > - **测试**：协同 +3（能力串对照 / todo dispatch 解析+ack / 观察字段缺省 null）；`AgentSessionTaskHandlerTest` +6（request_mode 透传+结果 / 缺省回落 defaults / 跨 flow 拒绝反证零 chat / 未绑定不拒 / 非法 request_mode fail-fast / 取消语义与 remote_task 一致含远端 cancel 断言）；`DigitalWorkerTest` +1（todo 路由命中 AgentSessionTaskHandler 执行链）。全仓 `./mvnw test` **1053 tests，0 failures，1 skipped（既有），BUILD SUCCESS**。
 > - **文档**：`docs/digital-worker.md` 新增「todo 任务接收执行（PN-C）」小节并更新边界；`docs/collaboration.md` 能力串同步。
-> - **待办**：真实验收 R-3（人类桌面 send_todo → assistant/agentbot worker 各一轮，todo 投递/执行/结果回报/来源方 task_result 通知）。
+> - **真实验收 R-3 已于 2026-12-05 收口（22/22 PASS × A/B 两轮）**，报告 `acceptance-taiyiflowJavaSdk-pnc-r3-real-platform.prompt.md`；SDK 零改动零缺陷。前置发现并登记后端缺陷 **D-TOOLREC-DICT**（`save_tool_call_record` 的 `model_copy` 共享 `_sa_instance_state`，dict→str 序列化后 SQLAlchemy flush 仍取原始 dict → 服务端内置工具记录首次 INSERT 抛 `cannot adapt type 'dict'`、`tool_call_status` 不发布；派发先于保存故 todo 任务本体不受影响）。harness 改以平台协同任务列表 REST 权威提取 taskId，观察类断言降级 OBS；后端缺陷登记修复方向待后端团队处理，不擅自修改活跃分支。
 
 ---
 
@@ -302,9 +302,9 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | R-1 | tyac- 凭证 worker 上线（**经融合网关**，不允许直连后端；传输组合已收敛为独立头方案——网关凭证 Bearer 头 + tyac- 独立头，C-4① 已实测收口，见 D5 事实补记二与 §6.1）。**✅ 2026-12-03 真实验收 4/4 PASS**（R-1a ready principal==assistant / R-1b ONLINE / R-1c REST 身份反证 bare=100001(7)→overlay=root(3117) / R-1d 平台主体列表 client_type=assistant 在线） | connection.ready 含 principal_id；平台主体列表显示 assistant 在线；后端身份为 tyac- 主体 owner 账号（非网关凭证默认主体） |
 | R-1b | ~~apiKey/jwt worker 上线（自报 agentbot）~~ **口径修订（2026-12-03 用户确认）**：服务账号 worker 经网关建连必须携带该账号 agentbot 主体的 tyac- 独立头（网关 JWT Bearer + agentbot tyac- 叠加，与 C-4 夹具同款）。原「纯 apiKey/jwt 无 tyac-」形态在本机网关不可达：①本机 jwtauth 路由只验签不注入身份头（生产由上游注入 X-App-Id）；②后端 WS `_resolve_credential_principal` 对非 tyac- Bearer 一律拒绝（`connection.error 接入凭证无效或已被重置`，后端既定语义，单测 `test_build_connection_with_independent_credential_header_via_gateway` 明示）——纯 apiKey/jwt 形态仅在生产网关（有身份头注入）下成立。**✅ 2026-12-03 真实验收 2/2 PASS**（R-1b-a ready principal==服务账号 agentbot / R-1b-b 平台主体列表 client_type=agentbot 在线） | 建连成功；ready 含 principal_id；平台主体列表显示该服务账号 agentbot 在线 |
 | R-2 | tyac- worker 发起 chat（**协同 WS 通道**，tyac- 凭证分支生效；REST 对话通道身份按 C-4③ 方案 a 落 tyac- 主体账号）。**✅ 2026-12-03 真实验收 4/4 PASS**（R-2a/R-2b 两形态 remote_task 真实 chat 执行 SUCCESS；R-2c assistant 会话 principal_id==assistant 主体（非人类 default 82a7756e）；R-2d agentbot 会话 principal_id==agentbot 主体） | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
-| R-3 | 人类桌面 send_todo → 该 worker（assistant 与 agentbot 各一轮） | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
+| R-3 | 人类桌面 send_todo → 该 worker（assistant 与 agentbot 各一轮）。**✅ 2026-12-05 真实验收 22/22 PASS**（A/B 两轮 × 11 项：worker ready 主体归属 / 来源 web chat 真实结束 / send_todo 真实创建 todo（平台权威）/ task_kind=todo+principal=目标+source=root 桌面默认 / command_payload.request_mode=ask+flow_id 显式透传 / 目标真实执行 SUCCESS+TaskDispatch 观察 / 平台终态 success / 会话归属目标主体 / task_result 通知到达+payload 终态；报告 acceptance-taiyiflowJavaSdk-pnc-r3-real-platform.prompt.md。SDK 零改动零缺陷；发现并登记后端缺陷 **D-TOOLREC-DICT**（save_tool_call_record 的 model_copy 共享 _sa_instance_state，dict→str 序列化后 flush 仍取 dict → 内置工具记录 INSERT 失败、tool_call_status 不发布；不影响 todo 任务本体，harness 改以协同任务列表 REST 权威提取 taskId）） | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
 | R-4 | 账号凭证形态 createTodo → 另一 assistant。**✅ 2026-12-04 真实验收 12/12 PASS**（目标为本账号 agentbot 主体；201+taskId / task_kind=todo / 幂等键不同负载 409 / 目标真实执行 SUCCESS + 会话归属目标主体 / task_result 通知 REST 兜底到达且 payload 携带终态 / 策略读写往返 / tyac- 本地拒绝反证 / 离线 400；报告 acceptance-taiyiflowJavaSdk-pnd-r4-real-platform.prompt.md。口径：来源方 REST-only——账号凭证建协同 WS 在本机网关必败为 R-1b 既定语义；b 档内存缓存由单测覆盖，真实环境验证其权威输入） | 201 + taskId；目标执行；幂等键重复 → 409 |
-| R-5 | worker 收 task_result 通知（PN-A） | Hook 观察 + 只读对账 GET 发生且仅一次；无写操作 |
+| R-5 | worker 收 task_result 通知（PN-A）。**✅ 2026-12-05 真实验收 19/19 PASS × 2 轮**（Hook 观察 payload 原文 / 档 c 未知 taskId 零调用 / 档 a 执行注册表命中只读对账平台状态版本不变 / 重启补投 + delivery_id 去重 / 坏 Hook 隔离 onError("notification") / 插件自动 ack / 真实终态通知方向反证；报告 acceptance-taiyiflowJavaSdk-pna-r5-real-platform.prompt.md。SDK 零改动零缺陷。**关键口径**：后端 task_result 方向恒为执行→来源（人类桌面默认主体），智能体收件箱只含投给自己的通知（connection_inbox_scope）→ 协同任务终态通知真实环境不投给智能体 worker；worker 收 task_result 的真实可达通道是 S-14 调度 notice（intent=task_result + target_principal_id），harness 以此驱动；档 b 权威输入由单测覆盖（9/9 复核通过），真实可达性待 PN-D2/C-1） | Hook 观察 + 只读对账 GET 发生且仅一次；无写操作 |
 | R-6 | 凭证重置踢线 | worker 停止自动重连 + onError；更换凭证重启后恢复 |
 | R-7 | persistentToken 零配置回归 | 默认行为与改造前一致（client-type=text、desktop 终端主体、无 principal 归属注入）。**已于 2026-12-05 真实收口（7/7 PASS × 2 轮，含 R-7b）**，报告 `acceptance-taiyiflowJavaSdk-r7-persistent-token.prompt.md`；口径修正：零配置（text 非终端别名 + 无 device_type）时 WS 主体落**账号级 default**（`terminal_client_type_for` 查表语义），会话归属按首帧 client_type=desktop 由平台解析 desktop 终端主体——两者均为平台权威解析、SDK 零注入，与改造前一致。前置发现并修复 **D-AUTH-BASE**（换牌基址缺陷，决策 A：可选 `auth-base-url`，提交 `b747ee3`） |
 | R-7b | persistentToken 自报 assistant/agentbot | SDK 侧 IllegalArgumentException，零连接发起。**已于 2026-12-05 随 R-7 收口（2/2 PASS × 2 轮）** |
