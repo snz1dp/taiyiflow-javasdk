@@ -128,6 +128,7 @@
 - 后果：Java 无法创建通知/播报类定时任务；即使创建，此类任务由服务端消费，客户端执行分支无需改动。
 - 整改方向：`CREATE_FIELDS`/schema 补 `action_kind/notice_payload`（notice_payload 结构以后端 schemas.py 为准）；principal 路由维度与 PN-D（todos 派发/notification-policy）共用 `PrincipalClient` 身份面，实施依赖 PN-B principalId 归属（已就绪）与 D3=A 通知发送口径确认（C-1）。
 - 优先级：随 PN-D 一并实施，不单独排期。
+- **已实施（2026-12-04，随 PN-D 落地）**：CREATE_FIELDS/schema 补 `action_kind/notice_payload`；notice_payload 归一化按后端实际消费键（text/target_principal_id/title/channel/intent/ttl_seconds/deliver_when_offline/dedup_key，未知键丢弃）；prompt 缺省回填通知文本；update 切换 action_kind 读已存任务校验；ScheduleRoute 增可空 principalId 组件（兼容三参构造器），applyRoute 注入 principal_id。ScheduleToolsTest 新增 10 项对照/反证测试，全仓 1071 tests 通过。实施记录见 PN 计划 §4 验收补记。
 
 ## 3. 安全守卫差距（Electron ff1c50e2 增量）
 

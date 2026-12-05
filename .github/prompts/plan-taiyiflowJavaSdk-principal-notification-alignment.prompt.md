@@ -235,6 +235,16 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 
 单测全绿 + 真实环境 R-4（账号凭证形态）。
 
+> **SDK 侧已实施（2026-12-04）**：
+> - **PrincipalClient**（core/transport/rest 新建，按 EcosystemClientsTest 组织）：`createTodo(TodoCreate)` → `POST /agents/client/principals/todos`（字段与 ClientTodoCreate:143 逐一对照，可选字段缺省不发送；本地预检 delivery_policy/expires_in_seconds 1..86400）；`getNotificationPolicy`/`updateNotificationPolicy` → `GET/PUT .../{id}/notification-policy`（NotificationPolicy 本地校验镜像 validate_reachability:598：channels 非空子集、preferred auto/三通道、quiet_hours HH:MM-HH:MM 时钟校验、限频 1..60，缺省 preferred=auto/quiet_hours 显式 null/限频 20）。409/403/400 透传后端 detail（RestException.getDetailCode）。
+> - **DigitalWorker 派发面**：`principals()`/`dispatchTodo(TodoCreate)`/`dispatchedTodoStatus(taskId)`；派发 taskId 记入 **TodoDispatchRegistry**（worker 包内新类，内存 LRU 1000，约束 10 不落盘不重放）；**PN-A 对账 b 档激活**——TaskResultReconciler 新增 dispatchRegistry 构造参数，未知本地执行的 taskId 命中派发登记时以通知 payload 为平台终态权威只更新本地缓存（零平台调用），档 a/档 c 语义不变。
+> - **tyac- 边界（C-2）**：已核实后端白名单（services/auth/utils.py:67-74）不含 `/agents/client/principals`；tyac- 叠加形态调用 `principals()`/`dispatchTodo()` 本地抛 IllegalStateException 带指引（零 HTTP 请求，反证测试留存），不绕过不换通道。
+> - **S-14 随批实施**：ScheduleTools CREATE_FIELDS/schema 补 `action_kind/notice_payload`；notice_payload 归一化以后端**实际消费键**为准（router.py `_route_to_principal_notice`：text/target_principal_id/title/channel/intent/ttl_seconds/deliver_when_offline/dedup_key；channel/intent 枚举与 create_principal_notice 一致，未知键丢弃）；prompt 缺省回填通知文本（后端非空约束）；update 切换 action_kind 读已存任务校验（切回 agent_prompt 清 notice_payload 并回填已存 prompt）；ScheduleRoute 增可空 `principalId` 第四组件（三参构造器/worker() 工厂保持兼容），applyRoute 注入 `principal_id`，工具参数不可伪造。
+> - **测试**：PrincipalClientTest 6 项（字段对照/默认值/409/403/400 映射/本地预检零请求/路径编码）+ DigitalWorkerTodoDispatchTest 3 项（派发登记→b 档联动零平台调用/tyac- 拒绝零请求反证/账号凭证 policy 读写）+ ScheduleToolsTest 新增 10 项（notice/voice_broadcast 创建、payload 归一化与未知键丢弃、7 类非法 payload 零副作用、principal_id 路由注入与伪造拒绝、update 三向切换）；全仓 1071 tests BUILD SUCCESS。
+> - **文档**：digital-worker.md 新增「todos 派发与通知策略（PN-D 首期）」章节并更新边界；plugins.md ScheduleTools 段补可信路由与 S-14 说明。
+> - **待办**：~~真实验收 R-4（账号凭证形态）待执行~~ **R-4 已于 2026-12-04 收口 12/12 PASS**（报告 acceptance-taiyiflowJavaSdk-pnd-r4-real-platform.prompt.md）；C-1（PN-D2 通知发送）/C-2（tyac- 白名单扩展）仍为外部确认项。
+> - **D-RESULT-THINK 修复（2026-12-04，R-4 后续发现）**：`AgentSessionTaskHandler` 终态 `result_payload.text` 原样累积 `data.chunk`（含后端流内 `<tag>thinking</tag>` 推理块），经平台 task_result 通知逐字外泄给接收方。修复：新增包内 `stripThinking`（镜像 CLI `splitThinkingContent` 语义——多段/未闭合 think 块全剥离、可见段 trim 后空行连接），`run()` 终态与 `watchAdoptedOutcome` 收养终态两处回报统一走 `visibleResultText()`；流式观察（StreamHook）不受影响。新增单测 3 项（剥离语义含无标签反证 / todo 端到端 SSE 夹具 / 收养 resume 端到端），全仓回归 BUILD SUCCESS。
+
 ---
 
 ## 5. Phase PN-E：文档与追踪对齐（P-5/P-6）
@@ -293,7 +303,7 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | R-1b | ~~apiKey/jwt worker 上线（自报 agentbot）~~ **口径修订（2026-12-03 用户确认）**：服务账号 worker 经网关建连必须携带该账号 agentbot 主体的 tyac- 独立头（网关 JWT Bearer + agentbot tyac- 叠加，与 C-4 夹具同款）。原「纯 apiKey/jwt 无 tyac-」形态在本机网关不可达：①本机 jwtauth 路由只验签不注入身份头（生产由上游注入 X-App-Id）；②后端 WS `_resolve_credential_principal` 对非 tyac- Bearer 一律拒绝（`connection.error 接入凭证无效或已被重置`，后端既定语义，单测 `test_build_connection_with_independent_credential_header_via_gateway` 明示）——纯 apiKey/jwt 形态仅在生产网关（有身份头注入）下成立。**✅ 2026-12-03 真实验收 2/2 PASS**（R-1b-a ready principal==服务账号 agentbot / R-1b-b 平台主体列表 client_type=agentbot 在线） | 建连成功；ready 含 principal_id；平台主体列表显示该服务账号 agentbot 在线 |
 | R-2 | tyac- worker 发起 chat（**协同 WS 通道**，tyac- 凭证分支生效；REST 对话通道身份按 C-4③ 方案 a 落 tyac- 主体账号）。**✅ 2026-12-03 真实验收 4/4 PASS**（R-2a/R-2b 两形态 remote_task 真实 chat 执行 SUCCESS；R-2c assistant 会话 principal_id==assistant 主体（非人类 default 82a7756e）；R-2d agentbot 会话 principal_id==agentbot 主体） | ChatSession.principal_id 归属该 assistant 主体（非人类 default）；apiKey/jwt worker 归属其 agentbot 主体 |
 | R-3 | 人类桌面 send_todo → 该 worker（assistant 与 agentbot 各一轮） | todo 投递、执行、结果回报；来源方收到 task_result 通知 |
-| R-4 | 账号凭证形态 createTodo → 另一 assistant | 201 + taskId；目标执行；幂等键重复 → 409 |
+| R-4 | 账号凭证形态 createTodo → 另一 assistant。**✅ 2026-12-04 真实验收 12/12 PASS**（目标为本账号 agentbot 主体；201+taskId / task_kind=todo / 幂等键不同负载 409 / 目标真实执行 SUCCESS + 会话归属目标主体 / task_result 通知 REST 兜底到达且 payload 携带终态 / 策略读写往返 / tyac- 本地拒绝反证 / 离线 400；报告 acceptance-taiyiflowJavaSdk-pnd-r4-real-platform.prompt.md。口径：来源方 REST-only——账号凭证建协同 WS 在本机网关必败为 R-1b 既定语义；b 档内存缓存由单测覆盖，真实环境验证其权威输入） | 201 + taskId；目标执行；幂等键重复 → 409 |
 | R-5 | worker 收 task_result 通知（PN-A） | Hook 观察 + 只读对账 GET 发生且仅一次；无写操作 |
 | R-6 | 凭证重置踢线 | worker 停止自动重连 + onError；更换凭证重启后恢复 |
 | R-7 | persistentToken 零配置回归 | 默认行为与改造前一致（client-type=text、desktop 终端主体、无 principal 归属注入） |
