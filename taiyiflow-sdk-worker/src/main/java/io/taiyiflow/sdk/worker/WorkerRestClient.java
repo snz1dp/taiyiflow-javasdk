@@ -36,6 +36,11 @@ final class WorkerRestClient extends RestClient {
     }
 
     @Override
+    public JsonNode put(String path, JsonNode body) throws Exception {
+        return auth.executeWithRetry(() -> super.put(path, body));
+    }
+
+    @Override
     public JsonNode postForm(String path, Map<String, String> form) throws Exception {
         return auth.executeWithRetry(() -> super.postForm(path, form));
     }

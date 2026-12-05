@@ -99,7 +99,7 @@ plugin.sendResumeNotificationAck(notificationId, checkpointId,
 
 - 通知投递自动回执 `notification.ack`；已读走 `notification.read`（delivery_id）或 REST 兜底。
 - **DigitalWorker 通知装配（PN-A）**：所有 `notification.deliver` / `notification.recent` 投递经 `WorkerHook.onNotification(delivery)` 可观察（平台 payload 原文，含 `sender_kind/sender_display_name/intent/payload/title/content` 等）；`connection.ready` 后自动 `fetchRecentNotifications(50, null)` 补拉离线期间投递（插件按 delivery_id 去重）。Hook 抛错走 `onError("notification", …)`，不影响其余 Hook、对账与 ack。
-- **task_result 只读对账（PN-A，D2=B）**：`intent=task_result` 且 `payload.task_id` 命中本 worker 执行注册表时，发起且仅发起一次 `GET /api/v1/agents/client/collaborations/{task_id}`（按 task_id+status 去重，失败短冷却 60s）；平台终态与本地不一致仅告警 + `onError("task-result-reconcile", …)` 观察，**不取消、不重放、不改写本地执行**；未知 taskId 零平台调用。
+- **task_result 只读对账（PN-A，D2=B）**：`intent=task_result` 且 `payload.task_id` 命中本 worker 执行注册表时，发起且仅发起一次 `GET /api/v1/agents/client/collaborations/{task_id}`（按 task_id+status 去重，失败短冷却 60s）；平台终态与本地不一致仅告警 + `onError("task-result-reconcile", …)` 观察，**不取消、不重放、不改写本地执行**；taskId 命中本 worker 派发登记（PN-D `dispatchTodo`）时以通知 payload 为平台终态权威只更新本地终态缓存（`dispatchedTodoStatus` 观察，零平台调用）；其余未知 taskId 零平台调用。
 - **REST 兜底**：`agent.notifications()`（NotificationClient）提供 `recent([limit])`（`GET /api/v1/client/notifications/recent?limit=`，limit 1–100 默认 100）与 `markRead(notificationId)`（`POST /api/v1/client/notifications/{notification_id}/read`），WS 不可用时对账补拉。后端权威路由为 `api/v1/client_notification.py`（prefix `/client/notifications`），与 Electron 同径。
 - `ResumeRequest` 字段：`notificationId, checkpointId, checkpointVersion, sessionId, runId, flowId, resumeStage, reason, expiresAt, payload`（前三项必填）。
 - 恢复回执 `agent_loop.resume_notification_ack` 携带 `notification_id/checkpoint_id/checkpoint_version`，result 与 Electron 一致：

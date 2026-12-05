@@ -72,6 +72,8 @@ public final class DigitalWorker {
     private final AgentSessionTaskHandler agentSessionTaskHandler;
     private final TaskExecutor taskExecutor;
     private final TaskResultReconciler taskResultReconciler;
+    // PN-D: source-side todo dispatch registry (memory-only, constraint 10); feeds reconciler tier b.
+    private final TodoDispatchRegistry todoDispatchRegistry = new TodoDispatchRegistry();
     private final RestClient restClient;
     private final WorkerIdentityValidator identityValidator;
     private final String configuredClientId;
@@ -185,12 +187,14 @@ public final class DigitalWorker {
         this.taskExecutor = new TaskExecutor(taskHandler, reporter);
         // PN-A (D2=B): task_result notifications drive a strictly read-only terminal
         // reconciliation; mismatches surface as onError("task-result-reconcile", …) only.
-        this.taskResultReconciler = new TaskResultReconciler(restClient,
+        this.taskResultReconciler = new TaskResultReconciler(
+                new io.taiyiflow.sdk.transport.rest.CollaborationTaskClient(restClient)::get,
                 taskExecutor::stateOfTaskId,
                 (taskId, platformStatus, localState) -> notifyHooks(hook -> hook.onError(
                         "task-result-reconcile", new IllegalStateException(
                                 "Platform terminal status " + platformStatus + " differs from local "
-                                        + localState + " for task " + taskId + " (read-only, no action)"))));
+                                        + localState + " for task " + taskId + " (read-only, no action)"))),
+                todoDispatchRegistry);
         this.agentSessionTaskHandler.onControl(taskExecutor::registerControl, taskExecutor::unregisterControl);
         this.agentSessionTaskHandler.onTaskWaiting((taskId, waitingCallIds) ->
                 notifyHooks(hook -> hook.onTaskWaiting(taskId, waitingCallIds)));
@@ -458,6 +462,48 @@ public final class DigitalWorker {
     /** Initiator-side desktop/principal directory for remote subtask dispatch. */
     public io.taiyiflow.sdk.transport.rest.ClientDirectoryClient clientDirectory() {
         return new io.taiyiflow.sdk.transport.rest.ClientDirectoryClient(restClient);
+    }
+
+    /**
+     * PN-D (P-4 first slice): todo dispatch and notification-policy client.
+     * Rejected locally under a tyac- principal credential — {@code /agents/client/principals/*}
+     * is not on the backend tyac- REST whitelist (external confirmation C-2); use an account
+     * credential (apiKey/jwt/persistentToken) instead. No bypass, no alternate channel.
+     */
+    public io.taiyiflow.sdk.transport.rest.PrincipalClient principals() {
+        requireAccountCredentialForPrincipals();
+        return new io.taiyiflow.sdk.transport.rest.PrincipalClient(restClient);
+    }
+
+    /**
+     * PN-D: dispatch a todo to another assistant/agentbot principal and register the returned
+     * taskId in the source-side dispatch registry (memory-only, constraint 10) so a later
+     * task_result notification updates the local terminal cache (reconciler tier b).
+     * The platform stays authoritative for execution and results; this method performs no
+     * local execution. Error semantics pass the backend detail through (409 idempotency
+     * conflict / 403 admission denied / 400 invalid or offline target).
+     */
+    public com.fasterxml.jackson.databind.JsonNode dispatchTodo(
+            io.taiyiflow.sdk.transport.rest.PrincipalClient.TodoCreate request) throws Exception {
+        com.fasterxml.jackson.databind.JsonNode task = principals().createTodo(request);
+        todoDispatchRegistry.register(task.path("id").asText(null), request.targetPrincipalId());
+        return task;
+    }
+
+    /** Last observed platform terminal status of a todo dispatched by this worker; null when unknown. */
+    public String dispatchedTodoStatus(String taskId) {
+        TodoDispatchRegistry.Entry entry = todoDispatchRegistry.get(taskId);
+        return entry == null ? null : entry.terminalStatus;
+    }
+
+    private void requireAccountCredentialForPrincipals() {
+        if (auth.principalCredential() != null) {
+            throw new IllegalStateException(
+                    "Principal-credential (tyac-) auth cannot call /agents/client/principals/*: "
+                            + "the path is outside the backend principal-credential REST whitelist. "
+                            + "Use an account credential (apiKey/jwt/persistentToken) for todo dispatch "
+                            + "and notification-policy, or wait for the backend to open the whitelist");
+        }
     }
 
     /** Quota/credit preflight before starting chats (avoids discovering exhaustion via WS close 4003). */

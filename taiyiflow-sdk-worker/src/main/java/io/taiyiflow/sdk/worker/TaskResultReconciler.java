@@ -58,6 +58,8 @@ final class TaskResultReconciler {
     private final TaskLookup lookup;
     private final LocalStateLookup localStates;
     private final MismatchObserver mismatchObserver;
+    // PN-D tier b: todos this worker dispatched as the source side; null keeps tier b inert.
+    private final TodoDispatchRegistry dispatchRegistry;
     private final Set<String> reconciled = Collections.newSetFromMap(
             Collections.synchronizedMap(new LinkedHashMap<>(128, 0.75f, false) {
                 @Override
@@ -73,13 +75,19 @@ final class TaskResultReconciler {
     };
 
     TaskResultReconciler(RestClient rest, LocalStateLookup localStates, MismatchObserver mismatchObserver) {
-        this(new CollaborationTaskClient(rest)::get, localStates, mismatchObserver);
+        this(new CollaborationTaskClient(rest)::get, localStates, mismatchObserver, null);
     }
 
     TaskResultReconciler(TaskLookup lookup, LocalStateLookup localStates, MismatchObserver mismatchObserver) {
+        this(lookup, localStates, mismatchObserver, null);
+    }
+
+    TaskResultReconciler(TaskLookup lookup, LocalStateLookup localStates, MismatchObserver mismatchObserver,
+                         TodoDispatchRegistry dispatchRegistry) {
         this.lookup = lookup;
         this.localStates = localStates;
         this.mismatchObserver = mismatchObserver;
+        this.dispatchRegistry = dispatchRegistry;
     }
 
     /** Entry point from the notification handler; never throws. */
@@ -111,8 +119,12 @@ final class TaskResultReconciler {
         }
         TaskExecutionState localState = localStates.stateOf(taskId);
         if (localState == null) {
+            // 档 b（PN-D）：本 worker 作为来源方派发的 todo——只更新本地终态缓存，
+            // 通知 payload 即平台终态权威（service.py _notify_terminal_task），零平台调用。
+            if (dispatchRegistry != null && dispatchRegistry.recordTerminal(taskId, notifiedStatus)) {
+                return;
+            }
             // 档 c：未知 taskId（非本 worker 执行/派发）——只落 debug，不发起任何平台调用。
-            // 档 b（本 worker 作为来源方派发的任务）在 PN-D 落地派发登记后接入；本期无登记面。
             log.debug("task_result for unknown task {}; no reconciliation query", taskId);
             return;
         }

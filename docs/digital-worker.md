@@ -205,10 +205,31 @@ identity:
 - **跨 flow 守卫**：todo 的 `flow_id` 由平台按目标主体绑定 flow 解析。worker 有绑定 flow（显式 `defaultFlowId` 或 SERVER_DEFAULT 解析值）且 payload flow 不一致时，**拒绝执行并回报 failed**（明确错误消息），不静默换 flow；未绑定 flow 时 payload 保持权威。
 - **终态通知**：`notify_on_terminal` 由服务端消费（向来源主体发 task_result 通知），SDK 不自行发通知，仅照常回报任务结果。`TaskDispatch.targetPrincipalId`/`notifyOnTerminal` 为可空观察字段，仅供 Hook 观察，不参与执行决策。
 
+### todos 派发与通知策略（PN-D 首期）
+
+账号凭证形态（apiKey/jwt/persistentToken）的 worker 可向其他主体派发待办、读写主体通知策略：
+
+```java
+// 派发待办：来源主体由后端固定为调用账号的人类默认主体，SDK 不发送来源主体
+JsonNode task = worker.dispatchTodo(PrincipalClient.TodoCreate.of("p-target", "整理本周周报"));
+// 完整形态：flowId/requestMode/expiresInSeconds(1..86400)/deliveryPolicy/idempotencyKey
+worker.dispatchTodo(new PrincipalClient.TodoCreate("p-target", "整理本周周报",
+        "flow-1", "agent", 3600, PrincipalClient.DELIVERY_QUEUE_UNTIL_ONLINE, "idem-1"));
+
+// 通知策略读写（channels: desktop_ws/voice/inbox；quiet_hours HH:MM-HH:MM；限频 1..60/小时）
+worker.principals().getNotificationPolicy("p-1");
+worker.principals().updateNotificationPolicy("p-1",
+        new PrincipalClient.NotificationPolicy(List.of("desktop_ws", "inbox"), "inbox", "23:00-07:00", 30));
+```
+
+- **派发登记与终态观察**：`dispatchTodo` 将返回的 taskId 记入内存派发登记（约束 10：仅最小执行状态，不落权威结果、重启不恢复）。后续 `task_result` 通知按 PN-A 对账 b 档更新本地终态缓存，`worker.dispatchedTodoStatus(taskId)` 只读观察；平台仍是执行与结果权威，零平台写调用。
+- **错误语义**：409=幂等键冲突（同 key 不同内容）、403=派发准入拒绝（assistant 仅 owner 本人可派/跨账号审批）、400=目标无效/从未接入/`fail_if_offline` 离线；异常透传后端 detail，不自行编造。
+- **tyac- 凭证边界（C-2）**：`/agents/client/principals/*` 不在后端 tyac- REST 白名单，tyac- 叠加形态调用 `principals()`/`dispatchTodo()` 在本地直接抛出带指引的异常（零 HTTP 请求），不绕过、不换通道；待后端开放白名单后解除。
+
 ### 边界（当前版本）
 
-- todos 派发/notification-policy 客户端**尚未实施**（PN-D）；当前主体身份用于上线、chat 归属、todo 接收执行（PN-C）与通知接收对账（PN-A）。
-- assistant 主体主动发通知待后端确认口径（C-1），SDK 未预造接口。
+- assistant 主体主动发通知待后端确认口径（C-1，PN-D2 暂缓），SDK 未预造接口。
+- tyac- 形态的 todos/policy 可用性待后端白名单扩展（C-2）；首期真实验收用账号凭证形态（R-4）。
 
 ## 任务执行与可靠性
 

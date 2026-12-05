@@ -201,6 +201,21 @@ BuiltinPlugins.registerSchedules(agent.getPluginManager(), agent.getRestClient()
 
 注册 `schedule_list/create/update/delete/toggle/runs`，操作平台定时任务，不是本地 `SchedulePlugin` 的调度器。创建和更新支持 once/interval/cron，interval 最少 60 秒，cron 使用五段表达式；create/update/delete/toggle 属于写操作，仍走权限审批。
 
+**可信路由（S-4）**：平台对缺失 `client_type` 的调度默认派发到用户桌面端。worker 集成必须传入协同身份路由，否则 create/update 被本地拒绝（不静默落桌面默认）：
+
+```java
+BuiltinPlugins.registerSchedules(agent.getPluginManager(), agent.getRestClient(),
+        ScheduleRoute.worker(clientId, deviceId));                       // client_type=cli
+// 带来源主体维度（S-14）：notice 类调度以该主体发出；缺省由后端解析默认主体
+new ScheduleRoute("cli", clientId, deviceId, principalId);
+```
+
+**通知/播报调度（S-14，随 PN-D 实施）**：`schedule_create/update` 支持 `action_kind=notice/voice_broadcast` + `notice_payload`。此类任务由**服务端**主体通知路由消费（`_route_to_principal_notice`），不派发到客户端执行：
+
+- `notice_payload` 必填 `text`；可选 `target_principal_id`（缺省发回来源主体）、`title`、`channel`（auto/desktop_ws/voice/inbox）、`intent`（info/reminder/task_result/ask/report）、`ttl_seconds`（1..31536000，缺省 86400）、`deliver_when_offline`（缺省 true）、`dedup_key`。未知键被丢弃，不静默持久化。
+- `prompt` 缺省回填通知文本（后端 prompt 列非空约束）；`voice_broadcast` 强制 voice 通道。
+- `principal_id` 只来自可信 `ScheduleRoute`，工具参数不可伪造；update 切换 action_kind 时按已存任务校验并归一化 notice_payload。
+
 ## 浏览器工具：taiyiflow-sdk-browser
 
 浏览器是独立可选模块，默认 `DISABLED`。引入依赖后通过 `BrowserToolProvider` 注册：

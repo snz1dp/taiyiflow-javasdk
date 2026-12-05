@@ -23,11 +23,14 @@ public final class ScheduleTools {
     /**
      * Top-level fields accepted by backend ClientScheduleTaskCreate/Update. Extension options
      * (session_mode/timeout_seconds/mcp_server_ids/skill_names) have no backend columns and are
-     * persisted through metadata_payload only (S-1).
+     * persisted through metadata_payload only (S-1). action_kind/notice_payload are top-level
+     * backend columns for notice/voice_broadcast schedules (S-14, PN-D); principal_id comes
+     * from the trusted ScheduleRoute, never from tool arguments.
      */
     private static final Set<String> CREATE_FIELDS = Set.of("name", "description", "schedule_type", "run_at",
             "interval_seconds", "cron_expr", "prompt", "request_mode", "working_directory",
-            "session_id", "group_id", "timezone", "effective_start_at", "effective_end_at");
+            "session_id", "group_id", "timezone", "effective_start_at", "effective_end_at",
+            "action_kind", "notice_payload");
     /** Extension option keys persisted inside metadata_payload, aligned with Electron SCHEDULE_OPTION_KEYS. */
     private static final List<String> OPTION_KEYS = List.of("timeout_seconds", "session_mode",
             "mcp_server_ids", "skill_names");
@@ -42,7 +45,9 @@ public final class ScheduleTools {
             + "\"timeout_seconds\":{\"type\":\"integer\",\"minimum\":1},"
             + "\"mcp_server_ids\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
             + "\"skill_names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
-            + "\"reasoning\":{\"type\":\"boolean\"},\"model\":{\"type\":\"string\"}";
+            + "\"reasoning\":{\"type\":\"boolean\"},\"model\":{\"type\":\"string\"},"
+            + "\"action_kind\":{\"type\":\"string\",\"enum\":[\"agent_prompt\",\"notice\",\"voice_broadcast\"]},"
+            + "\"notice_payload\":{\"type\":\"object\"}";
     private final ScheduleClient schedules;
     private final ScheduleRoute route;
 
@@ -93,10 +98,25 @@ public final class ScheduleTools {
     }
 
     private JsonNode create(ToolExecutionContext context, JsonNode arguments) throws Exception {
-        validateSchedule(arguments, true);
-        validateExistingSession(arguments);
+        // S-14 (PN-D): notice / voice_broadcast schedules carry action_kind + notice_payload as
+        // top-level backend columns; prompt defaults to the notice text (backend requires it).
+        String actionKind = actionKindOf(arguments, "agent_prompt");
+        ObjectNode effective = arguments.isObject()
+                ? (ObjectNode) arguments.deepCopy() : MAPPER.createObjectNode();
+        if (!"agent_prompt".equals(actionKind)) {
+            ObjectNode notice = normalizeNoticePayload(arguments.get("notice_payload"), actionKind);
+            effective.set("notice_payload", notice);
+            effective.put("action_kind", actionKind);
+            if (effective.path("prompt").asText("").isBlank()) {
+                effective.put("prompt", notice.path("text").asText());
+            }
+        } else {
+            effective.remove("notice_payload");
+        }
+        validateSchedule(effective, true);
+        validateExistingSession(effective);
         requireRoute();
-        ObjectNode payload = copyFields(arguments, CREATE_FIELDS);
+        ObjectNode payload = copyFields(effective, CREATE_FIELDS);
         payload.put("flow_id", flowId(context));
         applyRoute(payload);
         // S-2: reasoning/model must be persisted with the task; what the UI selects at trigger
@@ -134,6 +154,38 @@ public final class ScheduleTools {
         String id = requiredText(arguments, "schedule_id");
         requireRoute();
         ObjectNode payload = copyFields(arguments, CREATE_FIELDS);
+        // S-14: validate action_kind transitions against the saved task and normalize notice
+        // payloads; the backend rejects a notice task without a payload and an agent_prompt
+        // task carrying one.
+        if (arguments.has("action_kind") || arguments.has("notice_payload")) {
+            JsonNode existingTask = schedules.get(id);
+            String savedKind = existingTask == null ? "agent_prompt"
+                    : existingTask.path("action_kind").asText("agent_prompt");
+            String finalKind = actionKindOf(arguments, savedKind);
+            if ("agent_prompt".equals(finalKind)) {
+                if (arguments.has("notice_payload") && !arguments.get("notice_payload").isNull()) {
+                    throw new IllegalArgumentException(
+                            "notice_payload is only valid for notice/voice_broadcast schedules");
+                }
+                payload.putNull("notice_payload");
+                // Backend requires a non-blank prompt for agent_prompt tasks (agent_client.py
+                // update validator); fall back to the saved prompt when this call omits it.
+                if (payload.path("prompt").asText("").isBlank()) {
+                    String savedPrompt = existingTask == null ? "" : existingTask.path("prompt").asText("");
+                    if (savedPrompt.isBlank()) {
+                        throw new IllegalArgumentException(
+                                "prompt is required when switching a schedule to agent_prompt");
+                    }
+                    payload.put("prompt", savedPrompt);
+                }
+            } else {
+                JsonNode noticeSource = arguments.has("notice_payload")
+                        ? arguments.get("notice_payload")
+                        : existingTask == null ? null : existingTask.get("notice_payload");
+                payload.set("notice_payload", normalizeNoticePayload(noticeSource, finalKind));
+            }
+            payload.put("action_kind", finalKind);
+        }
         if (payload.has("schedule_type")) validateSchedule(payload, true);
         boolean hasOptions = OPTION_KEYS.stream().anyMatch(arguments::has)
                 || arguments.has("reasoning") || arguments.has("model");
@@ -267,6 +319,74 @@ public final class ScheduleTools {
         payload.put("client_type", route.clientType());
         if (route.clientId() != null) payload.put("client_id", route.clientId());
         if (route.deviceId() != null) payload.put("device_id", route.deviceId());
+        // S-14: schedule source principal for notice routing; absent lets the backend resolve
+        // the default (human account → desktop default principal, service account → agentbot).
+        if (route.principalId() != null) payload.put("principal_id", route.principalId());
+    }
+
+    /**
+     * S-14: notice payload validation aligned with the backend consumers
+     * (schedule/router.py _route_to_principal_notice + client/notifications.py
+     * create_principal_notice). The router consumes exactly these keys; unknown keys are
+     * dropped instead of silently persisted (backend notice_payload is a free-form dict).
+     */
+    private static final Set<String> NOTICE_STRING_FIELDS = Set.of("target_principal_id",
+            "title", "dedup_key", "channel", "intent");
+    private static final Set<String> NOTICE_CHANNELS = Set.of("auto", "desktop_ws", "voice", "inbox");
+    private static final Set<String> NOTICE_INTENTS = Set.of("info", "reminder", "task_result", "ask", "report");
+
+    private static String actionKindOf(JsonNode arguments, String fallback) {
+        if (!arguments.has("action_kind") || arguments.get("action_kind").isNull()) return fallback;
+        String kind = arguments.get("action_kind").asText("").trim();
+        if (!"agent_prompt".equals(kind) && !"notice".equals(kind) && !"voice_broadcast".equals(kind)) {
+            throw new IllegalArgumentException(
+                    "action_kind must be agent_prompt, notice, or voice_broadcast");
+        }
+        return kind;
+    }
+
+    private static ObjectNode normalizeNoticePayload(JsonNode source, String actionKind) {
+        if (source == null || !source.isObject()) {
+            throw new IllegalArgumentException(
+                    "notice_payload object is required for " + actionKind + " schedules");
+        }
+        String text = source.path("text").asText("").trim();
+        if (text.isEmpty()) throw new IllegalArgumentException("notice_payload.text is required");
+        ObjectNode notice = MAPPER.createObjectNode();
+        notice.put("text", text);
+        source.properties().forEach(entry -> {
+            String key = entry.getKey();
+            JsonNode value = entry.getValue();
+            if ("text".equals(key) || value.isNull()) return;
+            if (NOTICE_STRING_FIELDS.contains(key)) {
+                if (!value.isTextual() || value.asText().isBlank()) {
+                    throw new IllegalArgumentException("notice_payload." + key + " must be a non-empty string");
+                }
+                String normalized = value.asText().trim();
+                if ("channel".equals(key) && !NOTICE_CHANNELS.contains(normalized)) {
+                    throw new IllegalArgumentException(
+                            "notice_payload.channel must be auto, desktop_ws, voice, or inbox");
+                }
+                if ("intent".equals(key) && !NOTICE_INTENTS.contains(normalized)) {
+                    throw new IllegalArgumentException(
+                            "notice_payload.intent must be info, reminder, task_result, ask, or report");
+                }
+                notice.put(key, normalized);
+            } else if ("ttl_seconds".equals(key)) {
+                if (!value.canConvertToLong() || value.asLong() < 1 || value.asLong() > 31_536_000L) {
+                    throw new IllegalArgumentException(
+                            "notice_payload.ttl_seconds must be between 1 and 31536000");
+                }
+                notice.put(key, value.asLong());
+            } else if ("deliver_when_offline".equals(key)) {
+                if (!value.isBoolean()) {
+                    throw new IllegalArgumentException("notice_payload.deliver_when_offline must be a boolean");
+                }
+                notice.put(key, value.booleanValue());
+            }
+            // Unknown keys are dropped: the backend router only consumes the fields above.
+        });
+        return notice;
     }
 
     private static PluginManager.ContextualToolHandler handler(ScheduleOperation operation) {

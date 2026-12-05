@@ -36,6 +36,10 @@ class ScheduleToolsTest {
     private volatile JsonNode savedMetadata = MAPPER.createObjectNode();
     /** Top-level session_id returned by GET /schedules/{id} for final-state validation. */
     private volatile String savedSessionId;
+    /** Saved action_kind/notice_payload/prompt for S-14 update transitions. */
+    private volatile String savedActionKind = "agent_prompt";
+    private volatile JsonNode savedNoticePayload;
+    private volatile String savedPrompt;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -63,6 +67,9 @@ class ScheduleToolsTest {
                     ObjectNode detail = MAPPER.createObjectNode().put("id", "schedule-1");
                     detail.set("metadata_payload", savedMetadata.deepCopy());
                     if (savedSessionId != null) detail.put("session_id", savedSessionId);
+                    detail.put("action_kind", savedActionKind);
+                    if (savedNoticePayload != null) detail.set("notice_payload", savedNoticePayload.deepCopy());
+                    if (savedPrompt != null) detail.put("prompt", savedPrompt);
                     response = detail;
                 } else {
                     response = MAPPER.createObjectNode().put("id", "schedule-1");
@@ -444,6 +451,162 @@ class ScheduleToolsTest {
                 .put("prompt", "p").put("model", 42));
         assertFalse(badModel.isSuccess());
         assertTrue(requests.isEmpty());
+    }
+
+    // ---- S-14 (PN-D): notice / voice_broadcast schedules ----
+
+    @Test
+    void noticeCreateSendsActionKindAndNormalizedPayloadWithPromptFallback() {
+        ObjectNode notice = MAPPER.createObjectNode().put("text", "记得提交周报")
+                .put("target_principal_id", "p-target").put("title", "周报提醒")
+                .put("channel", "inbox").put("intent", "reminder")
+                .put("ttl_seconds", 3600).put("deliver_when_offline", false)
+                .put("dedup_key", "weekly-report")
+                // Unknown keys must be dropped: the backend router never consumes them.
+                .put("target_client_id", "c-9").put("use_llm", true);
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "weekly").put("schedule_type", "cron").put("cron_expr", "0 9 * * 1-5")
+                .put("action_kind", "notice").set("notice_payload", notice));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode body = bodies.get(0);
+        assertEquals("notice", body.path("action_kind").asText());
+        // Backend requires a non-blank prompt column; the notice text fills it.
+        assertEquals("记得提交周报", body.path("prompt").asText());
+        JsonNode sent = body.path("notice_payload");
+        assertEquals("记得提交周报", sent.path("text").asText());
+        assertEquals("p-target", sent.path("target_principal_id").asText());
+        assertEquals("周报提醒", sent.path("title").asText());
+        assertEquals("inbox", sent.path("channel").asText());
+        assertEquals("reminder", sent.path("intent").asText());
+        assertEquals(3600, sent.path("ttl_seconds").asInt());
+        assertFalse(sent.path("deliver_when_offline").asBoolean());
+        assertEquals("weekly-report", sent.path("dedup_key").asText());
+        assertFalse(sent.has("target_client_id"));
+        assertFalse(sent.has("use_llm"));
+        // principal_id comes only from the trusted route; tool arguments cannot forge it.
+        assertFalse(body.has("principal_id"));
+    }
+
+    @Test
+    void voiceBroadcastCreateKeepsExplicitPrompt() {
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "standup").put("schedule_type", "interval").put("interval_seconds", 3600)
+                .put("action_kind", "voice_broadcast").put("prompt", "播报正文")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "播报正文")));
+        assertTrue(result.isSuccess(), result::getError);
+        assertEquals("voice_broadcast", bodies.get(0).path("action_kind").asText());
+        assertEquals("播报正文", bodies.get(0).path("prompt").asText());
+    }
+
+    @Test
+    void agentPromptCreateDropsNoticePayloadAndForgedPrincipalId() {
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("prompt", "p").put("principal_id", "forged-principal")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "x")));
+        assertTrue(result.isSuccess(), result::getError);
+        assertFalse(bodies.get(0).has("notice_payload"));
+        assertFalse(bodies.get(0).has("principal_id"));
+        assertFalse(bodies.get(0).has("action_kind"));
+    }
+
+    @Test
+    void routePrincipalIdIsStampedOnCreatePayload() throws Exception {
+        server.stop(0);
+        requests.clear();
+        bodies.clear();
+        startServer(new ScheduleRoute("cli", "client-1", "device-1", "p-source"));
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("action_kind", "notice")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "t")));
+        assertTrue(result.isSuccess(), result::getError);
+        assertEquals("p-source", bodies.get(0).path("principal_id").asText());
+    }
+
+    @Test
+    void invalidNoticePayloadsAreRejectedBeforeAnyPlatformCall() {
+        ToolResult missing = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("action_kind", "notice"));
+        assertFalse(missing.isSuccess());
+        ToolResult blankText = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("action_kind", "notice")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", " ")));
+        assertFalse(blankText.isSuccess());
+        ToolResult badKind = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("prompt", "p").put("action_kind", "email"));
+        assertFalse(badKind.isSuccess());
+        ToolResult badChannel = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("action_kind", "notice")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "t").put("channel", "sms")));
+        assertFalse(badChannel.isSuccess());
+        ToolResult badIntent = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("action_kind", "notice")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "t").put("intent", "urgent")));
+        assertFalse(badIntent.isSuccess());
+        ToolResult badTtl = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("action_kind", "notice")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "t").put("ttl_seconds", 0)));
+        assertFalse(badTtl.isSuccess());
+        ToolResult badOffline = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("action_kind", "notice")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "t")
+                        .put("deliver_when_offline", "yes")));
+        assertFalse(badOffline.isSuccess());
+        assertTrue(requests.isEmpty(), "invalid notice schedules must not reach the platform");
+    }
+
+    @Test
+    void updateToNoticeNormalizesSavedPayloadWhenOnlyKindChanges() {
+        savedActionKind = "notice";
+        savedNoticePayload = MAPPER.createObjectNode().put("text", "旧正文").put("channel", "auto");
+        ToolResult result = execute("schedule_update", MAPPER.createObjectNode()
+                .put("schedule_id", "schedule-1").put("action_kind", "voice_broadcast"));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode body = bodies.get(1);
+        assertEquals("voice_broadcast", body.path("action_kind").asText());
+        assertEquals("旧正文", body.path("notice_payload").path("text").asText());
+    }
+
+    @Test
+    void updateToAgentPromptClearsNoticeAndRestoresSavedPrompt() {
+        savedActionKind = "notice";
+        savedNoticePayload = MAPPER.createObjectNode().put("text", "旧正文");
+        savedPrompt = "saved prompt";
+        ToolResult result = execute("schedule_update", MAPPER.createObjectNode()
+                .put("schedule_id", "schedule-1").put("action_kind", "agent_prompt"));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode body = bodies.get(1);
+        assertEquals("agent_prompt", body.path("action_kind").asText());
+        assertTrue(body.has("notice_payload"));
+        assertTrue(body.get("notice_payload").isNull());
+        assertEquals("saved prompt", body.path("prompt").asText());
+    }
+
+    @Test
+    void updateToAgentPromptWithoutAnyPromptIsRejected() {
+        savedActionKind = "notice";
+        savedNoticePayload = MAPPER.createObjectNode().put("text", "旧正文");
+        ToolResult result = execute("schedule_update", MAPPER.createObjectNode()
+                .put("schedule_id", "schedule-1").put("action_kind", "agent_prompt"));
+        assertFalse(result.isSuccess());
+        assertTrue(requests.stream().noneMatch(request -> request.startsWith("PATCH ")));
+    }
+
+    @Test
+    void updateRejectsNoticePayloadOnAgentPromptTask() {
+        ToolResult result = execute("schedule_update", MAPPER.createObjectNode()
+                .put("schedule_id", "schedule-1")
+                .set("notice_payload", MAPPER.createObjectNode().put("text", "t")));
+        assertFalse(result.isSuccess());
+        assertTrue(requests.stream().noneMatch(request -> request.startsWith("PATCH ")));
     }
 
     private ToolResult execute(String name, JsonNode arguments) {

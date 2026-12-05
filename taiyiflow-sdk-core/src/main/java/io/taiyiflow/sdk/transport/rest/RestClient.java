@@ -95,6 +95,10 @@ public class RestClient {
         return sendJson(path, "PATCH", jsonBody(body), "application/json");
     }
 
+    public JsonNode put(String path, JsonNode body) throws Exception {
+        return sendJson(path, "PUT", jsonBody(body), "application/json");
+    }
+
     public RestResponse postRaw(String path, JsonNode body, Duration timeout) throws Exception {
         HttpResponse<byte[]> response = send(path, "POST", jsonBody(body), "application/json",
                 HttpResponse.BodyHandlers.ofByteArray(), timeout);
