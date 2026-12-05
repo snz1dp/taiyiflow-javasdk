@@ -494,12 +494,24 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                     ObjectNode result = mapper.createObjectNode();
                     result.put("session_id", session.getSessionId());
                     result.put("run_id", session.getRunContext().getRunId());
-                    result.put("text", text.toString());
+                    result.put("text", visibleResultText());
                     return result;
                 }
             } finally {
                 controlUnregistered.accept(task, control);
             }
+        }
+
+        /**
+         * Terminal result text with reasoning stripped (CLI splitThinkingContent parity):
+         * the backend streams reasoning as &lt;think&gt;...&lt;/think&gt; inside data.chunk,
+         * and the raw accumulation must not leak thinking into result_payload.text — the
+         * platform's task_result notification quotes that field verbatim. All think blocks
+         * (including an unclosed trailing one) are dropped; visible segments are trimmed
+         * and joined with blank lines.
+         */
+        private String visibleResultText() {
+            return stripThinking(text.toString());
         }
 
         private boolean isExecuting() {
@@ -557,7 +569,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                             ObjectNode result = mapper.createObjectNode();
                             result.put("session_id", session.getSessionId());
                             result.put("run_id", session.getRunContext().getRunId());
-                            result.put("text", text.toString());
+                            result.put("text", visibleResultText());
                             adoptedTaskSuccess.accept(task, result);
                         } else {
                             adoptedTaskFailure.accept(task, error != null ? error
@@ -573,6 +585,41 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 }
             });
         }
+    }
+
+    /** Mirror of CLI splitThinkingContent: keep only non-think text segments. Package-private for tests. */
+    static String stripThinking(String content) {
+        final String openTag = "<think>";
+        final String closeTag = "</think>";
+        StringBuilder visible = new StringBuilder();
+        int cursor = 0;
+        while (cursor < content.length()) {
+            int open = content.indexOf(openTag, cursor);
+            if (open < 0) {
+                appendSegment(visible, content.substring(cursor));
+                break;
+            }
+            appendSegment(visible, content.substring(cursor, open));
+            int afterOpen = open + openTag.length();
+            int close = content.indexOf(closeTag, afterOpen);
+            if (close < 0) {
+                // Unclosed think block (interrupted run): everything after the tag is reasoning.
+                break;
+            }
+            cursor = close + closeTag.length();
+        }
+        return visible.toString();
+    }
+
+    private static void appendSegment(StringBuilder visible, String segment) {
+        String trimmed = segment.strip();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        if (visible.length() > 0) {
+            visible.append("\n\n");
+        }
+        visible.append(trimmed);
     }
 
     private static final class SessionControl implements TaskControl {

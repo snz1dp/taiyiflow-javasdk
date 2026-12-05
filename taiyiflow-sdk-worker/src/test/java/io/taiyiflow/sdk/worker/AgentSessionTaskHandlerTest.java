@@ -1750,6 +1750,71 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    // ---- Reasoning strip on terminal result text (task_result notification leak fix) ----
+
+    @Test
+    void stripThinkingKeepsOnlyVisibleSegments() {
+        // Closed block between visible segments; multiple blocks; unclosed trailing block.
+        assertEquals("before\n\nafter", AgentSessionTaskHandler.stripThinking(
+                "before<think>secret plan</think>after<think>more</think>"));
+        assertEquals("head", AgentSessionTaskHandler.stripThinking("head<think>interrupted"));
+        assertEquals("", AgentSessionTaskHandler.stripThinking("<think>only reasoning"));
+        assertEquals("tail", AgentSessionTaskHandler.stripThinking("<think>hidden</think>tail"));
+        // Counter-proof: plain text without tags passes through unchanged (trimmed).
+        assertEquals("plain result", AgentSessionTaskHandler.stripThinking("  plain result  "));
+        assertEquals("", AgentSessionTaskHandler.stripThinking(""));
+    }
+
+    @Test
+    void todoResultTextExcludesThinkBlocks() throws Exception {
+        // The backend streams reasoning inside data.chunk; result_payload.text feeds the
+        // platform task_result notification verbatim, so thinking must not leak into it.
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200,
+                        "event: message\ndata: {\"chunk\":\"<think>内部推理\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: message\ndata: {\"chunk\":\"不应外泄</think>周报已整理完成。\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(todoTask("flow-1", "agent"), progress -> { });
+            assertEquals("周报已整理完成。", result.required("text").asText());
+        }
+    }
+
+    @Test
+    void adoptedTaskResultTextExcludesThinkBlocks() throws Exception {
+        AtomicBoolean backfilled = new AtomicBoolean();
+        server.createContext("/api/v1/run/tool-calls/waiting", exchange ->
+                respond(exchange, 200, backfilled.get() ? "[]"
+                        : "[{\"run_id\":\"run-1\",\"call_id\":\"call-1\",\"session_id\":\"client-session\","
+                            + "\"flow_id\":\"flow-1\",\"tool_name\":\"approve_me\",\"status\":\"waiting\"}]"));
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, backfilled.get()
+                        ? "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                            + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"
+                        : "[]"));
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200,
+                        "event: message\ndata: {\"chunk\":\"<think>推理过程</think>可见结论\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+        List<Object> successes = new CopyOnWriteArrayList<>();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> agent(flowId, () -> "token"))) {
+            handler.onAdoptedTaskOutcome((task, result) -> successes.add(result), (task, error) -> { });
+            CollaborationPlugin.TaskDispatch snapshotTask = task("run");
+            snapshotTask.taskId = "task-adopted-think";
+            handler.adoptWaitingTask(snapshotTask);
+            awaitValue(() -> handler.countSessionsInState(SessionState.WAITING) == 1);
+            backfilled.set(true);
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), ack -> { });
+            awaitValue(() -> !successes.isEmpty());
+            JsonNode result = mapper.valueToTree(successes.get(0));
+            assertEquals("可见结论", result.path("text").asText());
+        }
+    }
+
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
