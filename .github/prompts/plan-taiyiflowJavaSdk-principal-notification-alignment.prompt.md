@@ -306,8 +306,8 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | R-4 | 账号凭证形态 createTodo → 另一 assistant。**✅ 2026-12-04 真实验收 12/12 PASS**（目标为本账号 agentbot 主体；201+taskId / task_kind=todo / 幂等键不同负载 409 / 目标真实执行 SUCCESS + 会话归属目标主体 / task_result 通知 REST 兜底到达且 payload 携带终态 / 策略读写往返 / tyac- 本地拒绝反证 / 离线 400；报告 acceptance-taiyiflowJavaSdk-pnd-r4-real-platform.prompt.md。口径：来源方 REST-only——账号凭证建协同 WS 在本机网关必败为 R-1b 既定语义；b 档内存缓存由单测覆盖，真实环境验证其权威输入） | 201 + taskId；目标执行；幂等键重复 → 409 |
 | R-5 | worker 收 task_result 通知（PN-A） | Hook 观察 + 只读对账 GET 发生且仅一次；无写操作 |
 | R-6 | 凭证重置踢线 | worker 停止自动重连 + onError；更换凭证重启后恢复 |
-| R-7 | persistentToken 零配置回归 | 默认行为与改造前一致（client-type=text、desktop 终端主体、无 principal 归属注入） |
-| R-7b | persistentToken 自报 assistant/agentbot | SDK 侧 IllegalArgumentException，零连接发起 |
+| R-7 | persistentToken 零配置回归 | 默认行为与改造前一致（client-type=text、desktop 终端主体、无 principal 归属注入）。**已于 2026-12-05 真实收口（7/7 PASS × 2 轮，含 R-7b）**，报告 `acceptance-taiyiflowJavaSdk-r7-persistent-token.prompt.md`；口径修正：零配置（text 非终端别名 + 无 device_type）时 WS 主体落**账号级 default**（`terminal_client_type_for` 查表语义），会话归属按首帧 client_type=desktop 由平台解析 desktop 终端主体——两者均为平台权威解析、SDK 零注入，与改造前一致。前置发现并修复 **D-AUTH-BASE**（换牌基址缺陷，决策 A：可选 `auth-base-url`，提交 `b747ee3`） |
+| R-7b | persistentToken 自报 assistant/agentbot | SDK 侧 IllegalArgumentException，零连接发起。**已于 2026-12-05 随 R-7 收口（2/2 PASS × 2 轮）** |
 
 ## 8. 风险与回退
 
