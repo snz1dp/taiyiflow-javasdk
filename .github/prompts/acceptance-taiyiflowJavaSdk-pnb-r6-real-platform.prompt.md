@@ -60,4 +60,4 @@
 
 - **R-6 收口**：凭证重置踢线全链路（kicked → 停止重连 → onError("credential") → OFFLINE → 旧凭证重启 fail-fast → 新凭证重启恢复）在真实网关环境按 PN-B 设计工作，SDK 零改动零缺陷。
 - **P 系列真实验收全部收口**：R-1（4/4）、R-1b（2/2）、R-2（4/4）、R-3（22/22）、R-4（12/12）、R-5（19/19 ×2）、R-6（24/24 ×2）、R-7/R-7b（9/9 ×2）。
-- 遗留项不变：PN-D2 通知发送待 C-1 后端确认；D-TOOLREC-DICT 后端修复提案待评审（均与 R-6 无关）。
+- 遗留项不变：PN-D2 通知发送待 C-1 后端确认；~~D-TOOLREC-DICT 后端修复提案待评审~~ **D-TOOLREC-DICT 已于 2026-12-05 修复闭环（后端 `d03ccdaa98` + SDK 复验 10/10 PASS，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`）**（均与 R-6 无关）。

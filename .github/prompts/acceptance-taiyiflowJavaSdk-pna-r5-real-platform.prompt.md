@@ -72,5 +72,5 @@
 
 - **R-6（凭证重置踢线）**：P 系列真实验收矩阵最后一项，待执行。
 - **档 b 真实可达性**：依赖 PN-D2 通知发送（C-1 后端确认）或后端开放 tyac- 派发白名单（C-2）；当前单测覆盖 + 边界反证已收口，不阻塞 PN-A。
-- **D-TOOLREC-DICT**（后端缺陷，R-3 登记）：本轮继续以协同任务列表 REST 权威提取 taskId 规避，提案已提交后端团队待评审。
+- **D-TOOLREC-DICT**（后端缺陷，R-3 登记）：本轮继续以协同任务列表 REST 权威提取 taskId 规避，提案已提交后端团队待评审。**【2026-12-05 更新：后端已修复（taiyiflow-dev `d03ccdaa98`），SDK 侧复验 10/10 PASS，缺陷闭环，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`】**
 - 观察项：`notification.read_sync` 事件 SDK 未处理（DEBUG "Unhandled collaboration event"），不影响 PN-A 语义；如需已读同步可另立差距项。

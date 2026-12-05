@@ -5,7 +5,7 @@
 - 目标仓库：`taiyiflow-dev`（取证基线：分支 `feature/agent-loop-graceful-shutdown`，HEAD `ae599e0ac4`）
 - 缺陷编号：**D-TOOLREC-DICT**（登记于 `acceptance-taiyiflowJavaSdk-pnc-r3-real-platform.prompt.md` §4）
 - 严重度建议：**高**（服务端内置工具记录静默丢失 + `tool_call_status` 事件不发布；任务本体不受影响，但可观测性/审计/前端工具状态链路断裂）
-- 状态：**已定案并实施，待 SDK 团队复验**（2026-12-05 用户定案 D1=A / D2=是 / D3=是；后端已修复并回归，代码尚未提交；评审更正与实施记录见 §8）
+- 状态：**已闭环**（2026-12-05 用户定案 D1=A / D2=是 / D3=是；后端已修复并回归，代码尚未提交；评审更正与实施记录见 §8；**SDK 侧复验 10/10 PASS，提案 §8.5 清单 5 项全部恢复为正式断言并通过，缺陷闭环**，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`）
 
 ---
 
@@ -174,3 +174,18 @@ record.__dict__.pop("_sa_instance_state", None)
 3. 按 `tool_call_id` 查询结果返回 200（不再是 404）。
 4. 记录的 `result` 为 JSON 字符串，`result_token_count` 非空。
 5. `list_collaboration_tasks` 等其他返回结构化结果的内置工具同样有记录。
+
+---
+
+## 9. SDK 侧复验结果（2026-12-05，缺陷闭环）
+
+**复验结论：10/10 PASS，提案 §8.5 清单 5 项全部恢复为正式断言并通过；SDK 零改动零缺陷。D-TOOLREC-DICT 缺陷闭环。**
+
+- 被验对象：taiyiflow-dev `d03ccdaa98`（fix(mcp_tool): 工具调用记录首插改为重建实例，修复内置工具字典结果入库失败），分支 `feature/agent-loop-graceful-shutdown`，本机融合网关部署。
+- 复验报告：`acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`（含 5 轮过程记录与证据）。
+- 清单覆盖：#1 工具记录存在 / #2 tool_call_status 事件（attach 观察端）/ #3 按 id 查询 200 非 404 / #4 result 为 JSON 字符串且 result_token_count>0 / #5 list_collaboration_tasks 同形态全过。
+- 关键口径定案（复验过程中新发现，已回填报告 §3）：
+  1. `tool_call_status` 只进内存通道与 attach 订阅者、**不进发起端 SSE**（后端 `process.py:1384` 设计语义）——R-3 OBS 项不可达归因更正为通道语义而非缺陷；消费方需另开 attach 观察端。
+  2. 事件 `result` 为 JSON 字符串（与 REST 记录同口径），消费方解析需兼容 TextNode。
+  3. messageId/taskId 以 messages 列表 + message 级 tool-calls REST 权威提取。
+- 遗留（与本缺陷无关，维持不变）：方案 C（TypeDecorator 根治）已登记低优先级技术债；同模式代码 `message/crud.py` `_strip_message_table_watermark` 未纳入本次修改。
