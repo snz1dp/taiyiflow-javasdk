@@ -46,6 +46,7 @@ public final class DigitalWorker {
 
     private final String baseUrl;
     private final String serviceBaseUrl;
+    private final String authBaseUrl;
     private final WorkerAuth auth;
     private volatile WorkerIdentity identity;
     private final WorkerRegistrar workerRegistrar;
@@ -111,6 +112,7 @@ public final class DigitalWorker {
     private DigitalWorker(Builder builder) {
         this.baseUrl = builder.baseUrl;
         this.serviceBaseUrl = builder.serviceBaseUrl;
+        this.authBaseUrl = builder.authBaseUrl;
         this.auth = builder.auth;
         this.identity = builder.identity;
         this.workerRegistrar = builder.workerRegistrar;
@@ -248,7 +250,11 @@ public final class DigitalWorker {
             // authentication or connection attempt — the backend would refuse with
             // credential_required; fail fast locally instead.
             resolveCollaborationClientType();
-            auth.authenticate(baseUrl);
+            // D-AUTH-BASE (decision A): the persistentToken SSO exchange lives at the
+            // gateway root (/xeai routes), not under the business channel. An explicit
+            // auth-base-url points the exchange (and 401 refreshes) there; unset keeps
+            // the business baseUrl (direct-connect deployments unchanged).
+            auth.authenticate(baseUrl, authBaseUrl);
             if (identity == null) {
                 WorkerRegistrationResult registration = workerRegistrar.register(
                         new WorkerRegistrationRequest(displayName, role, abilities));
@@ -826,6 +832,7 @@ public final class DigitalWorker {
     public static final class Builder {
         private String baseUrl;
         private String serviceBaseUrl;
+        private String authBaseUrl;
         private WorkerAuth auth;
         private WorkerIdentity identity;
         private WorkerRegistrar workerRegistrar;
@@ -888,6 +895,19 @@ public final class DigitalWorker {
          */
         public Builder serviceBaseUrl(String value) {
             this.serviceBaseUrl = value;
+            return this;
+        }
+
+        /**
+         * Credential-exchange base URL (worker.yml {@code auth-base-url}) for the
+         * persistentToken SSO exchange — gateway deployments register {@code /xeai}
+         * routes at the gateway root, not under the business channel
+         * ({@code /taiyi/composer}). Optional (D-AUTH-BASE, decision A): when unset,
+         * the business {@link #baseUrl(String)} is used unchanged (direct-connect
+         * deployments). Static apiKey/jwt forms never exchange and ignore this value.
+         */
+        public Builder authBaseUrl(String value) {
+            this.authBaseUrl = value;
             return this;
         }
 

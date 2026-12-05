@@ -91,6 +91,25 @@ class WorkerConfigLoaderTest {
     }
 
     @Test
+    void authBaseUrlBindsFromKebabCaseYaml(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: http://gw/taiyi/composer
+                auth-base-url: http://gw
+                """);
+
+        WorkerConfig loaded = new WorkerConfigLoader().load(config);
+
+        assertEquals("http://gw/taiyi/composer", loaded.baseUrl());
+        assertEquals("http://gw", loaded.authBaseUrl());
+
+        Path omitted = directory.resolve("omitted.yml");
+        Files.writeString(omitted, "base-url: http://localhost:8080\n");
+        assertNull(new WorkerConfigLoader().load(omitted).authBaseUrl(),
+                "缺省不配置时保持 null（业务 baseUrl 换牌，直连部署零变化）");
+    }
+
+    @Test
     void watchdogTimeoutsBindWithSafeDefaults(@TempDir Path directory) throws Exception {
         Path omitted = directory.resolve("omitted.yml");
         Files.writeString(omitted, """

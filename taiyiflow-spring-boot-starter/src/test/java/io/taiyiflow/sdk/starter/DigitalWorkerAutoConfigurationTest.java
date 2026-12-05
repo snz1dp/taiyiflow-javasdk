@@ -165,6 +165,27 @@ class DigitalWorkerAutoConfigurationTest {
     }
 
     @Test
+    void passesAuthBaseUrlThroughToWorker(@TempDir Path workspace) {
+        runner(workspace)
+                .withPropertyValues("taiyiflow.auth-base-url=https://gw.example.com")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals("https://gw.example.com",
+                            field(context.getBean(DigitalWorker.class), "authBaseUrl"));
+                });
+        runner(workspace)
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    // Unset: exchange stays on the business baseUrl (decision A, zero default change).
+                    assertNull(field(context.getBean(DigitalWorker.class), "authBaseUrl"));
+                });
+    }
+
+    @Test
     void defaultFlowFallbackResolutionOrder(@TempDir Path workspace) {
         // Explicit worker request.default-flow-id wins over the platform flow-id.
         runner(workspace)

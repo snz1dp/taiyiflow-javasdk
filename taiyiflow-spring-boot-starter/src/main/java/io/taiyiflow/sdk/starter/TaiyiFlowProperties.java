@@ -30,6 +30,17 @@ public class TaiyiFlowProperties {
     private String serviceBaseUrl;
 
     /**
+     * Credential-exchange base URL for the persistentToken SSO exchange
+     * (D-AUTH-BASE, decision A). Gateway deployments register {@code /xeai}
+     * routes at the gateway root, not under the business channel
+     * ({@code /taiyi/composer}); set this to the gateway origin (e.g.
+     * {@code http://gateway-host}). Optional: when unset, the business
+     * {@link #baseUrl} is used unchanged (direct-connect deployments).
+     * Static apiKey/jwt forms never exchange and ignore this value.
+     */
+    private String authBaseUrl;
+
+    /**
      * API key for authentication.
      */
     private String apiKey;
@@ -360,6 +371,8 @@ public class TaiyiFlowProperties {
     public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
     public String getServiceBaseUrl() { return serviceBaseUrl; }
     public void setServiceBaseUrl(String serviceBaseUrl) { this.serviceBaseUrl = serviceBaseUrl; }
+    public String getAuthBaseUrl() { return authBaseUrl; }
+    public void setAuthBaseUrl(String authBaseUrl) { this.authBaseUrl = authBaseUrl; }
     public String getApiKey() { return apiKey; }
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public String getFlowId() { return flowId; }

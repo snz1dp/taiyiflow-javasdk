@@ -77,6 +77,10 @@ base-url: http://taiyiflow-platform:8080     # 必填（用户通道）
 # service-base-url: http://gateway/taiyi/backend  # 可选；外部审批回填的服务通道地址（网关 JWT 路由）
                                               # 缺省从 base-url 推导（尾段 /taiyi/composer → /taiyi/backend）；
                                               # 非网关地址原样复用；仅影响 externalToolResults()
+# auth-base-url: http://gateway               # 可选；persistentToken 换牌基址（D-AUTH-BASE）。
+                                              # 网关的 /xeai 路由挂在网关根路径而非业务通道下，
+                                              # 网关部署 + PERSISTENT_TOKEN 时须配置为网关 origin；
+                                              # 缺省用 base-url 换牌（直连部署零变化）；apiKey/jwt 不换牌，忽略此键
 auth:                                         # 必填
   type: API_KEY                               # API_KEY | JWT | PERSISTENT_TOKEN
   token-secret: TAIYIFLOW_API_KEY             # 环境变量名（不是令牌本身！）

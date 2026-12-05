@@ -108,16 +108,33 @@ public abstract class WorkerAuth {
      * Authenticates against the supplied platform base URL.
      */
     public void authenticate(String baseUrl) throws Exception {
+        authenticate(baseUrl, null);
+    }
+
+    /**
+     * Authenticates with an optional dedicated credential-exchange base URL
+     * (D-AUTH-BASE, decision A). The persistentToken SSO exchange
+     * ({@code /xeai/sso/salt} → {@code /xeai/sso}) lives at the gateway root
+     * ({@code /xeai} routes), NOT under the business channel
+     * ({@code /taiyi/composer}); mirroring Electron ({@code 服务器根地址 + /xeai})
+     * and CLI ({@code backend_base_url + auth_api_prefix}). When
+     * {@code authBaseUrl} is non-blank it is used for the initial exchange and
+     * all subsequent 401 refreshes; otherwise the business {@code baseUrl} is
+     * used unchanged (direct-connect deployments keep working). Static
+     * apiKey/jwt forms ignore {@code authBaseUrl} — they never exchange.
+     */
+    public void authenticate(String baseUrl, String authBaseUrl) throws Exception {
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new IllegalArgumentException("baseUrl must not be blank");
         }
+        String exchangeBase = authBaseUrl == null || authBaseUrl.isBlank() ? baseUrl : authBaseUrl;
         if (!supportsRefresh()) {
-            doAuthenticate(baseUrl);
+            doAuthenticate(exchangeBase);
             return;
         }
         synchronized (refreshMonitor) {
             try {
-                doAuthenticate(baseUrl);
+                doAuthenticate(exchangeBase);
             } finally {
                 generation++;
                 lastRefresh = null;
@@ -239,6 +256,11 @@ public abstract class WorkerAuth {
         @Override
         public void authenticate(String baseUrl) throws Exception {
             delegate.authenticate(baseUrl);
+        }
+
+        @Override
+        public void authenticate(String baseUrl, String authBaseUrl) throws Exception {
+            delegate.authenticate(baseUrl, authBaseUrl);
         }
 
         @Override

@@ -136,6 +136,7 @@ WorkerAuth.persistentToken(token, deviceId, credentialStore);  // store 必填
 
 - apiKey/jwt：静态令牌，不支持刷新。
 - persistentToken：经平台单点登录（SSO，salt + SHA-256 签名）换发 accessToken；响应携带新 persistent_token 时自动轮换并写入 store；HTTP 400/401/403/410 为确定性拒绝，清空凭据。
+- **换牌基址（D-AUTH-BASE）**：SSO 换牌端点 `/xeai/sso/salt`、`/xeai/sso` 在网关部署下挂在**网关根路径**（`/xeai` 路由），不在业务通道 `/taiyi/composer` 下（与 Electron `服务器根地址 + /xeai`、CLI `backend_base_url + auth_api_prefix` 口径一致）。网关部署 + persistentToken 形态须显式配置 `authBaseUrl(...)`（worker.yml `auth-base-url` / starter `taiyiflow.auth-base-url`）为网关 origin；缺省在业务 baseUrl 上换牌（直连部署零变化）。初次换牌与 401 刷新均走该基址；apiKey/jwt 静态形态不换牌，忽略此配置。
 - 所有长期流式连接读取最新 accessToken；401 换牌按认证代次合并（同代只交换一次），每个操作最多重试一次。
 
 ### 加密凭证存储

@@ -46,6 +46,7 @@ public class DigitalWorkerAutoConfiguration {
         DigitalWorker.Builder builder = DigitalWorker.builder()
                 .baseUrl(platform.getBaseUrl())
                 .serviceBaseUrl(platform.getServiceBaseUrl())
+                .authBaseUrl(platform.getAuthBaseUrl())
                 .auth(auth)
                 .displayName(properties.getDisplayName())
                 .role(properties.getRole())

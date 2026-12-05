@@ -129,3 +129,6 @@ extensions:
 #   device-id: backend-device-1
 #   credential-file: /var/lib/taiyiflow-credentials/credentials.json
 #   key-file: /var/lib/taiyiflow-credentials/encryption.key
+# Gateway deployments: /xeai SSO routes live at the gateway root, not under
+# /taiyi/composer — point the exchange (and 401 refreshes) at the gateway origin:
+# auth-base-url: http://gateway

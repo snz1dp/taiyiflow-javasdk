@@ -46,6 +46,7 @@ public final class DigitalWorkerMain {
         DigitalWorker.Builder builder = DigitalWorker.builder()
                 .baseUrl(config.baseUrl())
                 .serviceBaseUrl(config.serviceBaseUrl())
+                .authBaseUrl(config.authBaseUrl())
                 .auth(auth)
                 .displayName(identity.displayName())
                 .role(identity.role())

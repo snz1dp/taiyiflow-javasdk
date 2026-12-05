@@ -285,6 +285,75 @@ class WorkerAuthTest {
     }
 
     @Test
+    void explicitAuthBaseUrlDirectsExchangeAndRefreshesAwayFromBusinessBase() throws Exception {
+        // D-AUTH-BASE (decision A): a second server stands in for the gateway root
+        // hosting /xeai; the business base must receive ZERO exchange traffic.
+        AtomicInteger businessHits = new AtomicInteger();
+        HttpServer business = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        business.createContext("/", exchange -> {
+            businessHits.incrementAndGet();
+            respond(exchange, 401, "{\"code\":401,\"message\":\"login required\"}");
+        });
+        business.start();
+        try {
+            String businessBase = "http://127.0.0.1:" + business.getAddress().getPort() + "/taiyi/composer";
+            WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store);
+            auth.authenticate(businessBase, baseUrl);
+            assertEquals("access-1", auth.accessToken());
+            assertEquals(0, businessHits.get(), "exchange must not touch the business channel");
+
+            // 401 refresh keeps using the explicit exchange base.
+            assertTrue(auth.refreshAfterUnauthorized(auth.generation()));
+            assertEquals("access-2", auth.accessToken());
+            assertEquals(0, businessHits.get());
+            assertEquals(2, ssoCalls.get());
+        } finally {
+            business.stop(0);
+        }
+    }
+
+    @Test
+    void blankAuthBaseUrlFallsBackToBusinessBaseUnchanged() throws Exception {
+        // 缺省行为反证：不传/空白 authBaseUrl 时仍在业务 baseUrl 上换牌（直连部署零变化）。
+        WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store);
+        auth.authenticate(baseUrl, "  ");
+        assertEquals("access-1", auth.accessToken());
+        assertEquals(1, ssoCalls.get());
+    }
+
+    @Test
+    void staticFormsIgnoreAuthBaseUrlAndNeverExchange() throws Exception {
+        WorkerAuth apiKey = WorkerAuth.apiKey("static-key");
+        apiKey.authenticate("http://127.0.0.1:1/taiyi/composer", baseUrl);
+        assertEquals("static-key", apiKey.accessToken());
+        assertEquals(0, ssoCalls.get(), "static forms must not exchange even with an auth base");
+    }
+
+    @Test
+    void principalOverlayDelegatesExplicitAuthBaseUrl() throws Exception {
+        AtomicInteger businessHits = new AtomicInteger();
+        HttpServer business = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        business.createContext("/", exchange -> {
+            businessHits.incrementAndGet();
+            respond(exchange, 401, "{\"code\":401}");
+        });
+        business.start();
+        try {
+            String businessBase = "http://127.0.0.1:" + business.getAddress().getPort() + "/taiyi/composer";
+            WorkerAuth overlay = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store)
+                    .withPrincipalCredential("tyac-secret-material");
+            overlay.authenticate(businessBase, baseUrl);
+            assertEquals("access-1", overlay.accessToken());
+            assertEquals(0, businessHits.get());
+            assertTrue(overlay.refreshAfterUnauthorized(overlay.generation()));
+            assertEquals("access-2", overlay.accessToken());
+            assertEquals(0, businessHits.get());
+        } finally {
+            business.stop(0);
+        }
+    }
+
+    @Test
     void bareAuthFormsCarryNoPrincipalCredential() {
         assertNull(WorkerAuth.apiKey("key").principalCredential());
         assertNull(WorkerAuth.jwt("jwt").principalCredential());

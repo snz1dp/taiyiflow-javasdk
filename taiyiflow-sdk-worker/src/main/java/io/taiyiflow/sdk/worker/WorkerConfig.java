@@ -24,7 +24,8 @@ public record WorkerConfig(
         Tools tools,
         Request request,
         Permission permission,
-        String serviceBaseUrl) {
+        String serviceBaseUrl,
+        String authBaseUrl) {
 
     public WorkerConfig {
         recoveryPolicy = recoveryPolicy == null ? RecoveryPolicy.AUTO : recoveryPolicy;
@@ -54,6 +55,15 @@ public record WorkerConfig(
                         Tools tools, Request request, Permission permission) {
         this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
                 approval, execution, extensions, stateDir, outbox, tools, request, permission, null);
+    }
+
+    /** Source-compatible constructor for callers predating the credential-exchange base URL. */
+    public WorkerConfig(String baseUrl, Auth auth, Identity identity, Path workspace, String clientId,
+                        String deviceId, RecoveryPolicy recoveryPolicy, PermissionPolicy permissionPolicy,
+                        Approval approval, Execution execution, Extensions extensions, Path stateDir, Outbox outbox,
+                        Tools tools, Request request, Permission permission, String serviceBaseUrl) {
+        this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
+                approval, execution, extensions, stateDir, outbox, tools, request, permission, serviceBaseUrl, null);
     }
 
     /** Source-compatible constructor for callers predating transient outbox configuration. */
