@@ -14,6 +14,7 @@ import io.taiyiflow.sdk.transport.envelope.ToolResult;
 import io.taiyiflow.sdk.transport.rest.ConfigClient;
 import io.taiyiflow.sdk.transport.rest.FileClient;
 import io.taiyiflow.sdk.transport.rest.FlowRunClient;
+import io.taiyiflow.sdk.transport.rest.ModelsClient;
 import io.taiyiflow.sdk.transport.rest.RestClient;
 import io.taiyiflow.sdk.transport.rest.ServiceConfig;
 
@@ -21,16 +22,27 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static io.taiyiflow.sdk.plugins.ToolDefinitions.featureTool;
 
 public final class MediaUnderstandingPlugin implements AutoCloseable {
+    private static final Logger log = LoggerFactory.getLogger(MediaUnderstandingPlugin.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    // Server refusals of the selected image model that a resubmission without the model
+    // can survive: the understanding flow then uses its own default model.
+    private static final Set<String> MODEL_REJECTED_CODES = Set.of(
+            "model_key_not_allowed", "model_not_found", "provider_unavailable",
+            "api_key_invalid", "api_key_decrypt_failed");
     private static final Set<String> IMAGE_EXTENSIONS = Set.of(
             "jpg", "jpeg", "png", "gif", "svg", "webp", "bmp", "tif", "tiff");
     private static final Set<String> AUDIO_EXTENSIONS = Set.of(
@@ -56,6 +68,8 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
     private final ConfigClient configClient;
     private final FileClient fileClient;
     private final FlowRunClient flowRunClient;
+    private final ModelsClient modelsClient;
+    private final ConcurrentHashMap<String, Set<String>> multimodalModels = new ConcurrentHashMap<>();
     private final Duration synchronousTimeout;
     private final FlowRunClient.PollOptions imagePollOptions;
     private final FlowRunClient.PollOptions audioVideoPollOptions;
@@ -71,6 +85,7 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
         this.configClient = new ConfigClient(restClient);
         this.fileClient = new FileClient(restClient);
         this.flowRunClient = new FlowRunClient(restClient);
+        this.modelsClient = new ModelsClient(restClient);
         this.synchronousTimeout = synchronousTimeout;
         this.imagePollOptions = imagePollOptions;
         this.audioVideoPollOptions = audioVideoPollOptions;
@@ -231,10 +246,10 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
         }
         FlowRunClient.Task task;
         try {
-            FlowRunClient.Task submitted = flowRunClient.submitAsync(understandingFlow, request);
-            FlowRunClient.PollOptions options = kind == MediaKind.IMAGE ? imagePollOptions : audioVideoPollOptions;
-            task = flowRunClient.await(submitted.taskId(), options,
-                    () -> context.getCancellation().isCancellationRequested());
+            if (kind == MediaKind.IMAGE) {
+                request.setModel(imageModel(context));
+            }
+            task = runTask(context, understandingFlow, request, kind);
             if (!"success".equals(task.status())) {
                 throw new IllegalStateException(taskError(task));
             }
@@ -252,6 +267,83 @@ public final class MediaUnderstandingPlugin implements AutoCloseable {
         response.put("session_id", firstNonBlank(result.sessionId(), task.sessionId(), context.getSessionId()));
         response.set("uploaded_files", uploadedFiles(paths, uploaded));
         return response;
+    }
+
+    /**
+     * The session's selected model when it supports images, or null to keep the flow default.
+     * A text-only model would not fail on the server: the image is silently dropped and the
+     * answer degrades, so the catalog decides, not the request.
+     */
+    private String imageModel(ToolExecutionContext context) {
+        String flowId = context.getFlowId() == null ? "" : context.getFlowId().trim();
+        String model = context.getCapabilities() == null ? null : context.getCapabilities().getModel();
+        if (model == null || model.isBlank() || flowId.isEmpty()) {
+            return null;
+        }
+        Set<String> keys = multimodalModels.get(flowId);
+        if (keys == null) {
+            try {
+                keys = multimodalKeys(modelsClient.list(flowId));
+            } catch (Exception exception) {
+                // An unavailable catalog must not block image understanding: the flow default
+                // model is used and nothing is cached, so the next call asks again.
+                log.warn("Multimodal model catalog unavailable for flow {}; using flow default model",
+                        flowId, exception);
+                return null;
+            }
+            multimodalModels.putIfAbsent(flowId, keys);
+        }
+        return keys.contains(model) ? model : null;
+    }
+
+    private static Set<String> multimodalKeys(JsonNode response) {
+        Set<String> keys = new HashSet<>();
+        for (JsonNode item : response.path("available_models")) {
+            String key = item.path("model_key").asText("");
+            if (item.path("multimodal_supported").asBoolean(false) && !key.isBlank()) {
+                keys.add(key);
+            }
+        }
+        return Set.copyOf(keys);
+    }
+
+    private FlowRunClient.Task runTask(ToolExecutionContext context, String flow, ChatRequest request,
+                                        MediaKind kind) throws Exception {
+        FlowRunClient.PollOptions options = kind == MediaKind.IMAGE ? imagePollOptions : audioVideoPollOptions;
+        FlowRunClient.Task task = flowRunClient.await(submit(flow, request).taskId(), options,
+                () -> context.getCancellation().isCancellationRequested());
+        if ("success".equals(task.status()) || !modelRejected(taskErrorCode(task), request)) {
+            return task;
+        }
+        request.setModel(null);
+        return flowRunClient.await(flowRunClient.submitAsync(flow, request).taskId(), options,
+                () -> context.getCancellation().isCancellationRequested());
+    }
+
+    private FlowRunClient.Task submit(String flow, ChatRequest request) throws Exception {
+        try {
+            return flowRunClient.submitAsync(flow, request);
+        } catch (RestClient.RestException exception) {
+            if (!modelRejected(exception.getErrorCode(), request)) {
+                throw exception;
+            }
+            request.setModel(null);
+            return flowRunClient.submitAsync(flow, request);
+        }
+    }
+
+    private static boolean modelRejected(String code, ChatRequest request) {
+        if (code == null || !MODEL_REJECTED_CODES.contains(code)
+                || request.getModel() == null || request.getModel().isBlank()) {
+            return false;
+        }
+        log.warn("Image understanding model {} was rejected ({}); resubmitting without it",
+                request.getModel(), code);
+        return true;
+    }
+
+    private static String taskErrorCode(FlowRunClient.Task task) {
+        return task.error() == null ? "" : task.error().path("code").asText("");
     }
 
     private ObjectNode documentResult(ToolExecutionContext context, FlowRunClient.RunResult result,

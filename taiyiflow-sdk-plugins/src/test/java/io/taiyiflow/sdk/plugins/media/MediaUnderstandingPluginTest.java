@@ -2,11 +2,13 @@ package io.taiyiflow.sdk.plugins.media;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.taiyiflow.sdk.core.dispatch.ToolExecutionContext;
 import io.taiyiflow.sdk.core.plugin.PluginManager;
+import io.taiyiflow.sdk.core.subtask.SubtaskCapabilitySnapshot;
 import io.taiyiflow.sdk.transport.envelope.ToolCall;
 import io.taiyiflow.sdk.transport.envelope.ToolResult;
 import io.taiyiflow.sdk.transport.rest.FlowRunClient;
@@ -22,6 +24,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -220,6 +223,144 @@ class MediaUnderstandingPluginTest {
                 .workspace(workspace).cancellation(cancellation).build();
     }
 
+    private ToolExecutionContext modelContext(String model) {
+        return ToolExecutionContext.builder("business-flow", "session-1").workspace(workspace)
+                .capabilities(new SubtaskCapabilitySnapshot(null, null, null, null,
+                        List.of(), List.of(), List.of(), Set.of(), model)).build();
+    }
+
+    private static ToolCall imageCall() {
+        return new ToolCall("image-call", "image_understanding", arguments("image.png"));
+    }
+
+    @Test
+    void sendsSelectedMultimodalModelAndCachesCatalogPerFlow() throws Exception {
+        Files.writeString(workspace.resolve("image.png"), "image");
+        Files.writeString(workspace.resolve("audio.mp3"), "audio");
+        try (TestPlatform platform = new TestPlatform(false)) {
+            PluginManager plugins = new PluginManager();
+            MediaUnderstandingPlugin plugin = new MediaUnderstandingPlugin(platform.rest(),
+                    Duration.ofSeconds(2), pollOptions(Duration.ofSeconds(2)),
+                    pollOptions(Duration.ofSeconds(2)));
+            plugin.register(plugins);
+            ToolExecutionContext.Cancellation none = ToolExecutionContext.Cancellation.none();
+
+            // First call queries the catalog; later calls reuse it.
+            ToolResult vision = plugins.execute(modelContext("vision-model"), imageCall());
+            ToolResult again = plugins.execute(modelContext("vision-model"), imageCall());
+            assertTrue(vision.isSuccess(), vision.getError());
+            assertTrue(again.isSuccess(), again.getError());
+            assertEquals("vision-model", platform.imageRuns.get(0).path("model").asText());
+            assertEquals("vision-model", platform.imageRuns.get(1).path("model").asText());
+            assertEquals(1, platform.catalogRequests.get());
+
+            // A text-only model is not sent; screenshots share the same path.
+            ToolResult text = plugins.execute(modelContext("text-model"), imageCall());
+            assertTrue(text.isSuccess(), text.getError());
+            assertFalse(platform.imageRuns.get(2).has("model"));
+            plugin.understandScreenshot(modelContext("vision-model"), arguments("image.png"));
+            assertEquals("vision-model", platform.imageRuns.get(3).path("model").asText());
+
+            // Non-image media never sends a model nor queries the catalog.
+            ToolResult audio = plugins.execute(modelContext("vision-model"),
+                    new ToolCall("audio-call", "audio_understanding", arguments("audio.mp3")));
+            assertTrue(audio.isSuccess(), audio.getError());
+            assertFalse(platform.audioRuns.get(0).has("model"));
+            assertEquals(1, platform.catalogRequests.get());
+        }
+    }
+
+    @Test
+    void unavailableCatalogOmitsModelWithoutCaching() throws Exception {
+        Files.writeString(workspace.resolve("image.png"), "image");
+        try (TestPlatform platform = new TestPlatform(false)) {
+            platform.catalogDown = true;
+            PluginManager plugins = new PluginManager();
+            MediaUnderstandingPlugin.register(plugins, platform.rest());
+            for (int attempt = 0; attempt < 2; attempt++) {
+                ToolResult result = plugins.execute(modelContext("vision-model"), imageCall());
+                assertTrue(result.isSuccess(), result.getError());
+                assertFalse(platform.imageRuns.get(attempt).has("model"));
+            }
+            // A failed lookup is not cached: the next call asks again.
+            assertEquals(2, platform.catalogRequests.get());
+        }
+    }
+
+    @Test
+    void rejectedModelResubmitsOnceWithoutModel() throws Exception {
+        Files.writeString(workspace.resolve("image.png"), "image");
+        for (String code : List.of("model_key_not_allowed", "model_not_found", "provider_unavailable",
+                "api_key_invalid", "api_key_decrypt_failed")) {
+            // Rejected synchronously at submission (HTTP 403 + X-TaiyiFlow-Error-Code).
+            try (TestPlatform platform = new TestPlatform(false)) {
+                platform.rejectModelCode = code;
+                platform.rejectAtSubmission = true;
+                platform.rejectModelTimes = 1;
+                ToolResult result = rejectedOnceResult(platform);
+                assertTrue(result.isSuccess(), result.getError());
+                assertEquals("image result", result.getResult().path("text").asText());
+                assertResubmittedWithoutModel(platform);
+            }
+            // Rejected later, as a failed task carrying the same code.
+            try (TestPlatform platform = new TestPlatform(false)) {
+                platform.rejectModelCode = code;
+                platform.rejectModelTimes = 1;
+                ToolResult result = rejectedOnceResult(platform);
+                assertTrue(result.isSuccess(), result.getError());
+                assertResubmittedWithoutModel(platform);
+            }
+        }
+    }
+
+    @Test
+    void modelFallbackIsBoundedAndSkipsOtherErrors() throws Exception {
+        Files.writeString(workspace.resolve("image.png"), "image");
+        // Both submissions rejected: the second failure is surfaced, never retried again.
+        try (TestPlatform platform = new TestPlatform(false)) {
+            platform.rejectModelCode = "model_key_not_allowed";
+            platform.rejectAtSubmission = true;
+            platform.rejectModelTimes = 10;
+            ToolResult result = rejectedOnceResult(platform);
+            assertFalse(result.isSuccess());
+            assertEquals("understanding", result.getResult().path("failed_stage").asText());
+            assertEquals(2, platform.imageRuns.size());
+            assertEquals(1, platform.uploads.get());
+        }
+        // A 403 without the machine-readable code is a real refusal, not a model rejection.
+        try (TestPlatform platform = new TestPlatform(false)) {
+            platform.rejectAtSubmission = true;
+            platform.rejectModelTimes = 1;
+            ToolResult result = rejectedOnceResult(platform);
+            assertFalse(result.isSuccess());
+            assertEquals(1, platform.imageRuns.size());
+        }
+        // A task failing for another reason keeps its own error.
+        try (TestPlatform platform = new TestPlatform(false)) {
+            platform.rejectModelCode = "provider_timeout";
+            platform.rejectModelTimes = 1;
+            ToolResult result = rejectedOnceResult(platform);
+            assertFalse(result.isSuccess());
+            assertTrue(result.getError().contains("provider_timeout"), result.getError());
+            assertEquals(1, platform.imageRuns.size());
+        }
+    }
+
+    private ToolResult rejectedOnceResult(TestPlatform platform) {
+        PluginManager plugins = new PluginManager();
+        MediaUnderstandingPlugin.register(plugins, platform.rest());
+        return plugins.execute(modelContext("vision-model"), imageCall());
+    }
+
+    private static void assertResubmittedWithoutModel(TestPlatform platform) {
+        assertEquals(2, platform.imageRuns.size());
+        assertEquals("vision-model", platform.imageRuns.get(0).path("model").asText());
+        assertFalse(platform.imageRuns.get(1).has("model"));
+        // The fallback reuses the uploaded file; nothing is uploaded twice.
+        assertEquals(1, platform.uploads.get());
+        assertEquals(1, platform.catalogRequests.get());
+    }
+
     private static ObjectNode arguments(String path) {
         ObjectNode result = MAPPER.createObjectNode();
         result.put("path", path);
@@ -243,10 +384,28 @@ class MediaUnderstandingPluginTest {
         private final AtomicInteger tasks = new AtomicInteger();
         private final AtomicInteger cancellations = new AtomicInteger();
         private final java.util.Set<String> cancelledTasks = ConcurrentHashMap.newKeySet();
+        private final Map<String, String> rejectedTasks = new ConcurrentHashMap<>();
+        private final AtomicInteger catalogRequests = new AtomicInteger();
+        private volatile boolean catalogDown;
+        private volatile String rejectModelCode;
+        private volatile boolean rejectAtSubmission;
+        private volatile int rejectModelTimes;
 
         private TestPlatform(boolean keepRunning) throws IOException {
             this.keepRunning = keepRunning;
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/v1/agents/flows/business-flow/models", exchange -> {
+                catalogRequests.incrementAndGet();
+                if (catalogDown) {
+                    respond(exchange, 500, MAPPER.createObjectNode().put("detail", "catalog down"));
+                    return;
+                }
+                ObjectNode catalog = MAPPER.createObjectNode();
+                ArrayNode models = catalog.putArray("available_models");
+                models.addObject().put("model_key", "vision-model").put("multimodal_supported", true);
+                models.addObject().put("model_key", "text-model").put("multimodal_supported", false);
+                respond(exchange, 200, catalog);
+            });
             server.createContext("/api/v1/config", exchange -> respond(exchange, 200, MAPPER.createObjectNode()
                     .put("doc_unstructured_flow_id", "doc-flow")
                     .put("image_flow_id", "image-flow")
@@ -297,6 +456,14 @@ class MediaUnderstandingPluginTest {
                             .put("status", cancelledTasks.contains(taskId) ? "cancelled" : "running"));
                     return;
                 }
+                String rejectedCode = rejectedTasks.get(taskId);
+                if (rejectedCode != null) {
+                    respond(exchange, 200, MAPPER.createObjectNode().put("task_id", taskId)
+                            .put("status", "failed").put("session_id", "session-1")
+                            .set("error", MAPPER.createObjectNode()
+                                    .put("code", rejectedCode).put("message", "model refused")));
+                    return;
+                }
                 String media = taskId.split("-", 3)[1];
                 respond(exchange, 200, success(taskId, media + " result"));
                 return;
@@ -317,6 +484,20 @@ class MediaUnderstandingPluginTest {
             if ("audio".equals(media)) audioRuns.add(body);
             if ("video".equals(media)) videoRuns.add(body);
             String taskId = "task-" + media + "-" + tasks.incrementAndGet();
+            // Refusal fixture: every submission is refused while rejectModelTimes > 0, so a
+            // fallback without the model can be refused the same way.
+            if (rejectModelTimes > 0) {
+                rejectModelTimes--;
+                if (rejectAtSubmission) {
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    if (rejectModelCode != null) {
+                        exchange.getResponseHeaders().set("X-TaiyiFlow-Error-Code", rejectModelCode);
+                    }
+                    respond(exchange, 403, MAPPER.createObjectNode().put("detail", "model refused"));
+                    return;
+                }
+                rejectedTasks.put(taskId, rejectModelCode);
+            }
             respond(exchange, 202, MAPPER.createObjectNode().put("task_id", taskId).put("status", "pending"));
         }
 

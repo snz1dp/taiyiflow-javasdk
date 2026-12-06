@@ -162,7 +162,7 @@ public class RestClient {
         HttpResponse<String> response = send(path, "DELETE", HttpRequest.BodyPublishers.noBody(), null,
                 HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new RestException(response.statusCode(), response.body());
+            throw new RestException(response.statusCode(), response.body(), response.headers().map());
         }
     }
 
@@ -203,7 +203,7 @@ public class RestClient {
         HttpResponse<String> response = send(path, method, body, contentType, HttpResponse.BodyHandlers.ofString(),
                 requestTimeout, true, extraHeaders);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new RestException(response.statusCode(), response.body());
+            throw new RestException(response.statusCode(), response.body(), response.headers().map());
         }
         if (response.body() == null || response.body().isBlank()) {
             return mapper.createObjectNode();
@@ -215,7 +215,8 @@ public class RestClient {
         HttpResponse<byte[]> response = send(path, "GET", HttpRequest.BodyPublishers.noBody(), null,
                 HttpResponse.BodyHandlers.ofByteArray());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new RestException(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
+            throw new RestException(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8),
+                    response.headers().map());
         }
         return response.body();
     }
@@ -311,7 +312,7 @@ public class RestClient {
 
         public RestResponse requireSuccess() {
             if (statusCode < 200 || statusCode >= 300) {
-                throw new RestException(statusCode, text());
+                throw new RestException(statusCode, text(), headers);
             }
             return this;
         }
@@ -329,17 +330,48 @@ public class RestClient {
     }
 
     public static class RestException extends RuntimeException {
+        private static final String ERROR_CODE_HEADER = "x-taiyiflow-error-code";
+
         private final int statusCode;
         private final JsonNode detail;
+        private final String errorCode;
 
         public RestException(int statusCode, String body) {
+            this(statusCode, body, null);
+        }
+
+        public RestException(int statusCode, String body, Map<String, List<String>> headers) {
             super("REST error " + statusCode);
             this.statusCode = statusCode;
             this.detail = parseDetail(body);
+            this.errorCode = header(headers, ERROR_CODE_HEADER);
         }
 
         public int getStatusCode() {
             return statusCode;
+        }
+
+        /** Machine-readable refusal code from the X-TaiyiFlow-Error-Code response header, or null. */
+        public String getErrorCode() {
+            return errorCode;
+        }
+
+        private static String header(Map<String, List<String>> headers, String name) {
+            if (headers == null) {
+                return null;
+            }
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                if (!entry.getKey().toLowerCase(java.util.Locale.ROOT).equals(name)
+                        || entry.getValue() == null) {
+                    continue;
+                }
+                for (String value : entry.getValue()) {
+                    if (value != null && !value.isBlank()) {
+                        return value.trim();
+                    }
+                }
+            }
+            return null;
         }
 
         /** Structured backend detail; never requires matching localized response text. */
