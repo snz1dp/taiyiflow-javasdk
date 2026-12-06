@@ -32,7 +32,7 @@
 
 | 区域 | 结论 |
 |------|------|
-| 定时任务创建侧（ScheduleTools） | **7 项差距**，其中 4 项高危：扩展字段被后端静默丢弃、reasoning/model 不持久化、update 无读合并写、路由标识缺失导致任务派往桌面端 —— **S-1~S-4 已于 2026-12-02 修复（P0 功能批次），S-5/S-6 已于 2026-12-06 修复（P2 首批），S-14 已随 PN-D 落地；仅 S-7 装配决策待定** |
+| 定时任务创建侧（ScheduleTools） | **7 项差距**，其中 4 项高危：扩展字段被后端静默丢弃、reasoning/model 不持久化、update 无读合并写、路由标识缺失导致任务派往桌面端 —— **S-1~S-4 已于 2026-12-02 修复（P0 功能批次），S-5/S-6 已于 2026-12-06 修复（P2 首批），S-14 已随 PN-D 落地，S-7 装配决策已于 2026-12-06 实施（P2 第三批，D1 按建议定案）；创建侧全部收口** |
 | 定时任务执行侧（AgentSessionTaskHandler） | **6 项差距**，其中 3 项高危：metadata.reasoning/model 不消费、request_mode（含 command 模式）被忽略、timeout_seconds 无客户端预算执行 —— **S-8/S-9/S-10 高危项已于 2026-12-06 修复（P1 执行批次），S-11 summary 已于同批修复（P1 回报批次）** |
 | 安全守卫（DangerousCommandGuard） | M2 基础版已对齐；`ff1c50e2` 增量**未复刻**：git 注入键覆盖不足（约 20 个键/子键族放行）、`--config-env` 语义差异；guardLoaderEnv 属边界差异非漏洞 |
 | 装配 | `BuiltinPlugins.registerSchedules` 全仓无生产调用方，数字员工默认不具备 schedule 工具（需集成决策） |
@@ -85,11 +85,17 @@
   - 顺带补齐 `delay_seconds`：CREATE_FIELDS 与工具 schema 增列（后端 once 支持 delay_seconds 或 run_at 二选一，schemas.py:4400-4402）；`validateSchedule` once 分支改为 run_at/delay_seconds 恰一（双传/零传/非正整数均本地拒绝，零平台副作用）。
   - 对照单测：`createCleansOtherTypeParametersLikeElectronCleanScheduleParams`、`createOnceAcceptsDelaySecondsWithoutRunAt`、`createOnceRejectsBothRunAtAndDelaySeconds`、`createOnceRejectsNonPositiveDelaySeconds`、`createOnceWithoutRunAtAndDelayIsRejected`、`updateTypeSwitchNullsOtherTypeParameters`、`updateWithoutTypeChangeDoesNotCleanParameters`（反证）。
 
-#### S-7【中·集成决策】registerSchedules 无生产调用方
+#### S-7【中·集成决策】registerSchedules 无生产调用方 —— **已于 2026-12-06 实施（P2 第三批，D1 按建议定案）**
 
 - 事实：`BuiltinPlugins.registerSchedules` 全仓仅 BuiltinPlugins 自身与测试引用；worker/starter/examples 均不调用。数字员工默认不具备 schedule 工具。
 - Electron：schedule 工具族是常驻能力。
 - 待决策（D1）：是有意保守（避免数字员工自建定时任务的副作用）还是装配遗漏。若启用，需与 S-4 路由标识一并落地，否则任务派发目标错误。
+- **已实施（2026-12-06，D1=默认不启用 + 显式开关 + 强制路由，按建议定案）**：
+  - `DigitalWorker.Builder.enableScheduleTools()`：显式 opt-in，默认关闭——与「协同 WS 可选插件」同一保守口径（数字员工自建定时任务是有副作用能力，不默认赋予）。启用后 `newAgent` 为每个 flow agent 注册 `BuiltinPlugins.registerSchedules(pm, rest, ScheduleRoute.worker(clientId, deviceId))`，create/update/list/toggle 全部盖受信协同路由（S-4），LLM 传入的 client_type/client_id 被覆盖不可伪造；clientId/deviceId 在 start() 建连前解析，任务只会在 ready 后派发，路由必然完整（ScheduleTools 对不完整 route 仍有本地拒绝兜底）。
+  - **PRIMARY_CLI 启用即 build() 拒绝**（IllegalStateException）：后端 `_find_local_worker_connection` 只匹配 collaboration_worker 连接，primary_cli 参与在线判定但不承接 `schedule_task.dispatch`——在该角色上创建调度会派不回来，属配置错误，fail-fast 而非静默创建。
+  - 开关独立于 `enableBuiltinTools`：REST-only 调度管理不需要 shell/file 沙盒（对照用例覆盖）。
+  - 配置面：worker.yml `tools.schedule.enabled`（默认 false，`WorkerConfig.Schedule` record + Tools 兼容构造器）；starter `taiyiflow.worker.schedule-tools`（默认 false）。
+  - 对照单测：`DigitalWorkerScheduleToolsTest` 4 项（启用注册六工具 + create 盖 cli/client-1/device-1 且伪造参数被覆盖 / 默认关反证 / 不依赖 builtinTools / PRIMARY_CLI 拒绝 + 不开关反证）；`DigitalWorkerMainTest` +2（配置透传 + 缺省反证 / PRIMARY_CLI 配置 fail-fast）；`WorkerConfigLoaderTest` +1（YAML 绑定 + 缺省 false）；starter `DigitalWorkerAutoConfigurationTest` +2（属性透传 + 缺省反证 / PRIMARY_CLI 上下文启动失败）、`DigitalWorkerPropertiesTest` 补默认值与绑定断言。worker 188 tests、starter 36 tests 零失败。
 
 ### 2.2 执行侧（taiyiflow-sdk-worker/.../AgentSessionTaskHandler.java）
 
@@ -201,7 +207,7 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
 
 | 编号 | 问题 | 建议 |
 |------|------|------|
-| D1 | registerSchedules 是否在 worker/starter 默认装配（S-7） | 建议默认不启用、提供显式开关，与「协同 WS 可选插件」同一保守口径；启用时强制携带路由标识 |
+| D1 | registerSchedules 是否在 worker/starter 默认装配（S-7） | 建议默认不启用、提供显式开关，与「协同 WS 可选插件」同一保守口径；启用时强制携带路由标识。**已定案并实施（2026-12-06，按建议）**：`enableScheduleTools()` / worker.yml `tools.schedule.enabled` / starter `schedule-tools`，默认关；启用即盖 `ScheduleRoute.worker(clientId, deviceId)`；PRIMARY_CLI 启用 build() 拒绝（后端不向 primary_cli 派发调度） |
 | D2 | TaiyiAgent 主动形态（非 worker）创建 schedule 的路由标识来源（S-4） | worker 形态从握手身份注入；纯 TaiyiAgent 形态无协同连接，建议创建时显式要求路由参数或拒绝创建，避免默认派往 desktop。**已定案（2026-12-02，按建议）**：`ScheduleRoute` 显式注入，缺失/不完整时 create/update 拒绝 |
 | D3 | command 模式执行边界（S-9） | 复用 ShellPlugin 沙盒+白名单+DangerousCommandGuard，不另开执行通道 |
 | D4 | summary 切分协议（S-11） | 以后端 split_assistant_message 事件字符串为准补对照单测，遵守「协议模型改动必须同步对照单测」约定 |
@@ -232,7 +238,7 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
    - 协议层：`StreamEvent.isSplitAssistantMessage()` 识别 message 事件 split_assistant_message=true（对照后端 process.py split_data），`StreamEventTest` 25/25 通过。
    - 执行层：`SessionExecution` 段跟踪（segmentText/lastSegmentText），`summarySourceText` 取最后一段（优先当前段→上一闭合段→全文），stripThinking 剥 think + summarize 截断 ≤100 字。
    - 结果回报：schedule result 增 summary + duration_ms（S-13 顺带）；非 schedule 任务历史形态零回归（result_payload.text 喂 task_result 通知契约不变）。
-5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。**S-5/S-6 已完成（2026-12-06，P2 首批）**：create 缺省注入 context.getWorkspace()（仅 create，update 不注入）；cleanScheduleParams 镜像 Electron 置 null 清理互斥参数（create + 改类型 update），顺带补齐 delay_seconds 列与 once 二选一本地校验；`ScheduleToolsTest` 34→45 项（新增 11 项含 3 项反证），plugins 模块回归通过（S-13 duration_ms 已随 P1 回报批次顺带落地）。**S-12 已完成（2026-12-06，P2 第二批）**：recoverDisconnectedSessions 改每会话独立阶梯驱动器（10 轮 1/2/5/10/20/30×4 秒、查询失败不计轮、每轮续跑前查会话状态、waiting 不重放、放弃仅本地 interrupt 零平台 cancel），`AgentSessionTaskHandlerTest` 54→59 项（新增 5 项含 2 项反证），worker 181 tests 零失败。剩余 S-7 待排期。
+5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。**S-5/S-6 已完成（2026-12-06，P2 首批）**：create 缺省注入 context.getWorkspace()（仅 create，update 不注入）；cleanScheduleParams 镜像 Electron 置 null 清理互斥参数（create + 改类型 update），顺带补齐 delay_seconds 列与 once 二选一本地校验；`ScheduleToolsTest` 34→45 项（新增 11 项含 3 项反证），plugins 模块回归通过（S-13 duration_ms 已随 P1 回报批次顺带落地）。**S-12 已完成（2026-12-06，P2 第二批）**：recoverDisconnectedSessions 改每会话独立阶梯驱动器（10 轮 1/2/5/10/20/30×4 秒、查询失败不计轮、每轮续跑前查会话状态、waiting 不重放、放弃仅本地 interrupt 零平台 cancel），`AgentSessionTaskHandlerTest` 54→59 项（新增 5 项含 2 项反证），worker 181 tests 零失败。**S-7 已完成（2026-12-06，P2 第三批，D1 按建议定案）**：`DigitalWorker.Builder.enableScheduleTools()` 显式 opt-in（默认关，与协同插件同一保守口径），启用即注册 ScheduleTools 并盖 `ScheduleRoute.worker(clientId, deviceId)` 受信路由（S-4）；PRIMARY_CLI 启用 build() 拒绝（后端 `_find_local_worker_connection` 不向 primary_cli 派发调度）；worker.yml `tools.schedule.enabled` + starter `taiyiflow.worker.schedule-tools` 配置面；`DigitalWorkerScheduleToolsTest` 4 项 + MainTest/LoaderTest/starter 用例，worker 188 + starter 36 tests 零失败。**S 系列全部收口。**
 6. **随 PN-D**（S-14，原 P-5）：notice/voice_broadcast 调度字段与 principal 路由维度，依赖 D3=A 通知口径确认（C-1），不单独排期。
 
 每批完成后按项目惯例运行最窄回归（`./mvnw test -pl <module> -am`），协议模型改动补对照单测；P0 安全批次建议追加与 Electron security.js 的逐键反证用例。

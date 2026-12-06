@@ -60,6 +60,10 @@ public final class DigitalWorker {
     private final ToolRuntime toolRuntime;
     private final Path workspace;
     private final boolean builtinToolsEnabled;
+    // S-7 (D1): schedule tools are opt-in, same conservative posture as the collaboration
+    // plugin itself. When enabled, every flow agent gets ScheduleTools stamped with the
+    // worker's trusted collaboration route (S-4) — never the platform desktop default.
+    private final boolean scheduleToolsEnabled;
     private final List<String> allowedShellCommands;
     private final io.taiyiflow.sdk.core.skill.SkillSupplier skillSupplier;
     private final io.taiyiflow.sdk.plugins.skill.SkillManager skillManager;
@@ -129,6 +133,7 @@ public final class DigitalWorker {
                 .build(), createReportOutbox(builder), this::onReportAlert);
         this.workspace = builder.workspace;
         this.builtinToolsEnabled = builder.builtinToolsEnabled;
+        this.scheduleToolsEnabled = builder.scheduleToolsEnabled;
         this.allowedShellCommands = List.copyOf(builder.allowedShellCommands);
         this.skillSupplier = builder.skillSupplier;
         this.skillManager = builder.skillManager;
@@ -725,6 +730,14 @@ public final class DigitalWorker {
             }
         }
         if (mediaEnabled) BuiltinPlugins.registerMedia(agent.getPluginManager(), agent.getRestClient());
+        if (scheduleToolsEnabled) {
+            // S-7 (D1): opt-in schedule tools always carry the worker's trusted collaboration
+            // route (S-4). clientId/deviceId are resolved in start() before any task can run;
+            // ScheduleTools rejects create/update locally if the route were ever incomplete,
+            // so a schedule can never silently fall back to the platform desktop default.
+            BuiltinPlugins.registerSchedules(agent.getPluginManager(), agent.getRestClient(),
+                    io.taiyiflow.sdk.plugins.schedule.ScheduleRoute.worker(clientId, deviceId));
+        }
         if (skillSupplier != null && skillManager != null) {
             BuiltinPlugins.registerSkills(agent.getPluginManager(), skillSupplier, skillManager, defaultSkillNames);
         }
@@ -882,6 +895,7 @@ public final class DigitalWorker {
         private Set<Ability> abilities = Set.of();
         private Path workspace;
         private boolean builtinToolsEnabled;
+        private boolean scheduleToolsEnabled;
         private List<String> allowedShellCommands = List.of();
         private Path stateDir;
         private ReportOutbox.Limits outboxLimits = ReportOutbox.Limits.DEFAULT;
@@ -993,6 +1007,23 @@ public final class DigitalWorker {
         public Builder enableBuiltinTools(List<String> shellCommands) {
             this.builtinToolsEnabled = true;
             this.allowedShellCommands = shellCommands == null ? List.of() : List.copyOf(shellCommands);
+            return this;
+        }
+
+        /**
+         * S-7 (decision D1): opt-in platform schedule tools
+         * ({@code schedule_list/create/update/delete/toggle/runs}) for every flow agent.
+         * Default off — same conservative posture as the collaboration plugin itself, since
+         * a digital worker creating its own schedules is a side-effecting capability.
+         * When enabled, create/update/list/toggle are stamped with the worker's trusted
+         * collaboration route ({@code ScheduleRoute.worker(clientId, deviceId)}, S-4);
+         * the platform desktop default is never used. PRIMARY_CLI connections do not
+         * receive dispatched schedule tasks (backend {@code _find_local_worker_connection}
+         * only matches collaboration workers), so enabling this on PRIMARY_CLI is rejected
+         * at build time instead of creating schedules that can never be dispatched back.
+         */
+        public Builder enableScheduleTools() {
+            this.scheduleToolsEnabled = true;
             return this;
         }
 
@@ -1273,6 +1304,14 @@ public final class DigitalWorker {
             if (identityValidator == null) {
                 throw new IllegalStateException(
                         "Third-party identityValidator is required; SDK never self-registers a workerId");
+            }
+            if (scheduleToolsEnabled && role == WorkerRole.PRIMARY_CLI) {
+                // S-7 (D1): primary_cli participates in presence but never receives
+                // task.dispatch/schedule_task.dispatch (backend _find_local_worker_connection);
+                // schedules created here could not be routed back to this connection.
+                throw new IllegalStateException(
+                        "enableScheduleTools() requires a COLLABORATION_WORKER role; "
+                                + "primary_cli connections do not receive dispatched schedule tasks");
             }
             return new DigitalWorker(this);
         }

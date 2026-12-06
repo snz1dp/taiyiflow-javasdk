@@ -227,6 +227,39 @@ class DigitalWorkerAutoConfigurationTest {
                 });
     }
 
+    @Test
+    void scheduleToolsPropertyPropagatesToWorker(@TempDir Path workspace) {
+        // S-7 (D1): explicit opt-in reaches the worker builder.
+        runner(workspace)
+                .withPropertyValues("taiyiflow.worker.schedule-tools=true")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals(true, field(context.getBean(DigitalWorker.class), "scheduleToolsEnabled"));
+                });
+        // Counter-proof: default stays off.
+        runner(workspace)
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals(false, field(context.getBean(DigitalWorker.class), "scheduleToolsEnabled"));
+                });
+    }
+
+    @Test
+    void scheduleToolsOnPrimaryCliFailsContextStartup(@TempDir Path workspace) {
+        runner(workspace)
+                .withPropertyValues(
+                        "taiyiflow.worker.schedule-tools=true",
+                        "taiyiflow.worker.role=PRIMARY_CLI")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> assertTrue(context.getStartupFailure().getMessage()
+                        .contains("COLLABORATION_WORKER")));
+    }
+
     private static Object field(DigitalWorker worker, String name) throws Exception {
         java.lang.reflect.Field field = DigitalWorker.class.getDeclaredField(name);
         field.setAccessible(true);

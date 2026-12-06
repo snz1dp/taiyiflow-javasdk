@@ -304,6 +304,22 @@ class WorkerConfigLoaderTest {
     }
 
     @Test
+    void scheduleToolsBindFromYamlWithConservativeDefault(@TempDir Path directory) throws Exception {
+        // S-7 (D1): omitted tools.schedule keeps schedule tools off.
+        Path omitted = directory.resolve("omitted.yml");
+        Files.writeString(omitted, "base-url: http://localhost:8080\n");
+        assertFalse(new WorkerConfigLoader().load(omitted).tools().schedule().enabled());
+
+        Path configured = directory.resolve("configured.yml");
+        Files.writeString(configured, """
+                tools:
+                  schedule:
+                    enabled: true
+                """);
+        assertTrue(new WorkerConfigLoader().load(configured).tools().schedule().enabled());
+    }
+
+    @Test
     void principalCredentialSecretAndPrincipalIdBindFromYaml(@TempDir Path directory) throws Exception {
         Path configured = directory.resolve("configured.yml");
         Files.writeString(configured, """

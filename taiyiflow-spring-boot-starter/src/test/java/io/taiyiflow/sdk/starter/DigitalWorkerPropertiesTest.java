@@ -43,6 +43,7 @@ class DigitalWorkerPropertiesTest {
             assertNull(properties.getMaxSessionConcurrency());
             assertFalse(properties.isBuiltinTools());
             assertTrue(properties.getAllowedShellCommands().isEmpty());
+            assertFalse(properties.isScheduleTools());
             assertNull(properties.getShellCommandTimeout());
             assertNull(properties.getSubtaskMaxTasks());
             assertNull(properties.getSubtaskMaxParallelism());
@@ -78,6 +79,7 @@ class DigitalWorkerPropertiesTest {
                         "taiyiflow.worker.max-session-concurrency=2",
                         "taiyiflow.worker.builtin-tools=true",
                         "taiyiflow.worker.allowed-shell-commands=ls,pwd",
+                        "taiyiflow.worker.schedule-tools=true",
                         "taiyiflow.worker.shell-command-timeout=8s",
                         "taiyiflow.worker.subtask-max-tasks=10",
                         "taiyiflow.worker.subtask-max-parallelism=4",
@@ -109,6 +111,7 @@ class DigitalWorkerPropertiesTest {
                     assertEquals(2, properties.getMaxSessionConcurrency());
                     assertTrue(properties.isBuiltinTools());
                     assertEquals(List.of("ls", "pwd"), properties.getAllowedShellCommands());
+                    assertTrue(properties.isScheduleTools());
                     assertEquals(Duration.ofSeconds(8), properties.getShellCommandTimeout());
                     assertEquals(10, properties.getSubtaskMaxTasks());
                     assertEquals(4, properties.getSubtaskMaxParallelism());

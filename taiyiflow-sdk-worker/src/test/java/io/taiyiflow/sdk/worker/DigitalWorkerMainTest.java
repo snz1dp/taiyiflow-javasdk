@@ -193,6 +193,47 @@ class DigitalWorkerMainTest {
         }
     }
 
+    @Test
+    void scheduleToolsFlagPropagatesToWorker(@TempDir Path workspace) throws Exception {
+        WorkerConfig base = config(workspace, TestValidator.class.getName());
+        WorkerConfig.Tools tools = new WorkerConfig.Tools(false, List.of(), false, null, null,
+                null, null, new WorkerConfig.Schedule(true));
+        WorkerConfig configured = new WorkerConfig(
+                base.baseUrl(), base.auth(), base.identity(), base.workspace(), base.clientId(),
+                base.deviceId(), base.recoveryPolicy(), base.permissionPolicy(), base.approval(),
+                base.execution(), base.extensions(), base.stateDir(), base.outbox(), tools, base.request());
+        DigitalWorker worker = DigitalWorkerMain.build(configured, name -> "secret-value");
+        try {
+            assertEquals(true, field(worker, "scheduleToolsEnabled"));
+        } finally {
+            worker.stop();
+        }
+
+        // Counter-proof: omitted tools.schedule keeps the conservative default (off).
+        DigitalWorker defaults = DigitalWorkerMain.build(base, name -> "secret-value");
+        try {
+            assertEquals(false, field(defaults, "scheduleToolsEnabled"));
+        } finally {
+            defaults.stop();
+        }
+    }
+
+    @Test
+    void scheduleToolsOnPrimaryCliFailsFastFromConfig(@TempDir Path workspace) {
+        WorkerConfig base = config(workspace, TestValidator.class.getName());
+        WorkerConfig.Identity primary = new WorkerConfig.Identity(
+                "worker-1", "Test Worker", WorkerRole.PRIMARY_CLI, List.of("shell"));
+        WorkerConfig.Tools tools = new WorkerConfig.Tools(false, List.of(), false, null, null,
+                null, null, new WorkerConfig.Schedule(true));
+        WorkerConfig configured = new WorkerConfig(
+                base.baseUrl(), base.auth(), primary, base.workspace(), base.clientId(),
+                base.deviceId(), base.recoveryPolicy(), base.permissionPolicy(), base.approval(),
+                base.execution(), base.extensions(), base.stateDir(), base.outbox(), tools, base.request());
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> DigitalWorkerMain.build(configured, name -> "secret-value"));
+        assertTrue(error.getMessage().contains("COLLABORATION_WORKER"));
+    }
+
     private static Object field(DigitalWorker worker, String name) throws Exception {
         java.lang.reflect.Field field = DigitalWorker.class.getDeclaredField(name);
         field.setAccessible(true);

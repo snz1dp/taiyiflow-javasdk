@@ -29,6 +29,7 @@ public class DigitalWorkerProperties {
     private Integer maxSessionConcurrency;
     private boolean builtinTools;
     private List<String> allowedShellCommands = List.of();
+    private boolean scheduleTools;
     private Duration shellCommandTimeout;
     private Integer subtaskMaxTasks;
     private Integer subtaskMaxParallelism;
@@ -76,6 +77,9 @@ public class DigitalWorkerProperties {
     public void setBuiltinTools(boolean builtinTools) { this.builtinTools = builtinTools; }
     public List<String> getAllowedShellCommands() { return allowedShellCommands; }
     public void setAllowedShellCommands(List<String> allowedShellCommands) { this.allowedShellCommands = allowedShellCommands; }
+    /** S-7 (D1): opt-in platform schedule tools; default off, trusted worker route always stamped. */
+    public boolean isScheduleTools() { return scheduleTools; }
+    public void setScheduleTools(boolean scheduleTools) { this.scheduleTools = scheduleTools; }
     public Duration getShellCommandTimeout() { return shellCommandTimeout; }
     public void setShellCommandTimeout(Duration shellCommandTimeout) { this.shellCommandTimeout = shellCommandTimeout; }
     public Integer getSubtaskMaxTasks() { return subtaskMaxTasks; }

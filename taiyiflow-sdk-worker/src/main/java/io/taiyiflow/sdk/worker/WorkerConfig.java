@@ -34,7 +34,7 @@ public record WorkerConfig(
         execution = execution == null ? new Execution(null, null, null, null, null, null, null) : execution;
         extensions = extensions == null ? new Extensions(null, null, null, null, null, null, null) : extensions;
         outbox = outbox == null ? new Outbox(null, null, null, null) : outbox;
-        tools = tools == null ? new Tools(false, List.of(), false, null, null, null, null) : tools;
+        tools = tools == null ? new Tools(false, List.of(), false, null, null, null, null, null) : tools;
         request = request == null ? Request.defaults() : request;
         permission = permission == null ? new Permission(null, null, null) : permission;
     }
@@ -177,7 +177,7 @@ public record WorkerConfig(
     }
 
     public record Tools(boolean builtinTools, List<String> allowedShellCommands, boolean media,
-                        Browser browser, Skills skills, Shell shell, Subtask subtask) {
+                        Browser browser, Skills skills, Shell shell, Subtask subtask, Schedule schedule) {
         public Tools {
             allowedShellCommands = allowedShellCommands == null ? List.of() : List.copyOf(allowedShellCommands);
             browser = browser == null ? new Browser(null, null, null, null, null, null, null, null, null,
@@ -186,6 +186,13 @@ public record WorkerConfig(
                     true, null) : skills;
             shell = shell == null ? new Shell(null) : shell;
             subtask = subtask == null ? new Subtask(null, null, null) : subtask;
+            schedule = schedule == null ? new Schedule(false) : schedule;
+        }
+
+        /** Source-compatible constructor for callers predating tools.schedule. */
+        public Tools(boolean builtinTools, List<String> allowedShellCommands, boolean media,
+                     Browser browser, Skills skills, Shell shell, Subtask subtask) {
+            this(builtinTools, allowedShellCommands, media, browser, skills, shell, subtask, null);
         }
 
         /** Source-compatible constructor for callers predating tools.shell/tools.subtask. */
@@ -193,6 +200,15 @@ public record WorkerConfig(
                      Browser browser, Skills skills) {
             this(builtinTools, allowedShellCommands, media, browser, skills, null, null);
         }
+    }
+
+    /**
+     * Platform schedule tools (worker.yml {@code tools.schedule:}, S-7 decision D1).
+     * Default off: a digital worker creating its own schedules is a side-effecting capability,
+     * opted in explicitly like the collaboration plugin. When enabled the tools always carry
+     * the worker's trusted collaboration route (S-4); PRIMARY_CLI is rejected at build time.
+     */
+    public record Schedule(boolean enabled) {
     }
 
     /** Built-in shell tool settings (worker.yml {@code tools.shell:}). */

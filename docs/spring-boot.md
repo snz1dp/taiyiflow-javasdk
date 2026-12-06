@@ -188,6 +188,7 @@ taiyiflow:
     # max-session-concurrency: 3   # 可选；缺省跟随服务端 /config client_max_session_concurrency（0 阻止新对话）；失败回落见 request.fallback-session-concurrency
     builtin-tools: false           # Shell/File/Search 默认不注册
     allowed-shell-commands: []     # builtin-tools=true 时仍需精确白名单
+    schedule-tools: false          # S-7（D1）：平台定时工具显式 opt-in；启用即盖受信协同路由（S-4）；PRIMARY_CLI 启用启动即拒绝
     # shell-command-timeout: 30s   # 内置 shell 命令超时；缺省用插件默认 30s
     # subtask-max-tasks: 16        # run_subtask 本地单批上限
     # subtask-max-parallelism: 4   # 本地上限；服务端 max_parallelism_subtask 只收紧（0 禁用 run_subtask 供应）

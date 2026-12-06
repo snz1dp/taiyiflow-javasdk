@@ -77,6 +77,10 @@ public class DigitalWorkerAutoConfiguration {
         if (properties.isBuiltinTools()) {
             builder.enableBuiltinTools(properties.getAllowedShellCommands());
         }
+        // S-7 (D1): opt-in platform schedule tools with the worker's trusted route.
+        if (properties.isScheduleTools()) {
+            builder.enableScheduleTools();
+        }
         if (properties.getShellCommandTimeout() != null) {
             builder.shellCommandTimeout(properties.getShellCommandTimeout());
         }

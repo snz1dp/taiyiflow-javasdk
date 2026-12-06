@@ -58,6 +58,7 @@ worker.await();   // 常驻；SIGTERM 时 stop()
 | `drainTimeout(Duration)` | 30s | 停机排空 |
 | `requestTimeout(Duration)` | 30s | REST 超时 |
 | `enableBuiltinTools(List<String>)` | 关闭 | 注册 Shell/File/Search；Shell 使用精确命令白名单 |
+| `enableScheduleTools()` | 关闭 | S-7（D1）：显式 opt-in 平台定时工具 `schedule_list/create/update/delete/toggle/runs`；启用即为每个 flow agent 盖受信协同路由 `ScheduleRoute.worker(clientId, deviceId)`（S-4，绝不落桌面默认）；独立于 `enableBuiltinTools`（REST-only 无需沙盒）；`PRIMARY_CLI` 角色启用在 build() 拒绝（后端不向 primary_cli 派发调度任务） |
 | `shellCommandTimeout(Duration)` | 插件默认 30s | 内置 shell 命令超时 |
 | `subtaskMaxTasks(int)` | 16 | `run_subtask` 本地单批上限 |
 | `subtaskMaxParallelism(int)` | 4 | 本地上限；服务端 `max_parallelism_subtask` 只收紧（0 禁用 `run_subtask` 供应） |

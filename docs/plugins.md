@@ -210,6 +210,8 @@ BuiltinPlugins.registerSchedules(agent.getPluginManager(), agent.getRestClient()
 new ScheduleRoute("cli", clientId, deviceId, principalId);
 ```
 
+**DigitalWorker 装配（S-7，D1 已定案）**：数字员工默认**不**注册 schedule 工具（自建定时任务是有副作用能力，与协同插件同一保守口径）。显式开启：Builder `enableScheduleTools()`、worker.yml `tools.schedule.enabled: true` 或 starter `taiyiflow.worker.schedule-tools=true`。启用后 worker 自动为每个 flow agent 盖 `ScheduleRoute.worker(clientId, deviceId)` 受信路由，无需手工注册；开关独立于 `enableBuiltinTools`（REST-only 调度管理不需要 shell 沙盒）。`PRIMARY_CLI` 角色启用会在 build()/启动时拒绝——后端只向 collaboration_worker 连接派发 `schedule_task.dispatch`，primary_cli 上创建的调度派不回来。
+
 **通知/播报调度（S-14，随 PN-D 实施）**：`schedule_create/update` 支持 `action_kind=notice/voice_broadcast` + `notice_payload`。此类任务由**服务端**主体通知路由消费（`_route_to_principal_notice`），不派发到客户端执行：
 
 - `notice_payload` 必填 `text`；可选 `target_principal_id`（缺省发回来源主体）、`title`、`channel`（auto/desktop_ws/voice/inbox）、`intent`（info/reminder/task_result/ask/report）、`ttl_seconds`（1..31536000，缺省 86400）、`deliver_when_offline`（缺省 true）、`dedup_key`。未知键被丢弃，不静默持久化。

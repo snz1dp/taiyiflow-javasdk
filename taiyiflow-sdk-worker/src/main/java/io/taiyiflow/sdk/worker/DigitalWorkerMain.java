@@ -139,6 +139,9 @@ public final class DigitalWorkerMain {
                                        SecretProvider secrets) {
         WorkerConfig.Tools tools = config.tools();
         if (tools.builtinTools()) builder.enableBuiltinTools(tools.allowedShellCommands());
+        // S-7 (D1): opt-in platform schedule tools; the worker stamps its trusted
+        // collaboration route at registration (never the platform desktop default).
+        if (tools.schedule().enabled()) builder.enableScheduleTools();
         if (tools.shell().commandTimeout() != null) builder.shellCommandTimeout(tools.shell().commandTimeout());
         if (tools.subtask().timeout() != null) builder.subtaskTimeout(tools.subtask().timeout());
         if (tools.subtask().maxParallelism() != null) builder.subtaskMaxParallelism(tools.subtask().maxParallelism());
