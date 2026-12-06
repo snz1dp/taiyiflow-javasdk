@@ -165,6 +165,13 @@ public final class TaskExecutor {
                 execution.pendingStatus = null;
             }
             return execution.state;
+        } catch (TaskTimeoutException exception) {
+            // S-10: schedule task exceeded its client-side budget; report status=timeout
+            // (a cancel that raced the timeout still wins, matching the failure path).
+            if (execution.cancelRequested) {
+                return completeCancellation(execution);
+            }
+            return completeTimeout(execution, exception.getMessage(), exception.getDurationMs());
         } catch (Exception exception) {
             if (execution.cancelRequested) {
                 return completeCancellation(execution);
@@ -411,6 +418,9 @@ public final class TaskExecutor {
                 case "success" -> completeSuccess(execution, execution.pendingResult);
                 case "failed" -> completeFailure(execution, execution.pendingError);
                 case "cancelled" -> completeCancellation(execution);
+                // S-10: duration_ms is not persisted in the pending snapshot; the flush reports
+                // the timeout status with the stored message (duration_ms omitted when <= 0).
+                case "timeout" -> completeTimeout(execution, execution.pendingError, 0);
                 default -> { }
             }
         }
@@ -528,6 +538,31 @@ public final class TaskExecutor {
         }
     }
 
+    /**
+     * S-10: terminal outcome for a schedule task that exceeded its client-side timeout budget.
+     * Reports {@code status=timeout} via {@link TaskReporter#timeout}; a report failure leaves
+     * the execution REPORT_UNKNOWN with pendingStatus="timeout" for the connection.ready flush.
+     */
+    private TaskExecutionState completeTimeout(Execution execution, String message, long durationMs) {
+        synchronized (execution) {
+            if (execution.isTerminal() || execution.cancelRequested) {
+                return execution.state;
+            }
+            execution.pendingStatus = "timeout";
+            execution.pendingResult = null;
+            execution.pendingError = message;
+            try {
+                reporter.timeout(execution.task, message, durationMs);
+                execution.state = TaskExecutionState.TIMEOUT;
+                execution.pendingStatus = null;
+                execution.pendingError = null;
+            } catch (Exception reportError) {
+                execution.state = TaskExecutionState.REPORT_UNKNOWN;
+            }
+            return execution.state;
+        }
+    }
+
     private void evictTerminalIfNecessary() {
         while (executions.size() >= registryCapacity) {
             Execution oldest = executions.values().stream()
@@ -607,7 +642,7 @@ public final class TaskExecutor {
 
         private boolean isTerminal() {
             return state == TaskExecutionState.SUCCESS || state == TaskExecutionState.FAILED
-                    || state == TaskExecutionState.CANCELLED;
+                    || state == TaskExecutionState.CANCELLED || state == TaskExecutionState.TIMEOUT;
         }
     }
 }

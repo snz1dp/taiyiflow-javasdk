@@ -141,6 +141,22 @@ public class StreamEvent {
     }
 
     /**
+     * {@code message} event carrying {@code data.split_assistant_message=true}: the backend
+     * signals that the current assistant message segment is complete and a new one begins
+     * (mirrors backend {@code processing/process.py} split_data emission on event="message").
+     * Consumers use it to delimit assistant message segments — e.g. the schedule task summary
+     * takes the LAST completed segment. The flag is only meaningful on a {@code message} event;
+     * a missing/false/non-boolean value is not a split.
+     */
+    public boolean isSplitAssistantMessage() {
+        if (data == null || !isMessage()) {
+            return false;
+        }
+        JsonNode flag = data.get("split_assistant_message");
+        return flag != null && flag.isBoolean() && flag.asBoolean();
+    }
+
+    /**
      * {@code message} event with {@code data.name=agent_loop_network_freeze_requested}: the
      * server instance is draining (graceful shutdown) and freezes this run at a network
      * checkpoint. Unlike an error event it carries NO {@code error} field; the run stays

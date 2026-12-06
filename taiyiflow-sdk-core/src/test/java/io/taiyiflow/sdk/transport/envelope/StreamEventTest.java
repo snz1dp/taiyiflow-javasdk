@@ -157,6 +157,37 @@ class StreamEventTest {
     }
 
     @Test
+    void splitAssistantMessageMatchesBackendPayloadFieldByField() throws Exception {
+        // Backend processing/process.py emits event="message" with data.split_assistant_message=true
+        // (plus optional message_id/next_message_id/citation_refs/watermark) to delimit segments.
+        StreamEvent event = mapper.readValue(
+                "{\"event\":\"message\",\"data\":{\"split_assistant_message\":true,"
+                        + "\"message_id\":\"m-1\",\"next_message_id\":\"m-2\"}}",
+                StreamEvent.class);
+        assertTrue(event.isMessage());
+        assertTrue(event.isSplitAssistantMessage());
+        // A split is a segment delimiter, not a checkpoint/named event.
+        assertFalse(event.isCheckpointCreated());
+        assertFalse(event.isUserPauseCheckpoint());
+        assertFalse(event.isToolSuspendCheckpoint());
+        assertFalse(event.isNetworkFreezeRequested());
+    }
+
+    @Test
+    void splitAssistantMessageIsFalseForNonSplitForms() throws Exception {
+        // Missing flag, explicit false, non-boolean, and non-message events are all not splits.
+        assertFalse(mapper.readValue("{\"event\":\"message\",\"data\":{\"chunk\":\"hi\"}}",
+                StreamEvent.class).isSplitAssistantMessage());
+        assertFalse(mapper.readValue("{\"event\":\"message\",\"data\":{\"split_assistant_message\":false}}",
+                StreamEvent.class).isSplitAssistantMessage());
+        assertFalse(mapper.readValue("{\"event\":\"message\",\"data\":{\"split_assistant_message\":\"true\"}}",
+                StreamEvent.class).isSplitAssistantMessage());
+        assertFalse(mapper.readValue("{\"event\":\"custom\",\"data\":{\"split_assistant_message\":true}}",
+                StreamEvent.class).isSplitAssistantMessage());
+        assertFalse(new StreamEvent("message", null).isSplitAssistantMessage());
+    }
+
+    @Test
     void toolCallStatusEventExposesToolCallObject() throws Exception {
         StreamEvent event = mapper.readValue(
                 "{\"event\":\"message\",\"data\":{\"name\":\"tool_call_status\",\"run_id\":\"r-1\","

@@ -7,5 +7,7 @@ public enum TaskExecutionState {
     SUCCESS,
     FAILED,
     CANCELLED,
+    /** S-10: schedule task exceeded its client-side timeout budget; reported as status=timeout. */
+    TIMEOUT,
     REPORT_UNKNOWN
 }

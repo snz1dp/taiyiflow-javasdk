@@ -1600,6 +1600,35 @@ class AgentSessionTaskHandlerTest {
         return CollaborationPlugin.taskFromPayload(payload, "task");
     }
 
+    // ---- S-8/S-9/S-10/S-11: schedule tasks ----
+
+    /**
+     * Backend schedule_task.dispatch shape (services/schedule/router.py build_dispatch_payload):
+     * request_mode/timeout_seconds at the top level, extended fields (reasoning/model) under
+     * "metadata". taskType is "schedule" (set by taskFromPayload's taskType argument).
+     */
+    private CollaborationPlugin.TaskDispatch scheduleTask(String flowId, String requestMode,
+                                                          String prompt, ObjectNode metadata,
+                                                          Long timeoutSeconds) {
+        ObjectNode payload = mapper.createObjectNode()
+                .put("schedule_id", "sched-1")
+                .put("run_record_id", "run-rec-1")
+                .put("name", "每日报告")
+                .put("prompt", prompt)
+                .put("flow_id", flowId)
+                .put("session_id", "client-session");
+        if (requestMode != null) {
+            payload.put("request_mode", requestMode);
+        }
+        if (timeoutSeconds != null) {
+            payload.put("timeout_seconds", timeoutSeconds);
+        }
+        if (metadata != null) {
+            payload.set("metadata", metadata);
+        }
+        return CollaborationPlugin.taskFromPayload(payload, "schedule");
+    }
+
     @Test
     void todoTaskForwardsRequestModeAndReturnsResult() throws Exception {
         List<JsonNode> requests = new CopyOnWriteArrayList<>();
@@ -1706,6 +1735,259 @@ class AgentSessionTaskHandlerTest {
                     () -> handler.execute(todoTask("flow-1", "command"), progress -> { }));
             assertTrue(error.getMessage().contains("request_mode"));
             assertEquals(0, chatRequests.get());
+        }
+    }
+
+    // ---- S-8: schedule metadata.reasoning/model consumption ----
+
+    @Test
+    void scheduleTaskConsumesMetadataReasoningAndModel() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"done\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode metadata = mapper.createObjectNode()
+                    .put("reasoning", true)
+                    .put("model", "reasoning-model-x");
+            ObjectNode result = (ObjectNode) handler.execute(
+                    scheduleTask("flow-1", "agent", "生成报告", metadata, null), progress -> { });
+
+            assertEquals("done", result.required("text").asText());
+            assertEquals(1, requests.size());
+            // S-8: metadata.reasoning/model must reach the stream request, not be dropped.
+            assertTrue(requests.get(0).required("reasoning").asBoolean());
+            assertEquals("reasoning-model-x", requests.get(0).required("model").asText());
+        }
+    }
+
+    @Test
+    void scheduleTaskWithoutMetadataOmitsReasoningAndModel() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.execute(scheduleTask("flow-1", "agent", "生成报告", null, null), progress -> { });
+
+            assertEquals(1, requests.size());
+            // No metadata: reasoning/model stay absent so agent-level defaults apply.
+            assertTrue(requests.get(0).path("reasoning").isMissingNode()
+                    || requests.get(0).path("reasoning").isNull());
+            assertTrue(requests.get(0).path("model").isMissingNode()
+                    || requests.get(0).path("model").isNull());
+        }
+    }
+
+    // ---- S-9: schedule request_mode forwarding + command mode ----
+
+    @Test
+    void scheduleTaskForwardsRequestMode() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.execute(scheduleTask("flow-1", "plan", "规划任务", null, null), progress -> { });
+
+            assertEquals(1, requests.size());
+            assertEquals("plan", requests.get(0).required("request_type").asText());
+        }
+    }
+
+    @Test
+    void scheduleTaskWithInvalidRequestModeFailsFast() throws Exception {
+        AtomicInteger chatRequests = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            chatRequests.incrementAndGet();
+            respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            // "command" is handled by the command executor, not the model path; an unknown mode
+            // such as "bogus" must fail fast before any stream.
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> handler.execute(scheduleTask("flow-1", "bogus", "x", null, null),
+                            progress -> { }));
+            assertTrue(error.getMessage().contains("request_mode"));
+            assertEquals(0, chatRequests.get());
+        }
+    }
+
+    @Test
+    void scheduleCommandTaskRunsThroughExecutorWithoutModel() throws Exception {
+        AtomicInteger chatRequests = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            chatRequests.incrementAndGet();
+            respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        AtomicReference<String> executed = new AtomicReference<>();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.scheduleCommandExecutor(command -> {
+                executed.set(command);
+                return "command-output-line";
+            });
+            ObjectNode result = (ObjectNode) handler.execute(
+                    scheduleTask("flow-1", "command", "echo hello", null, null), progress -> { });
+
+            // S-9: the command runs directly (no model stream) and its output is the result text.
+            assertEquals("echo hello", executed.get());
+            assertEquals(0, chatRequests.get());
+            assertEquals("command-output-line", result.required("text").asText());
+            assertTrue(result.has("summary"));
+            assertTrue(result.has("duration_ms"));
+        }
+    }
+
+    @Test
+    void scheduleCommandTaskFailsWhenExecutorNotConfigured() throws Exception {
+        AtomicInteger chatRequests = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            chatRequests.incrementAndGet();
+            respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        // Default handler: no executor wired. A command task must fail explicitly (never silently
+        // sent to the model — the old S-9 side-effect risk).
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            IllegalStateException error = assertThrows(IllegalStateException.class,
+                    () -> handler.execute(scheduleTask("flow-1", "command", "echo hello", null, null),
+                            progress -> { }));
+            assertTrue(error.getMessage().contains("command-mode"));
+            assertEquals(0, chatRequests.get());
+        }
+    }
+
+    // ---- S-11: schedule summary + duration_ms ----
+
+    @Test
+    void scheduleResultCarriesSummaryAndDurationMs() throws Exception {
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"final answer\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(
+                    scheduleTask("flow-1", "agent", "x", null, null), progress -> { });
+
+            assertEquals("final answer", result.required("text").asText());
+            // No split event: the whole run is one segment, summary falls back to the full text.
+            assertEquals("final answer", result.required("summary").asText());
+            assertTrue(result.required("duration_ms").asLong() >= 0);
+        }
+    }
+
+    @Test
+    void scheduleSummaryTakesLastAssistantSegment() throws Exception {
+        // Two assistant segments delimited by split_assistant_message; the summary must be the
+        // LAST one (Electron 034d03c7 parity), thinking stripped, <= 100 chars.
+        String body = "event: message\ndata: {\"chunk\":\"first segment\",\"run_id\":\"run-1\"}\n\n"
+                + "event: message\ndata: {\"split_assistant_message\":true,\"message_id\":\"m-1\"}\n\n"
+                + "event: message\ndata: {\"chunk\":\"second segment\",\"run_id\":\"run-1\"}\n\n"
+                + "event: close\ndata: {\"run_finished\":true}\n\n";
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, body));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(
+                    scheduleTask("flow-1", "agent", "x", null, null), progress -> { });
+
+            // text keeps the full raw chunk accumulation (the historical result_payload.text
+            // contract feeding task_result notifications is unchanged — chunks concatenate as
+            // streamed); summary is only the LAST assistant segment delimited by the split.
+            assertEquals("first segmentsecond segment", result.required("text").asText());
+            assertEquals("second segment", result.required("summary").asText());
+        }
+    }
+
+    @Test
+    void scheduleSummaryStripsThinkingFromLastSegment() throws Exception {
+        // The last segment carries a think block; the summary must drop the reasoning and keep
+        // only the visible tail (CLI splitThinkingContent parity). Think tags are assembled from
+        // char constants so this source never embeds the literal control characters.
+        String thinkOpen = String.valueOf('\u003C') + "think" + String.valueOf('\u003E');
+        String thinkClose = String.valueOf('\u003C') + "/think" + String.valueOf('\u003E');
+        String body = "event: message\ndata: {\"chunk\":\"visible head\",\"run_id\":\"run-1\"}\n\n"
+                + "event: message\ndata: {\"split_assistant_message\":true}\n\n"
+                + "event: message\ndata: {\"chunk\":\"" + thinkOpen + "reasoning...thinking" + thinkClose
+                + "answer\",\"run_id\":\"run-1\"}\n\n"
+                + "event: close\ndata: {\"run_finished\":true}\n\n";
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, body));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(
+                    scheduleTask("flow-1", "agent", "x", null, null), progress -> { });
+
+            assertEquals("answer", result.required("summary").asText());
+        }
+    }
+
+    @Test
+    void scheduleSummaryTruncatesToHundredChars() throws Exception {
+        // A last segment longer than 100 characters is truncated to exactly 100.
+        String longSegment = "y".repeat(150);
+        String body = "event: message\ndata: {\"chunk\":\"" + longSegment + "\",\"run_id\":\"run-1\"}\n\n"
+                + "event: close\ndata: {\"run_finished\":true}\n\n";
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, body));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(
+                    scheduleTask("flow-1", "agent", "x", null, null), progress -> { });
+
+            String summary = result.required("summary").asText();
+            assertEquals(100, summary.length());
+            assertEquals("y".repeat(100), summary);
+        }
+    }
+
+    @Test
+    void nonScheduleTaskResultHasNoSummaryField() throws Exception {
+        // The summary/duration_ms additions are schedule-only; remote_task keeps the historical
+        // session_id/run_id/text shape (no summary field).
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(task("plain"), progress -> { });
+
+            assertEquals("ok", result.required("text").asText());
+            assertTrue(result.path("summary").isMissingNode());
+            assertTrue(result.path("duration_ms").isMissingNode());
         }
     }
 

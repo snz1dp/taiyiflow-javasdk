@@ -139,6 +139,22 @@ public final class PlatformTaskReporter implements TaskReporter {
         });
     }
 
+    @Override
+    public void timeout(CollaborationPlugin.TaskDispatch task, String error, long durationMs) throws Exception {
+        // S-10: schedule-only terminal status. Mirrors the backend server-route timeout report
+        // (services/schedule/executor.py: status=timeout + error_message + duration_ms). The local
+        // interrupt already happened in the handler; this report is the authoritative terminal.
+        String message = error == null || error.isBlank()
+                ? "Task execution timed out" : error;
+        ObjectNode report = MAPPER.createObjectNode()
+                .put("status", "timeout")
+                .put("error_message", message);
+        if (durationMs > 0) {
+            report.put("duration_ms", durationMs);
+        }
+        reportSchedule(task, "timeout", null, message, report);
+    }
+
     private void reportTask(CollaborationPlugin.TaskDispatch task, String status, ObjectNode result,
                             JsonNode progress, String detail) throws Exception {
         String taskId = requireTaskId(task);

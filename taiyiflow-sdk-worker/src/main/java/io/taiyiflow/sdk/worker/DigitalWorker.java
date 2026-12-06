@@ -14,6 +14,10 @@ import io.taiyiflow.sdk.core.subtask.SubtaskTask;
 import io.taiyiflow.sdk.hooks.PermissionHook;
 import io.taiyiflow.sdk.hooks.PermissionPolicy;
 import io.taiyiflow.sdk.plugins.BuiltinPlugins;
+import io.taiyiflow.sdk.plugins.shell.ShellPlugin;
+import io.taiyiflow.sdk.core.dispatch.ToolExecutionContext;
+import io.taiyiflow.sdk.transport.envelope.ToolCall;
+import io.taiyiflow.sdk.transport.envelope.ToolResult;
 import io.taiyiflow.sdk.transport.rest.ConfigClient;
 import io.taiyiflow.sdk.transport.rest.FileClient;
 import io.taiyiflow.sdk.transport.rest.MemoryClient;
@@ -147,6 +151,14 @@ public final class DigitalWorker {
         this.agentSessionTaskHandler = new AgentSessionTaskHandler(this::newAgent);
         if (builder.subtaskMcpResolver != null) {
             this.agentSessionTaskHandler.subtaskMcpResolver(builder.subtaskMcpResolver);
+        }
+        // S-9: wire the schedule command-mode executor only when builtin shell tools and a
+        // workspace are configured. The executor runs each command through a dedicated ShellPlugin
+        // instance (sandbox + command whitelist + dangerous-command guard, decision D3); without
+        // it a command-mode task fails explicitly via the handler's default rejecting executor.
+        ScheduleCommandExecutor commandExecutor = newScheduleCommandExecutor();
+        if (commandExecutor != null) {
+            this.agentSessionTaskHandler.scheduleCommandExecutor(commandExecutor);
         }
         // Default-flow fallback for dispatches missing payload flow_id. null keeps the
         // fail-fast behavior; USE_SERVER_DEFAULT_FLOW resolves /config default_flow_id at
@@ -645,6 +657,35 @@ public final class DigitalWorker {
 
     public List<Path> getInstructionDirectories() {
         return instructionDirectories;
+    }
+
+    /**
+     * S-9: builds the schedule command-mode executor backed by a dedicated ShellPlugin instance.
+     * Returns null when builtin shell tools or a workspace are not configured, leaving the
+     * handler's default rejecting executor in place (a command-mode task then fails explicitly
+     * instead of reaching the model). The ShellPlugin enforces the sandbox directory, command
+     * whitelist and dangerous-command guard (decision D3: reuse the existing shell boundary).
+     */
+    private ScheduleCommandExecutor newScheduleCommandExecutor() {
+        if (!builtinToolsEnabled || workspace == null) {
+            return null;
+        }
+        long timeoutSeconds = shellCommandTimeout != null
+                ? shellCommandTimeout.toSeconds() : ShellPlugin.defaultTimeoutSeconds();
+        ShellPlugin shell = new ShellPlugin(workspace, allowedShellCommands, timeoutSeconds);
+        return command -> {
+            ToolCall toolCall = new ToolCall("schedule-command", "shell",
+                    com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                            .objectNode().put("command", command));
+            ToolExecutionContext context = ToolExecutionContext.standalone("schedule-command");
+            ToolResult result = shell.execute(context, toolCall);
+            if (!result.isSuccess()) {
+                throw new IllegalStateException("schedule command failed: " + result.getError());
+            }
+            com.fasterxml.jackson.databind.JsonNode output = result.getResult() == null
+                    ? null : result.getResult().get("output");
+            return output == null ? "" : output.asText();
+        };
     }
 
     private TaiyiAgent newAgent(String flowId) {

@@ -22,4 +22,14 @@ public interface TaskReporter {
     default void cancelled(CollaborationPlugin.TaskDispatch task, String cancelRequestId) throws Exception {
         throw new UnsupportedOperationException("Task cancellation reporting is not supported");
     }
+
+    /**
+     * S-10: reports a schedule task that exceeded its client-side timeout budget as
+     * {@code status=timeout} (backend {@code ClientScheduleRunStatus.timeout}). Defaults to
+     * unsupported; PlatformTaskReporter implements it for schedule tasks. Non-schedule tasks
+     * never reach this path (the timeout budget is schedule-only).
+     */
+    default void timeout(CollaborationPlugin.TaskDispatch task, String error, long durationMs) throws Exception {
+        throw new UnsupportedOperationException("Task timeout reporting is not supported");
+    }
 }

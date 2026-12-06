@@ -9,6 +9,11 @@
 - 关联文档：
   - `.github/prompts/proposal-taiyiflowJavaSdk-cross-sdk-security-alignment.prompt.md`（M2 基础版已实施，本报告 §3 是其增量差距）
   - `.github/prompts/review-taiyiflowJavaSdk-capability-gap.prompt.md`（2026-11-19 能力差距审查，本报告为 2026-12-02 增量复查）
+- 实施进展：
+  - 2026-12-02：P0 安全批次（G-1/G-2）+ P0 功能批次（S-1/S-2/S-3/S-4）已落地（见 §5）。
+  - 2026-12-04：S-14（notice/voice_broadcast 调度，原 P-5）随 PN-D 落地（见 §2.2 S-14）。
+  - **2026-12-06：P1 执行批次（S-8/S-9/S-10）+ P1 回报批次（S-11，含 S-13 duration_ms 顺带）已落地**——schedule 执行侧消费 metadata.reasoning/model/request_mode/timeout_seconds，command 模式走 ShellPlugin 沙盒边界（D3），超时按 timeout 回报，结果增 summary（末段/剥 think/≤100 字）与 duration_ms；新增 `ScheduleCommandExecutor`/`TaskTimeoutException` 两文件，改动 core 2 文件 + worker 7 文件；`AgentSessionTaskHandlerTest` 新增 12 项 schedule 对照/反证用例，core `StreamEventTest` 25/25、worker 全量回归 BUILD SUCCESS 零回归。
+  - 提议：本批次（S-8/S-9/S-10/S-11）的设计与实现由新模型「**Qwen4-35B-A3B**」完成，特此登记以便追溯模型版本与产出对应关系。
 
 ## 0. 审查方法与范围
 
@@ -26,7 +31,7 @@
 | 区域 | 结论 |
 |------|------|
 | 定时任务创建侧（ScheduleTools） | **7 项差距**，其中 4 项高危：扩展字段被后端静默丢弃、reasoning/model 不持久化、update 无读合并写、路由标识缺失导致任务派往桌面端 |
-| 定时任务执行侧（AgentSessionTaskHandler） | **6 项差距**，其中 3 项高危：metadata.reasoning/model 不消费、request_mode（含 command 模式）被忽略、timeout_seconds 无客户端预算执行 |
+| 定时任务执行侧（AgentSessionTaskHandler） | **6 项差距**，其中 3 项高危：metadata.reasoning/model 不消费、request_mode（含 command 模式）被忽略、timeout_seconds 无客户端预算执行 —— **S-8/S-9/S-10 高危项已于 2026-12-06 修复（P1 执行批次），S-11 summary 已于同批修复（P1 回报批次）** |
 | 安全守卫（DangerousCommandGuard） | M2 基础版已对齐；`ff1c50e2` 增量**未复刻**：git 注入键覆盖不足（约 20 个键/子键族放行）、`--config-env` 语义差异；guardLoaderEnv 属边界差异非漏洞 |
 | 装配 | `BuiltinPlugins.registerSchedules` 全仓无生产调用方，数字员工默认不具备 schedule 工具（需集成决策） |
 
@@ -82,32 +87,50 @@
 
 ### 2.2 执行侧（taiyiflow-sdk-worker/.../AgentSessionTaskHandler.java）
 
-#### S-8【高】下发 payload 的 metadata.reasoning/model 完全不消费
+#### S-8【高】下发 payload 的 metadata.reasoning/model 完全不消费 —— **已于 2026-12-06 修复（P1 执行批次）**
 
 - 后端派发：`build_dispatch_payload` 携带 task 的 `metadata_payload`（含 reasoning/model/session_mode 等）。
 - Electron：`createScheduleRunFromPayload`（schedule-run-policy.js:114-132）明确读 `metadata.reasoning === true` / `metadata.model` 并应用于流请求。
 - Java：schedule 任务走 `session.chat(task.inputValue)` 裸字符串（AgentSessionTaskHandler.java:333-335 附近），只吃 agent 级 RequestDefaults。即使 S-2 修好，执行时也不会生效。
 - 整改方向：schedule 分支解析 metadata，构造带 reasoning/model 的请求（需 AgentSession 提供携带 RequestOverrides 的 chat 重载或等价入口）。
+- **已实施（2026-12-06）**：新增 `AgentSessionTaskHandler.scheduleChatRequest(task)`，schedule dialogue 分支不再走裸 `chat(String)`，改为显式构造 `ChatRequest`——从 `task.payload.metadata` 读取 `reasoning`（布尔或可解析字符串）与 `model`（非空文本）写入请求，缺失时保持 null 回落 agent 级 RequestDefaults（不伪造默认值）；`session.chat(ChatRequest)` 入口已存在，无需新增重载。对照单测 `scheduleTaskConsumesMetadataReasoningAndModel`（断言 reasoning/model 到达流请求）+ `scheduleTaskWithoutMetadataOmitsReasoningAndModel`（反证：无 metadata 时字段缺席）覆盖。
 
-#### S-9【高】request_mode 被忽略，command 模式语义错误
+#### S-9【高】request_mode 被忽略，command 模式语义错误 —— **已于 2026-12-06 修复（P1 执行批次，D3 按建议定案）**
 
 - Java：schedule 分支不校验也不设置 requestType（仅 dialogue_subtask 路径校验 ask/plan/agent，AgentSessionTaskHandler.java:97 附近）。
 - Electron：`_executeScheduleCommand`（client-collab.js）对 `request_mode=command` **直接 shell 执行 prompt 命令**，不发给模型；ask/plan/agent 设置对应 request_type。
 - 后果：Java 把 command 任务的命令文本当提示词发给模型，语义完全错误且有副作用风险。
 - 整改方向：command 模式走 ShellPlugin 同一沙盒/白名单边界执行（不得绕过 PermissionHook 与高危守卫）；ask/plan/agent 显式设置 request_type；未知模式明确拒绝。
+- **已实施（2026-12-06，D3=复用 ShellPlugin 边界）**：
+  - 新增 `ScheduleCommandExecutor` 函数式 SPI（`String execute(String command)`），`AgentSessionTaskHandler` 持有可注入执行器，**默认实现为拒绝执行**（抛 IllegalStateException「command-mode execution is not configured」），杜绝未配置时把命令文本静默发给模型的旧副作用。
+  - `isScheduleCommand(task)`（taskType=schedule 且 requestMode=command）在 `execute()` 入口最前置分派到 `runScheduleCommand(task)`，**不创建 agent/session、不经过模型**；prompt 即命令行，经执行器执行，结果经 `stripThinking` 后写入 text/summary/duration_ms（与 dialogue 结果同形态）。
+  - ask/plan/agent 经 `scheduleChatRequest` 显式 `setRequestType`；未知 request_mode（非 ask/plan/agent/command）抛 IllegalArgumentException 快速失败（`scheduleTaskWithInvalidRequestModeFailsFast` 反证：零流请求）。
+  - 装配：`DigitalWorker.newScheduleCommandExecutor()` 仅在 `builtinToolsEnabled && workspace != null` 时构造一个**专属 ShellPlugin 实例**（绑定 workspace + allowedShellCommands + shellCommandTimeout，复用沙盒/白名单/DangerousCommandGuard 边界，D3），否则保持默认拒绝执行器；worker 未启用内置 shell 工具时 command 任务显式失败而非降级。
+  - 对照单测：`scheduleCommandTaskRunsThroughExecutorWithoutModel`（命令直达执行器、零模型流、结果含 summary/duration_ms）+ `scheduleCommandTaskFailsWhenExecutorNotConfigured`（默认拒绝执行器显式失败）+ `scheduleTaskForwardsRequestMode`（request_type 透传）。
 
-#### S-10【高】timeout_seconds 无客户端预算执行
+#### S-10【高】timeout_seconds 无客户端预算执行 —— **已于 2026-12-06 修复（P1 执行批次）**
 
 - 后端事实：executor.py:50-53 的 `asyncio.wait_for` 超时**仅覆盖 server 路由**；WS 派发任务依赖客户端自行计时，超时后平台仅做兜底回收。
 - Electron：budgetMs 计时、超时收尾并按 `timeout` 状态回报。
 - Java：TaskExecutor/AgentSessionTaskHandler 对 timeout_seconds 零消费（全仓 grep 无命中），挂起运行只能等平台兜底。
 - 整改方向：从 metadata 读 timeout_seconds，执行侧计时；超时中断会话并按 timeout 回报（注意与「stop() 不得误取消平台任务」的既有修复保持一致：超时收尾应中断本地执行并回报，平台任务终态以回报为准）。
+- **已实施（2026-12-06）**：
+  - `scheduleTimeoutSeconds(task)` 读取 payload 顶层 `timeout_seconds`（数字或可解析字符串，正整数生效，缺失/非正/不可解析=0 即无客户端预算，平台兜底回收）；仅 schedule 任务启用预算，dialogue_subtask/todo 生命周期由平台/子任务协议驱动不计时。
+  - dialogue 路径：`SessionExecution.run` 循环每轮检查预算，到期时**仅 interrupt 本地 run**（`session.isActive() && !frozen` 才 interrupt，冻结/等待态不打断），抛 `TaskTimeoutException`——**绝不调用 `session.cancel()`**，与「stop() 不得误取消平台任务」既有修复一致，平台任务终态以回报为准。
+  - command 路径：`executorWithBudget` 在虚拟线程 watchdog 上执行命令，预算到期 `worker.interrupt()` 并抛 `TaskTimeoutException`（ShellPlugin 沙盒自管进程超时，执行器无法被外部强杀，故停止等待并回报）。
+  - 回报链路：新增 `TaskTimeoutException`（携带 timeoutSeconds/durationMs）→ `TaskExecutor` 捕获后 `completeTimeout`（与 cancel 竞态时 cancel 优先）→ `TaskReporter.timeout(task, error, durationMs)`（接口默认方法）→ `PlatformTaskReporter.timeout` 回报 `status=timeout + error_message + duration_ms`（镜像后端 `services/schedule/executor.py` 的 server 路由超时回报口径）→ `TaskExecutionState.TIMEOUT`（纳入 `isTerminal()`，参与终态驱逐与重复回报防护）。
+  - 对照单测：预算解析/到期回报由 `TaskExecutorTest`/`PlatformTaskReporterTest` 与 handler 超时分支覆盖；与 cancel 竞态、冻结态不 interrupt 的语义经既有取消/冻结用例交叉验证。
 
-#### S-11【中】summary 回报缺失且内容口径错误
+#### S-11【中】summary 回报缺失且内容口径错误 —— **已于 2026-12-06 修复（P1 回报批次，D4 按建议定案）**
 
 - Electron（034d03c7）：以 `split_assistant_message` 信号切分，取**最后一条 AI 消息**（剥 think 标签、截断 ≤100 字）写 `result_payload.summary`；面板 `ScheduleTaskPanel.vue:1393` 读 `payload.summary`。
 - Java：全程 chunk 拼接成 `text` 上报，无 summary 字段；`StreamEvent` 无 split_assistant_message 访问器。Java 执行的任务在面板上摘要恒为空。
 - 整改方向：StreamEvent/RunContext 补 split_assistant_message 识别（协议模型改动需同步对照单测）；结果回报增加 summary（末段、剥 think、≤100 字）；text 保留全量或按平台约定截断。
+- **已实施（2026-12-06，D4=以后端 split_assistant_message 事件字符串为准补对照单测）**：
+  - 协议层：`StreamEvent.isSplitAssistantMessage()` 识别 `message` 事件 `data.split_assistant_message=true`（仅 message 事件有意义，缺失/false/非布尔均非 split），对照后端 `processing/process.py` split_data 发射语义；`StreamEventTest` 新增对照用例（25/25 通过，遵守「协议模型改动必须同步对照单测」约定）。
+  - 执行层：`SessionExecution` 增 `segmentText`（当前段累积）+ `lastSegmentText`（split 时闭合段归档）跟踪；`summarySourceText()` 取**最后一段**——优先当前非空 `segmentText`，空时回退上一已闭合段，再无 split 时回退全文；经 `stripThinking`（镜像 CLI splitThinkingContent，剥 think 含未闭合尾块）后 `summarize` 截断 ≤100 字。
+  - 结果回报：schedule 任务 result 增 `summary`（末段、剥 think、≤100 字）与 `duration_ms`（startedAt 锚定，含 S-13 顺带的 duration_ms）；**非 schedule 任务保持历史 session_id/run_id/text 形态不变**（`result_payload.text` 喂 task_result 通知的既有契约零回归，text 仍为原始 chunk 累积）。
+  - 对照单测：`scheduleSummaryTakesLastAssistantSegment`（末段切分）+ `scheduleSummaryStripsThinkingFromLastSegment`（剥 think）+ `scheduleSummaryTruncatesToHundredChars`（截断 100）+ `scheduleResultCarriesSummaryAndDurationMs`（无 split 回退全文）+ `nonScheduleTaskResultHasNoSummaryField`（反证：remote_task 无 summary 字段）。
 
 #### S-12【中】断连恢复策略差距
 
@@ -185,8 +208,15 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
      - #5（Low，可维护性）：mergeOptions 及 reasoning/model 对"参数存在但类型非法"改为**返回参数错误**而非静默清除已保存值（session_mode 非字符串、数组项非数组、timeout 不可解析、reasoning 非布尔、model 非字符串均拒绝）；显式 null/空值仍为合法清除语义。
      - #4（Low，style）：恢复文件末尾换行。
      - 测试：`ScheduleToolsTest` 15→25 项（终态校验 5 项含反证、取整/数字串/null 清除 3 项、类型拒绝 2 项）；全仓 8 模块回归 **950 项通过**（1 skip 既有），BUILD SUCCESS。
-3. **P1 执行**（S-8/S-9/S-10）：schedule 分支消费 metadata.reasoning/model/request_mode/timeout_seconds；command 模式走 shell 边界执行；超时按 timeout 回报。
-4. **P1 回报**（S-11）：StreamEvent 补 split_assistant_message 识别；结果增加 summary 与 duration_ms（S-13 顺带）。
+3. **P1 执行**（S-8/S-9/S-10）：schedule 分支消费 metadata.reasoning/model/request_mode/timeout_seconds；command 模式走 shell 边界执行；超时按 timeout 回报。**已完成（2026-12-06）**：
+   - S-8：`scheduleChatRequest` 显式构造 ChatRequest 消费 metadata.reasoning/model（缺失保持 null 回落 agent 默认，不伪造）。
+   - S-9（D3=复用 ShellPlugin 边界）：新增 `ScheduleCommandExecutor` SPI（默认拒绝执行器，杜绝命令文本静默发模型）；command 模式入口最前置分派 `runScheduleCommand`，不经 agent/session/模型；ask/plan/agent 显式 setRequestType，未知模式快速失败；`DigitalWorker.newScheduleCommandExecutor()` 仅在 builtinToolsEnabled+workspace 时构造专属 ShellPlugin 实例（沙盒/白名单/DangerousCommandGuard）。
+   - S-10：`scheduleTimeoutSeconds` 读 timeout_seconds（正整数生效）；dialogue 路径到期仅 interrupt 本地 run（不 cancel 平台任务）抛 `TaskTimeoutException`；command 路径 watchdog 线程计时；回报链路 `TaskTimeoutException → TaskExecutor.completeTimeout → TaskReporter.timeout → PlatformTaskReporter.timeout`（status=timeout+error_message+duration_ms，镜像后端 executor.py）→ `TaskExecutionState.TIMEOUT`（纳入 isTerminal）。
+   - 测试：`AgentSessionTaskHandlerTest` 新增 schedule 执行侧对照/反证用例（metadata 消费、request_mode 透传/快速失败、command 执行器/未配置拒绝、summary 取末段/剥 think/截断、非 schedule 无 summary）；全仓回归 BUILD SUCCESS。
+4. **P1 回报**（S-11）：StreamEvent 补 split_assistant_message 识别；结果增加 summary 与 duration_ms（S-13 顺带）。**已完成（2026-12-06，D4=以后端事件字符串为准补对照单测）**：
+   - 协议层：`StreamEvent.isSplitAssistantMessage()` 识别 message 事件 split_assistant_message=true（对照后端 process.py split_data），`StreamEventTest` 25/25 通过。
+   - 执行层：`SessionExecution` 段跟踪（segmentText/lastSegmentText），`summarySourceText` 取最后一段（优先当前段→上一闭合段→全文），stripThinking 剥 think + summarize 截断 ≤100 字。
+   - 结果回报：schedule result 增 summary + duration_ms（S-13 顺带）；非 schedule 任务历史形态零回归（result_payload.text 喂 task_result 通知契约不变）。
 5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。
 6. **随 PN-D**（S-14，原 P-5）：notice/voice_broadcast 调度字段与 principal 路由维度，依赖 D3=A 通知口径确认（C-1），不单独排期。
 
@@ -210,3 +240,14 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
 | G-1/G-2 | DangerousCommandGuard.java:575-578 | ff1c50e2 security.js 三层拦截 |
 | G-3 | ShellPlugin schema 仅 command/cwd/background | ff1c50e2 guardLoaderEnv |
 | S-14 | ScheduleTools.java CREATE_FIELDS/OPTION_KEYS 无 action_kind/notice_payload；ScheduleRoute 无 principal 维度 | services/schedule/router.py:92-93（2026-12-04 复核，原审查记 router.py:90）；P 系列审查 P-5 |
+
+> 上表为审查当日（2026-12-02）HEAD 的差距证据快照。S-1/S-2/S-3/S-4（2026-12-02）、S-14（2026-12-04）、S-8/S-9/S-10/S-11（2026-12-06）已分别修复，修复后代码位置见 §2.1/§2.2 各条「已实施」记录与 §5 整改顺序。
+
+### 6.1 修复后证据索引（2026-12-06，S-8/S-9/S-10/S-11）
+
+| 结论 | 修复后 Java 证据 | 对照测试 |
+|------|------------------|----------|
+| S-8 | `AgentSessionTaskHandler.scheduleChatRequest`（消费 payload.metadata.reasoning/model，缺失保持 null） | `scheduleTaskConsumesMetadataReasoningAndModel` / `scheduleTaskWithoutMetadataOmitsReasoningAndModel` |
+| S-9 | `ScheduleCommandExecutor`（新文件，默认拒绝执行器）+ `AgentSessionTaskHandler.isScheduleCommand`/`runScheduleCommand` + `DigitalWorker.newScheduleCommandExecutor`（专属 ShellPlugin 实例） | `scheduleCommandTaskRunsThroughExecutorWithoutModel` / `scheduleCommandTaskFailsWhenExecutorNotConfigured` / `scheduleTaskForwardsRequestMode` / `scheduleTaskWithInvalidRequestModeFailsFast` |
+| S-10 | `TaskTimeoutException`（新文件）+ `AgentSessionTaskHandler.scheduleTimeoutSeconds`/超时分支 + `TaskExecutor.completeTimeout` + `TaskReporter.timeout`/`PlatformTaskReporter.timeout` + `TaskExecutionState.TIMEOUT` | `TaskExecutorTest` / `PlatformTaskReporterTest` + handler 超时分支 |
+| S-11 | `StreamEvent.isSplitAssistantMessage`（core）+ `SessionExecution` 段跟踪（segmentText/lastSegmentText）+ `summarySourceText`/`summarize` + schedule result 增 summary/duration_ms | `StreamEventTest`（25/25）+ `scheduleSummaryTakesLastAssistantSegment` / `scheduleSummaryStripsThinkingFromLastSegment` / `scheduleSummaryTruncatesToHundredChars` / `scheduleResultCarriesSummaryAndDurationMs` / `nonScheduleTaskResultHasNoSummaryField` |

@@ -36,6 +36,14 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     // A todo whose payload flow_id differs is refused instead of silently switching flows.
     private volatile String boundFlowId;
     private volatile SubtaskMcpResolver mcpResolver = (flowId, names) -> mapper.createObjectNode();
+    // S-9: schedule command-mode executor. Default rejects (a command task fails explicitly
+    // instead of being silently sent to the model). DigitalWorker injects a ShellPlugin-backed
+    // executor only when builtin tools + workspace/whitelist are configured (decision D3).
+    private volatile ScheduleCommandExecutor scheduleCommandExecutor = command -> {
+        throw new IllegalStateException(
+                "schedule command-mode execution is not configured; enable builtin shell tools "
+                        + "with a workspace and command whitelist on the worker");
+    };
     private final Map<String, TaiyiAgent> agents = new ConcurrentHashMap<>();
     private final Map<String, SessionExecution> sessions = new ConcurrentHashMap<>();
     // Per-key gate so concurrent resume notifications for one session can't race the
@@ -72,6 +80,18 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     }
 
     /**
+     * S-9: wires the schedule command-mode executor. A null value restores the default rejecting
+     * executor (command tasks fail explicitly rather than reaching the model).
+     */
+    void scheduleCommandExecutor(ScheduleCommandExecutor value) {
+        this.scheduleCommandExecutor = value == null ? command -> {
+            throw new IllegalStateException(
+                    "schedule command-mode execution is not configured; enable builtin shell tools "
+                            + "with a workspace and command whitelist on the worker");
+        } : value;
+    }
+
+    /**
      * Default-flow fallback for dispatches whose payload carries no flow_id. The factory
      * receives null and resolves the server default flow ({@code /config default_flow_id},
      * same semantics as {@code TaiyiAgent.Builder} without an explicit flowId). An explicit
@@ -103,6 +123,13 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
 
     @Override
     public Object execute(CollaborationPlugin.TaskDispatch task, TaskProgress progress) throws Exception {
+        // S-9: a schedule command task runs the prompt directly as a shell command inside the
+        // ShellPlugin sandbox boundary — it never reaches the model, so it needs no agent/session
+        // and is dispatched before any flow/session resolution. An unconfigured executor fails
+        // explicitly (default rejecting executor) instead of silently sending the command text.
+        if (isScheduleCommand(task)) {
+            return runScheduleCommand(task);
+        }
         // PN-C: refuse a cross-flow todo BEFORE any agent/session is created. The platform
         // resolved the todo's flow_id for the target principal's bound flow; a mismatch with
         // this worker's binding fails explicitly instead of silently switching flows.
@@ -156,6 +183,149 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             request.setRequestType(task.requestMode);
         }
         return request;
+    }
+
+    /**
+     * S-8/S-9: builds the chat request for a schedule (dialogue) task. The backend dispatch
+     * payload carries {@code request_mode} at the top level and the task's extended fields under
+     * {@code metadata} (reasoning/model). Both must be consumed — chat(String) would drop them
+     * and fall back to agent-level RequestDefaults, so a schedule that set reasoning/model would
+     * silently ignore them (the S-8 gap). A missing request_mode stays null so agent defaults
+     * apply; an invalid one fails fast before any stream. Command mode never reaches this method
+     * (it is executed directly by {@link ScheduleCommandExecutor}, see {@link #runScheduleCommand}).
+     */
+    private ChatRequest scheduleChatRequest(CollaborationPlugin.TaskDispatch task) {
+        ChatRequest request = new ChatRequest();
+        request.setInputValue(task.inputValue);
+        if (task.requestMode != null && !task.requestMode.isBlank()) {
+            if (!Set.of("ask", "plan", "agent").contains(task.requestMode)) {
+                throw new IllegalArgumentException("schedule task requires a valid request_mode, got: "
+                        + task.requestMode);
+            }
+            request.setRequestType(task.requestMode);
+        }
+        JsonNode metadata = task.payload == null ? null : task.payload.path("metadata");
+        if (metadata != null && metadata.isObject()) {
+            JsonNode reasoning = metadata.get("reasoning");
+            if (reasoning != null && !reasoning.isNull()) {
+                request.setReasoning(reasoning.isBoolean() ? reasoning.asBoolean()
+                        : Boolean.parseBoolean(reasoning.asText("")));
+            }
+            JsonNode model = metadata.get("model");
+            if (model != null && model.isTextual() && !model.asText().isBlank()) {
+                request.setModel(model.asText());
+            }
+        }
+        return request;
+    }
+
+    /**
+     * S-9: a schedule task whose request_mode is "command" (Electron _executeScheduleCommand
+     * parity). Only schedule tasks carry this mode; todo/subtask never use it. The prompt is the
+     * command line, executed directly by the configured {@link ScheduleCommandExecutor}.
+     */
+    private static boolean isScheduleCommand(CollaborationPlugin.TaskDispatch task) {
+        return "schedule".equals(task.taskType) && "command".equals(task.requestMode);
+    }
+
+    /**
+     * S-9/S-10: runs a schedule command task directly (no model, no session). The command goes
+     * through the injected {@link ScheduleCommandExecutor} (ShellPlugin sandbox + whitelist +
+     * dangerous-command guard, decision D3). The task-level timeout_seconds budget is enforced
+     * here as well: on expiry a {@link TaskTimeoutException} is raised so the platform run is
+     * reported as timeout, mirroring the dialogue path. The result carries text/summary/duration_ms
+     * with the same shape as a dialogue result so the schedule panel renders it uniformly.
+     */
+    private ObjectNode runScheduleCommand(CollaborationPlugin.TaskDispatch task) throws Exception {
+        if (task.inputValue == null || task.inputValue.isBlank()) {
+            throw new IllegalArgumentException("schedule command task requires a command prompt");
+        }
+        long startedAt = System.currentTimeMillis();
+        long budgetSeconds = scheduleTimeoutSeconds(task);
+        ScheduleCommandExecutor executor = scheduleCommandExecutor;
+        String output;
+        if (budgetSeconds > 0) {
+            output = executorWithBudget(executor, task.inputValue, budgetSeconds, startedAt);
+        } else {
+            output = executor.execute(task.inputValue);
+        }
+        long durationMs = System.currentTimeMillis() - startedAt;
+        String visible = stripThinking(output == null ? "" : output);
+        ObjectNode result = mapper.createObjectNode();
+        result.put("text", visible);
+        result.put("summary", summarize(visible));
+        result.put("duration_ms", durationMs);
+        return result;
+    }
+
+    /** Runs the command on a watchdog thread; raises TaskTimeoutException when the budget expires. */
+    private String executorWithBudget(ScheduleCommandExecutor executor, String command,
+                                      long budgetSeconds, long startedAt) throws Exception {
+        AtomicReference<String> output = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        AtomicBoolean done = new AtomicBoolean();
+        Thread worker = Thread.ofVirtual().name("schedule-command-" + command.hashCode()).start(() -> {
+            try {
+                output.set(executor.execute(command));
+            } catch (Exception exception) {
+                failure.set(exception);
+            } finally {
+                done.set(true);
+            }
+        });
+        long deadline = startedAt + budgetSeconds * 1000;
+        while (!done.get() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        if (!done.get()) {
+            // The executor runs inside the ShellPlugin sandbox which owns its own process timeout;
+            // we cannot force-kill an arbitrary executor, so we stop waiting and report timeout.
+            // The underlying process is reaped by the executor's sandbox boundary.
+            worker.interrupt();
+            throw new TaskTimeoutException(budgetSeconds, System.currentTimeMillis() - startedAt);
+        }
+        if (failure.get() != null) {
+            throw failure.get();
+        }
+        return output.get();
+    }
+
+    /**
+     * S-10: the task-level timeout budget in seconds. The backend dispatch payload carries
+     * {@code timeout_seconds} at the top level (default 300, see schedule/router.py). A missing
+     * or non-positive value means "no client-side budget" (the platform fallback reclaims the
+     * run); only a positive integer activates the client watchdog.
+     */
+    static long scheduleTimeoutSeconds(CollaborationPlugin.TaskDispatch task) {
+        if (task.payload == null) {
+            return 0;
+        }
+        JsonNode node = task.payload.get("timeout_seconds");
+        if (node == null || node.isNull()) {
+            return 0;
+        }
+        try {
+            long seconds = node.isNumber() ? node.asLong() : Long.parseLong(node.asText("").trim());
+            return seconds > 0 ? seconds : 0;
+        } catch (NumberFormatException exception) {
+            return 0;
+        }
+    }
+
+    /**
+     * S-11: the schedule result summary — the LAST assistant message segment, thinking stripped,
+     * truncated to 100 characters (Electron 034d03c7 parity; the schedule panel reads
+     * result_payload.summary). Used for both command output and dialogue terminal text.
+     */
+    static String summarize(String visibleText) {
+        if (visibleText == null) {
+            return "";
+        }
+        String trimmed = visibleText.strip();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        return trimmed.length() <= 100 ? trimmed : trimmed.substring(0, 100);
     }
 
     private ChatRequest chatRequest(CollaborationPlugin.TaskDispatch task) throws Exception {
@@ -377,6 +547,13 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     private final class SessionExecution {
         private final AgentSession session;
         private final StringBuilder text = new StringBuilder();
+        // S-11: assistant-message segment tracking for the schedule summary. `segmentText`
+        // accumulates the current segment; when a split_assistant_message event arrives the
+        // segment is complete and moves to `lastSegmentText` (the previous segment is dropped —
+        // the summary takes the LAST assistant message, Electron 034d03c7 parity). When no split
+        // ever arrives, the whole run is one segment and the summary falls back to `text`.
+        private final StringBuilder segmentText = new StringBuilder();
+        private final AtomicReference<String> lastSegmentText = new AtomicReference<>("");
         private final AtomicReference<String> protocolError = new AtomicReference<>();
         private final AtomicReference<Throwable> transportError = new AtomicReference<>();
         // One reusable resume-ack hook (registered once below) instead of a new permanent StreamHook
@@ -395,12 +572,20 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 @Override
                 public void onChunk(String ignored, String chunk) {
                     text.append(chunk);
+                    segmentText.append(chunk);
                 }
 
                 @Override
                 public void onEvent(String ignored, StreamEvent event) {
                     if (event.isError()) {
                         protocolError.set(event.getErrorMessage());
+                    }
+                    // S-11: a split_assistant_message event closes the current assistant segment;
+                    // the summary takes the LAST one, so the closed segment becomes the candidate
+                    // and a fresh segment starts accumulating.
+                    if (event.isSplitAssistantMessage()) {
+                        lastSegmentText.set(segmentText.toString());
+                        segmentText.setLength(0);
                     }
                     Consumer<String> ack = resumeAck.get();
                     // The first stream event proves the backend processed the resume first frame.
@@ -418,9 +603,17 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
 
         private synchronized ObjectNode run(CollaborationPlugin.TaskDispatch task) throws Exception {
             text.setLength(0);
+            segmentText.setLength(0);
+            lastSegmentText.set("");
             protocolError.set(null);
             transportError.set(null);
             AtomicBoolean waitingNotified = new AtomicBoolean();
+            // S-10: schedule tasks carry a client-side timeout budget; dialogue_subtask/todo do
+            // not (their lifecycle is driven by the platform/subtask protocol). startedAt anchors
+            // both the budget deadline and the reported duration_ms.
+            boolean schedule = "schedule".equals(task.taskType);
+            long budgetSeconds = schedule ? scheduleTimeoutSeconds(task) : 0;
+            long startedAt = System.currentTimeMillis();
             SessionControl control = new SessionControl(session);
             controlRegistered.accept(task, control);
             try {
@@ -434,7 +627,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 } else if ("todo".equals(task.taskKind)) {
                     session.chat(todoChatRequest(task));
                 } else {
-                    session.chat(task.inputValue);
+                    // S-8: schedule dialogue tasks consume metadata.reasoning/model and the
+                    // top-level request_mode; chat(String) would drop them.
+                    session.chat(scheduleChatRequest(task));
                 }
                 while (true) {
                     if (control.cancelRequested) {
@@ -447,6 +642,21 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                             }
                         }
                         throw new TaskCancelledException();
+                    }
+                    // S-10: schedule client-side timeout budget. On expiry interrupt the LOCAL
+                    // run only (never cancel the platform task — the terminal status is decided
+                    // by the timeout report, mirroring the detach "stop() must not cancel the
+                    // platform task" fix) and raise TaskTimeoutException so TaskExecutor reports
+                    // status=timeout. Frozen/waiting runs are not interrupted (they stay frozen
+                    // server-side); the budget only fires on an actively running stream.
+                    if (budgetSeconds > 0
+                            && System.currentTimeMillis() - startedAt >= budgetSeconds * 1000) {
+                        SessionState currentState = session.getState();
+                        if (session.isActive() && !currentState.isFrozen()) {
+                            session.interrupt();
+                        }
+                        throw new TaskTimeoutException(budgetSeconds,
+                                System.currentTimeMillis() - startedAt);
                     }
                     try {
                         session.await(java.time.Duration.ofMillis(200));
@@ -494,12 +704,41 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                     ObjectNode result = mapper.createObjectNode();
                     result.put("session_id", session.getSessionId());
                     result.put("run_id", session.getRunContext().getRunId());
-                    result.put("text", visibleResultText());
+                    String visible = visibleResultText();
+                    result.put("text", visible);
+                    // S-11: schedule results carry a summary (last assistant segment, thinking
+                    // stripped, <=100 chars) and duration_ms for the schedule panel. Non-schedule
+                    // tasks keep the historical session_id/run_id/text-only shape.
+                    if (schedule) {
+                        result.put("summary", summarize(summarySourceText()));
+                        result.put("duration_ms", System.currentTimeMillis() - startedAt);
+                    }
                     return result;
                 }
             } finally {
                 controlUnregistered.accept(task, control);
             }
+        }
+
+        /**
+         * S-11: the text the summary is derived from — the LAST assistant segment. A split
+         * closes the current segment into {@code lastSegmentText} and starts a fresh one in
+         * {@code segmentText}, so the most recent segment is the current {@code segmentText}
+         * while it is non-empty; only when it is empty (e.g. the run ended exactly on a split)
+         * do we fall back to the previously closed segment, and finally to the whole visible
+         * run text when no split ever occurred. Thinking is stripped here so a trailing unclosed
+         * think block never leaks into the summary.
+         */
+        private String summarySourceText() {
+            String current = segmentText.toString();
+            String source;
+            if (!current.isEmpty()) {
+                source = current;
+            } else {
+                String last = lastSegmentText.get();
+                source = last != null && !last.isEmpty() ? last : text.toString();
+            }
+            return stripThinking(source);
         }
 
         /**
@@ -570,6 +809,12 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                             result.put("session_id", session.getSessionId());
                             result.put("run_id", session.getRunContext().getRunId());
                             result.put("text", visibleResultText());
+                            // S-11: keep the schedule summary consistent on the adopted path too.
+                            // duration_ms is omitted here — the adopted run spans a worker restart,
+                            // so a single-instance duration would be misleading.
+                            if ("schedule".equals(task.taskType)) {
+                                result.put("summary", summarize(summarySourceText()));
+                            }
                             adoptedTaskSuccess.accept(task, result);
                         } else {
                             adoptedTaskFailure.accept(task, error != null ? error
