@@ -3,7 +3,7 @@
 - 日期：2026-12-05
 - 环境：本机融合网关（`http://localhost/taiyi/composer` 用户通道 / `http://localhost/taiyi/backend` 服务通道），禁止直连后端
 - 被验对象：PN-C SDK 侧实施（能力串 `task.todo.v1, coordination.v1`、`isAgentSessionTask` todo 分支、`todoChatRequest` 显式透传 `request_mode`、`boundFlowId` 跨 flow 守卫、`TaskDispatch` 观察字段）
-- 结论：**22/22 PASS（A/B 两轮 × 11 项），SDK 零改动零缺陷**；发现并登记 1 个**后端缺陷 D-TOOLREC-DICT**（非 SDK，阻塞工具记录落表与 tool_call_status 发布，不影响 todo 任务本体；**已于 2026-12-05 经后端修复 `d03ccdaa98` 并 SDK 侧复验 10/10 PASS 闭环**，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`）
+- 结论：**22/22 PASS（A/B 两轮 × 11 项），SDK 零改动零缺陷**；发现并登记 1 个**后端缺陷 D-TOOLREC-DICT**（非 SDK，阻塞工具记录落表与 tool_call_status 发布，不影响 todo 任务本体；**已于 2026-12-05 经后端修复 `d03ccdaa98` 并 SDK 侧复验 10/10 PASS 闭环**，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`）。**OBS 项 -1b（来源流 tool_call_status）已于 2026-12-06 随后端桥接 `592f5db65e` 恢复为正式断言，真实环境复验 12/12 PASS（含发起端流直接观察 A-1b/B-1b），见复验报告 §6。**
 
 ---
 
@@ -37,9 +37,9 @@
 | -5a | 来源方主体收到 `task_result` 通知（REST 兜底） | PASS | PASS |
 | -5b | 通知 payload 终态 `status=success` & `senderPrincipalId=目标` | PASS | PASS |
 
-**观察项（OBS，被 D-TOOLREC-DICT 阻塞，不计入 PASS/FAIL；该缺陷已于 2026-12-05 修复闭环，OBS 项归因以复验报告 §3-1 口径更正——不可达是通道语义而非缺陷。2026-12-06 再更正：后端已把 `tool_call_status` 桥接到发起端流，该通道语义已失效，部署新后端后 -1b 可在来源流内重新观察，详见复验报告 §3-1 末更正）：**
-- -1b：来源流内 `tool_call_status(send_todo)` 未观察到（后端 save 失败先于 publish）。
-- -2a：平台工具记录查询 404（message 行/工具记录未落表）。
+**观察项（OBS）处置状态：**
+- **-1b：已恢复为正式断言并通过（2026-12-06 真实环境复验）。** 后端 `592f5db65e` 把通道内 `tool_call_status` 全量回投发起端队列后，来源流内可直接观察 `tool_call_status(send_todo)` success 且 result 含 task_id（与平台记录一致），无需另开 attach 观察端。复验 harness 新增 A-1b/B-1b 断言（发起端流直接观察）+ A-1/B-1（attach 观察端对照），**12/12 PASS**，详见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md` §6。
+- -2a：平台工具记录查询 404 已随 D-TOOLREC-DICT 修复（`d03ccdaa98`）闭环，message 级工具记录可查（200 非 404），见复验报告 A-2/B-2。
 
 ## 3. 平台权威取证（REST 复核）
 
