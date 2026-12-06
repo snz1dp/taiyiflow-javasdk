@@ -49,7 +49,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     // Per-key gate so concurrent resume notifications for one session can't race the
     // check-then-put below into two SessionExecution objects (double resume / orphaned entry).
     private final Map<String, Object> resumeGates = new ConcurrentHashMap<>();
-    private final AtomicBoolean recoveryInFlight = new AtomicBoolean();
+    // S-12: test seam — scales the ladder delays (production = 1). Tests inject a small
+    // scale so the full 10-round ladder runs in milliseconds instead of ~2 minutes.
+    private volatile double recoveryDelayScale = 1.0;
     private volatile BiConsumer<CollaborationPlugin.TaskDispatch, TaskControl> controlRegistered =
             (task, control) -> { };
     private volatile BiConsumer<CollaborationPlugin.TaskDispatch, TaskControl> controlUnregistered =
@@ -77,6 +79,11 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
 
     void subtaskMcpResolver(SubtaskMcpResolver value) {
         this.mcpResolver = value == null ? (flowId, names) -> mapper.createObjectNode() : value;
+    }
+
+    /** S-12 test seam: scale factor for ladder delays; values &lt;= 0 restore real-time delays. */
+    void recoveryDelayScale(double value) {
+        this.recoveryDelayScale = value > 0 ? value : 1.0;
     }
 
     /**
@@ -157,7 +164,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         }
         TaiyiAgent agent = agents.computeIfAbsent(task.flowId, agentFactory);
         if (task.sessionId == null || task.sessionId.isBlank()) {
-            return new SessionExecution(agent, null).run(task);
+            return new SessionExecution(agent, (String) null).run(task);
         }
         String key = task.flowId + "\0" + task.sessionId;
         SessionExecution execution = sessions.computeIfAbsent(
@@ -371,29 +378,38 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     }
 
     /**
-     * Reconnect recovery round (Electron agent-loop-recovery): single-flight, callers flush
-     * callback compensation first, then every disconnected session resumes in parallel on its
-     * own virtual thread. Like platform-driven resume notifications this is an explicit external
-     * trigger, so it also applies under MANUAL recovery policy. A session-level failure leaves
-     * that session pending for the next round and never aborts the whole round.
+     * S-12: disconnect recovery ladder (Electron agent-loop-recovery-policy parity).
+     * The first probe runs immediately; each later round waits one delay step; the last
+     * three steps are all 30 seconds. Ten rounds total.
+     */
+    static final long[] RECOVERY_RETRY_DELAYS_MS = {1000, 2000, 5000, 10000, 20000, 30000, 30000, 30000, 30000};
+    static final int RECOVERY_ROUNDS = RECOVERY_RETRY_DELAYS_MS.length + 1;
+
+    /** Wait before round {@code nextAttempt}; beyond the ladder the last step repeats. */
+    static long recoveryDelayMs(int nextAttempt) {
+        int index = Math.min(Math.max(nextAttempt - 1, 0), RECOVERY_RETRY_DELAYS_MS.length - 1);
+        return RECOVERY_RETRY_DELAYS_MS[index];
+    }
+
+    /**
+     * Reconnect recovery entry (Electron agent-loop-recovery): callers flush callback
+     * compensation first, then every disconnected session gets a bounded ladder driver on
+     * its own virtual thread. Like platform-driven resume notifications this is an explicit
+     * external trigger, so it also applies under MANUAL recovery policy. S-12: unlike the
+     * former single-shot round, each session now retries on the 10-round delay ladder;
+     * probe/query failures never consume a round. A session-level failure leaves that
+     * session pending and never aborts the other drivers.
      */
     void recoverDisconnectedSessions() {
-        if (!recoveryInFlight.compareAndSet(false, true)) {
-            return;
-        }
-        try {
-            for (SessionExecution execution : sessions.values()) {
-                try {
-                    if (execution.session.getState() == SessionState.DISCONNECTED) {
-                        execution.session.resume();
-                    }
-                } catch (Exception exception) {
-                    log.warn("Recovery stays pending for session {}: {}",
-                            execution.session.getSessionId(), exception.getMessage());
+        for (SessionExecution execution : sessions.values()) {
+            try {
+                if (execution.session.getState() == SessionState.DISCONNECTED) {
+                    execution.startRecoveryLadder();
                 }
+            } catch (Exception exception) {
+                log.warn("Recovery stays pending for session {}: {}",
+                        execution.session.getSessionId(), exception.getMessage());
             }
-        } finally {
-            recoveryInFlight.set(false);
         }
     }
 
@@ -518,7 +534,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 }
                 // Reuse keeps any live execute() loop on the same session object: it waits
                 // through RESUMING and reports the real terminal outcome itself.
-                execution = new SessionExecution(registered);
+                execution = new SessionExecution(agent, registered);
             } else {
                 if (registered != null) {
                     agent.getSessionManager().removeSession(request.sessionId);
@@ -545,6 +561,11 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     }
 
     private final class SessionExecution {
+        // Mirrors core ACTIVE_RUN_STATUSES (backend session.run_status vocabulary).
+        private static final Set<String> ACTIVE_SERVER_RUN_STATUSES = Set.of(
+                "running", "resuming", "network_freezing", "pause_requested", "pausing", "waiting");
+
+        private final TaiyiAgent agent;
         private final AgentSession session;
         private final StringBuilder text = new StringBuilder();
         // S-11: assistant-message segment tracking for the schedule summary. `segmentText`
@@ -560,13 +581,21 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         // per resume, which would accumulate on the session and leak across repeated resumes.
         private final AtomicReference<Consumer<String>> resumeAck = new AtomicReference<>();
         private final AtomicBoolean resumeAccepted = new AtomicBoolean();
+        // S-12: one ladder driver per session; a new connection.ready round while a driver
+        // is still running is a no-op (the driver keeps its own bounded retry budget).
+        private final AtomicBoolean recoveryLadderActive = new AtomicBoolean();
 
         private SessionExecution(TaiyiAgent agent, String sessionId) {
-            this(sessionId == null ? agent.newSession() : agent.newSession(sessionId));
+            this(agent, sessionId == null ? agent.newSession() : agent.newSession(sessionId));
         }
 
         /** Wrap an already-registered core session (D-GS-RESUME-REG reuse path). */
         private SessionExecution(AgentSession session) {
+            this(null, session);
+        }
+
+        private SessionExecution(TaiyiAgent agent, AgentSession session) {
+            this.agent = agent;
             this.session = session;
             this.session.onStream(new StreamHook() {
                 @Override
@@ -777,6 +806,159 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             resumeAccepted.set(false);
             resumeAck.set(ack);
             session.resume(checkpoint);
+        }
+
+        /**
+         * S-12: starts the bounded recovery ladder for this session (one driver at a time).
+         * The driver owns the retry budget; connection.ready re-entries while it runs are
+         * no-ops. Platform resume notifications and the AUTO recovery thread stay independent
+         * drivers — the per-round DISCONNECTED guard makes them race-safe.
+         */
+        private void startRecoveryLadder() {
+            if (agent == null || !recoveryLadderActive.compareAndSet(false, true)) {
+                return;
+            }
+            Thread.ofVirtual().name("session-recovery-ladder-" + session.getSessionId()).start(() -> {
+                try {
+                    runRecoveryLadder();
+                } finally {
+                    recoveryLadderActive.set(false);
+                    // A disconnect that landed after the final round check re-arms one more
+                    // ladder on the next entry; a live driver above keeps this a no-op.
+                    if (session.getState() == SessionState.DISCONNECTED) {
+                        log.debug("Session {} still disconnected after ladder exit; next ready round re-arms",
+                                session.getSessionId());
+                    }
+                }
+            });
+        }
+
+        /**
+         * S-12 ladder (Electron _recoverScheduleRun parity, worker adaptation): first probe
+         * immediately, then one delay step per round (1/2/5/10/20/30×4 seconds, 10 rounds).
+         * Each round probes read-only BEFORE resuming: a usable checkpoint resumes the run
+         * (the checkpoint carries the full run identity — resuming through it IS the
+         * state-checked continuation); an executing server loop without a checkpoint yet
+         * waits for the next round (the backend writes the checkpoint at a safe point ~2s
+         * after the disconnect, later while a model request is in flight). Probe/query
+         * failures never consume a round (bounded by the same delay ladder). Exhaustion
+         * gives up LOCALLY only (interrupt → INTERRUPTED, execute() reports cancelled) —
+         * never a server cancel: the platform run may still be executing and remains
+         * authoritative (constraint 8). Definitive server terminal states (completed/
+         * failed/cancelled) are NOT settled here: the core AUTO recover path owns that
+         * reconciliation (completeDone/failRecovery with the proper run identity); under
+         * MANUAL the ladder keeps probing until the checkpoint appears or rounds run out,
+         * mirroring Electron's "轮次用尽才收尾" — a false local terminal is never invented.
+         */
+        private void runRecoveryLadder() {
+            int round = 1;
+            int probeFailures = 0;
+            while (round <= RECOVERY_ROUNDS) {
+                if (session.getState() != SessionState.DISCONNECTED) {
+                    return;
+                }
+                try {
+                    List<ResumableCheckpoint> checkpoints =
+                            agent.executionControl().listResumable(agent.getFlowId(), session.getSessionId());
+                    ResumableCheckpoint checkpoint = selectRecoveryCheckpoint(checkpoints);
+                    if (checkpoint != null) {
+                        if (isWaitingRecoveryCheckpoint(checkpoint)) {
+                            // Still waiting for external tool results: never resume or replay.
+                            // The platform resume notification wakes the session once ready;
+                            // this driver has nothing left to do.
+                            return;
+                        }
+                        session.resume(checkpoint);
+                        return;
+                    }
+                    // No usable checkpoint: read the session execution state (每轮续跑前
+                    // 查会话状态). An executing loop means the checkpoint is not at a safe
+                    // point yet — wait one ladder step. Any other status (terminal or
+                    // unknown) also just waits: settlement belongs to the core recover
+                    // path / platform reconciliation, never to a blind local guess.
+                    JsonNode serverSession = agent.sessions().get(agent.getFlowId(), session.getSessionId());
+                    String runStatus = serverSession.path("run_status").asText("");
+                    boolean executing = serverSession.path("executing").asBoolean(false)
+                            || ACTIVE_SERVER_RUN_STATUSES.contains(runStatus);
+                    log.debug("Recovery round {}/{} for session {}: checkpoint absent, run_status={} executing={}",
+                            round, RECOVERY_ROUNDS, session.getSessionId(), runStatus, executing);
+                    probeFailures = 0;
+                } catch (Exception exception) {
+                    // Query failure does NOT consume a round (Electron 查询失败不计轮):
+                    // back off on the same ladder, bounded by its length.
+                    probeFailures++;
+                    log.warn("Recovery probe failed for session {} (consecutive {}): {}",
+                            session.getSessionId(), probeFailures, exception.getMessage());
+                    if (probeFailures > RECOVERY_RETRY_DELAYS_MS.length) {
+                        giveUpRecovery("recovery probes kept failing");
+                        return;
+                    }
+                    if (!sleepRecoveryDelay(recoveryDelayMs(probeFailures))) {
+                        return;
+                    }
+                    continue;
+                }
+                if (round >= RECOVERY_ROUNDS) {
+                    break;
+                }
+                if (!sleepRecoveryDelay(recoveryDelayMs(round))) {
+                    return;
+                }
+                round++;
+            }
+            giveUpRecovery("recovery rounds exhausted");
+        }
+
+        /** Mirrors core selectCheckpoint: match the current run identity, else a lone checkpoint. */
+        private ResumableCheckpoint selectRecoveryCheckpoint(List<ResumableCheckpoint> checkpoints) {
+            String runId = session.getRunContext().getRunId();
+            ResumableCheckpoint match = checkpoints.stream()
+                    .filter(candidate -> runId != null && runId.equals(candidate.getRunId())
+                            && candidate.getStatus() != null
+                            && Set.of("ready", "paused", "waiting").contains(candidate.getStatus()))
+                    .findFirst().orElse(null);
+            if (match != null) {
+                return match;
+            }
+            if (runId == null && checkpoints.size() == 1) {
+                ResumableCheckpoint only = checkpoints.get(0);
+                if (only.getStatus() != null
+                        && Set.of("ready", "paused", "waiting").contains(only.getStatus())) {
+                    return only;
+                }
+            }
+            return null;
+        }
+
+        private boolean isWaitingRecoveryCheckpoint(ResumableCheckpoint checkpoint) {
+            return "waiting".equals(checkpoint.getStatus())
+                    || !checkpoint.getWaitingCallIds().isEmpty()
+                    || !checkpoint.getUncertainCallIds().isEmpty();
+        }
+
+        private boolean sleepRecoveryDelay(long delayMs) {
+            try {
+                long scaled = Math.max(1, Math.round(delayMs * recoveryDelayScale));
+                Thread.sleep(scaled);
+                return true;
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+
+        /**
+         * Give up locally after the bounded ladder: interrupt() detaches the local run
+         * (INTERRUPTED → execute() reports cancelled) WITHOUT cancelling the platform run —
+         * the server loop may still be executing and stays authoritative for reconciliation.
+         */
+        private void giveUpRecovery(String reason) {
+            if (session.getState() != SessionState.DISCONNECTED) {
+                return;
+            }
+            log.warn("Giving up local recovery for session {}: {} (server run left untouched)",
+                    session.getSessionId(), reason);
+            session.interrupt();
         }
 
         /**

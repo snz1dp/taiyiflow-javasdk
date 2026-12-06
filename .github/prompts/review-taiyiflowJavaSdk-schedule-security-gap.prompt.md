@@ -15,6 +15,7 @@
   - **2026-12-06：P1 执行批次（S-8/S-9/S-10）+ P1 回报批次（S-11，含 S-13 duration_ms 顺带）已落地**——schedule 执行侧消费 metadata.reasoning/model/request_mode/timeout_seconds，command 模式走 ShellPlugin 沙盒边界（D3），超时按 timeout 回报，结果增 summary（末段/剥 think/≤100 字）与 duration_ms；新增 `ScheduleCommandExecutor`/`TaskTimeoutException` 两文件，改动 core 2 文件 + worker 7 文件；`AgentSessionTaskHandlerTest` 新增 12 项 schedule 对照/反证用例，core `StreamEventTest` 25/25、worker 全量回归 BUILD SUCCESS 零回归。
   - 提议：本批次（S-8/S-9/S-10/S-11）的设计与实现由新模型「**Qwen4-35B-A3B**」完成，特此登记以便追溯模型版本与产出对应关系。
   - **2026-12-06：P2 首批（S-5/S-6）已落地**——create 缺省注入当前会话工作区目录（仅 create）；cleanScheduleParams 镜像 Electron 清理互斥调度参数（create + 改类型 update，置 null 语义），顺带补齐 delay_seconds 列与 once 二选一本地校验；改动仅 plugins 模块 ScheduleTools 一文件，`ScheduleToolsTest` 34→45 项（含 3 项反证），plugins 模块回归通过。
+  - **2026-12-06：P2 第二批（S-12）已落地**——recoverDisconnectedSessions 由单轮改每会话独立虚拟线程阶梯驱动器：10 轮延迟阶梯（1/2/5/10/20/30×4 秒，镜像 Electron agent-loop-recovery-policy.js）、查询失败不计轮、每轮续跑前只读探测检查点与会话执行状态、waiting 检查点不重放、轮次用尽仅本地 interrupt 收口（零平台 cancel，约束 8）；改动仅 worker 模块 AgentSessionTaskHandler 一文件 + 测试，`AgentSessionTaskHandlerTest` 54→59 项（新增 5 项含 2 项反证），worker 181 tests BUILD SUCCESS 零回归。
 
 ## 0. 审查方法与范围
 
@@ -137,11 +138,20 @@
   - 结果回报：schedule 任务 result 增 `summary`（末段、剥 think、≤100 字）与 `duration_ms`（startedAt 锚定，含 S-13 顺带的 duration_ms）；**非 schedule 任务保持历史 session_id/run_id/text 形态不变**（`result_payload.text` 喂 task_result 通知的既有契约零回归，text 仍为原始 chunk 累积）。
   - 对照单测：`scheduleSummaryTakesLastAssistantSegment`（末段切分）+ `scheduleSummaryStripsThinkingFromLastSegment`（剥 think）+ `scheduleSummaryTruncatesToHundredChars`（截断 100）+ `scheduleResultCarriesSummaryAndDurationMs`（无 split 回退全文）+ `nonScheduleTaskResultHasNoSummaryField`（反证：remote_task 无 summary 字段）。
 
-#### S-12【中】断连恢复策略差距
+#### S-12【中】断连恢复策略差距（**已于 2026-12-06 修复**）
 
 - Electron（a8998a13/bde8491b/6cb121ec）：定时任务恢复为 **10 轮延迟阶梯**（1/2/5/10/20/30×4 秒）；查询失败不计轮；服务端循环仍在执行时延长等待；每轮续跑前查会话状态；放弃时不取消服务端循环。
-- Java：仅 connection.ready 触发单轮 `recoverDisconnectedSessions`，无阶梯重试、无失败不计轮语义。
-- 整改方向：对齐阶梯参数与不计轮语义；遵守既有约束「状态未知或有不确定副作用时禁止重发」。
+- Java（修复前）：仅 connection.ready 触发单轮 `recoverDisconnectedSessions`，无阶梯重试、无失败不计轮语义；MANUAL 策略下 `session.resume()` 的 discoverAndResume 一次查不到检查点即 failRecovery → ERROR 假失败。
+- **修复（2026-12-06，worker 模块 AgentSessionTaskHandler 单文件 + 测试）**：
+  - `recoverDisconnectedSessions` 改为对每个 DISCONNECTED 会话启动独立虚拟线程阶梯驱动器（`startRecoveryLadder`，每会话单飞，重复 ready 轮为 no-op）；
+  - 阶梯参数镜像 Electron `agent-loop-recovery-policy.js`：`RECOVERY_RETRY_DELAYS_MS = {1000,2000,5000,10000,20000,30000,30000,30000,30000}`，首查立即、共 10 轮（`RECOVERY_ROUNDS`）；
+  - 每轮先只读探测：`listResumable` 命中本 run 的 ready/paused 检查点才 `session.resume(checkpoint)`（检查点携带完整 run 身份，经 core 校验续跑即「续跑前查会话状态」的等价实现）；无检查点时查 `sessions().get` 会话执行状态（镜像 core ACTIVE_RUN_STATUSES 词表），服务端循环仍在执行则等下一档——绝不盲目续跑；
+  - **查询失败不计轮**：探测异常走独立 `probeFailures` 退避（同阶梯档位，上限档数+1 次后本地放弃），不消耗 10 轮预算；
+  - **waiting 检查点不 resume/重放**：阶梯退出，交平台 resume 通知唤醒（与 core isWaitingCheckpoint 语义一致）；
+  - **放弃不取消服务端**：轮次用尽 `giveUpRecovery` 仅本地 `session.interrupt()`（INTERRUPTED → execute() 回报 cancelled），零平台 cancel 调用——服务端 run 可能仍在执行，平台保持权威（约束 8）；
+  - 服务端确定性终态（completed/failed/cancelled）不在阶梯内本地伪造结算：该对账归 core AUTO recover 路径（completeDone/failRecovery）与平台 reconcile；MANUAL 下阶梯继续探测直到检查点出现或轮次用尽（镜像 Electron「轮次用尽才收尾」）；
+  - 测试缝 `recoveryDelayScale`（包内，生产恒 1.0）供单测毫秒级跑完整阶梯。
+- 对照单测（AgentSessionTaskHandlerTest 54→59 项）：`recoveryLadderParametersMirrorElectronPolicy`（参数逐一对照）+ `recoveryLadderWaitsForCheckpointWhileServerLoopExecutes`（第 4 轮检查点出现才 resume，前 3 轮各查会话状态）+ `recoveryProbeFailuresDoNotConsumeLadderRounds`（反证：连续 5 次 500 后成功恢复，零 ERROR）+ `recoveryLadderExhaustionGivesUpLocallyWithoutServerCancel`（反证：恰 10 轮、cancelled 收口、零 cancel 调用）+ `recoveryLadderLeavesWaitingCheckpointToPlatformResume`（waiting 不重放）；既有 `reconnectRoundResumesDisconnectedSessionsAndIsolatesFailures` 的 session-c 期望由 ERROR 假失败更正为 INTERRUPTED 本地放弃 + ≥10 次会话状态探测 + 零 cancel。
 
 #### S-13【低】小项
 
@@ -222,7 +232,7 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
    - 协议层：`StreamEvent.isSplitAssistantMessage()` 识别 message 事件 split_assistant_message=true（对照后端 process.py split_data），`StreamEventTest` 25/25 通过。
    - 执行层：`SessionExecution` 段跟踪（segmentText/lastSegmentText），`summarySourceText` 取最后一段（优先当前段→上一闭合段→全文），stripThinking 剥 think + summarize 截断 ≤100 字。
    - 结果回报：schedule result 增 summary + duration_ms（S-13 顺带）；非 schedule 任务历史形态零回归（result_payload.text 喂 task_result 通知契约不变）。
-5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。**S-5/S-6 已完成（2026-12-06，P2 首批）**：create 缺省注入 context.getWorkspace()（仅 create，update 不注入）；cleanScheduleParams 镜像 Electron 置 null 清理互斥参数（create + 改类型 update），顺带补齐 delay_seconds 列与 once 二选一本地校验；`ScheduleToolsTest` 34→45 项（新增 11 项含 3 项反证），plugins 模块回归通过（S-13 duration_ms 已随 P1 回报批次顺带落地）。剩余 S-12/S-7 待排期。
+5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。**S-5/S-6 已完成（2026-12-06，P2 首批）**：create 缺省注入 context.getWorkspace()（仅 create，update 不注入）；cleanScheduleParams 镜像 Electron 置 null 清理互斥参数（create + 改类型 update），顺带补齐 delay_seconds 列与 once 二选一本地校验；`ScheduleToolsTest` 34→45 项（新增 11 项含 3 项反证），plugins 模块回归通过（S-13 duration_ms 已随 P1 回报批次顺带落地）。**S-12 已完成（2026-12-06，P2 第二批）**：recoverDisconnectedSessions 改每会话独立阶梯驱动器（10 轮 1/2/5/10/20/30×4 秒、查询失败不计轮、每轮续跑前查会话状态、waiting 不重放、放弃仅本地 interrupt 零平台 cancel），`AgentSessionTaskHandlerTest` 54→59 项（新增 5 项含 2 项反证），worker 181 tests 零失败。剩余 S-7 待排期。
 6. **随 PN-D**（S-14，原 P-5）：notice/voice_broadcast 调度字段与 principal 路由维度，依赖 D3=A 通知口径确认（C-1），不单独排期。
 
 每批完成后按项目惯例运行最窄回归（`./mvnw test -pl <module> -am`），协议模型改动补对照单测；P0 安全批次建议追加与 Electron security.js 的逐键反证用例。

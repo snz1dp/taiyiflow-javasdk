@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -490,10 +491,27 @@ class AgentSessionTaskHandlerTest {
             respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"" + sessionId
                     + "\",\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]");
         });
+        // S-12: session-c has no checkpoint after the disconnect; the ladder probes the
+        // session execution state each round. The server loop is still executing, so the
+        // ladder must keep waiting (never resume blind, never cancel the server run).
+        AtomicInteger sessionStateCalls = new AtomicInteger();
+        AtomicInteger cancelCalls = new AtomicInteger();
+        server.createContext("/api/v1/agents/flows/flow-1/sessions/", exchange -> {
+            if ("POST".equals(exchange.getRequestMethod())) {
+                exchange.getRequestBody().readAllBytes();
+                cancelCalls.incrementAndGet();
+                respond(exchange, 202, "{\"status\":\"cancel_requested\"}");
+                return;
+            }
+            sessionStateCalls.incrementAndGet();
+            respond(exchange, 200, "{\"session_id\":\"session-c\",\"run_status\":\"running\","
+                    + "\"executing\":true,\"executing_run_id\":\"run-1\"}");
+        });
         server.start();
         List<String> acks = new CopyOnWriteArrayList<>();
         try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
                 flowId -> agent(flowId, () -> "token"))) {
+            handler.recoveryDelayScale(0.002);
             for (String sessionId : List.of("session-a", "session-b", "session-c")) {
                 CollaborationPlugin.ResumeRequest request = resumeRequest("checkpoint-1", 3);
                 request.sessionId = sessionId;
@@ -507,7 +525,13 @@ class AgentSessionTaskHandlerTest {
 
             awaitValue(() -> requests.size() == 5);
             awaitValue(() -> handler.countSessionsInState(SessionState.DONE) == 2);
-            awaitValue(() -> handler.countSessionsInState(SessionState.ERROR) == 1);
+            // S-12: session-c exhausts the 10-round ladder (server loop still executing,
+            // no checkpoint) and gives up LOCALLY as INTERRUPTED — not ERROR, and the
+            // platform run is never cancelled.
+            awaitValue(() -> handler.countSessionsInState(SessionState.INTERRUPTED) == 1);
+            assertEquals(0, cancelCalls.get(), "ladder exhaustion must never cancel the server run");
+            assertTrue(sessionStateCalls.get() >= AgentSessionTaskHandler.RECOVERY_ROUNDS,
+                    "every round must probe the session state before continuing");
             for (String sessionId : List.of("session-a", "session-b")) {
                 List<JsonNode> sessionRequests = requests.stream()
                         .filter(request -> sessionId.equals(request.required("session_id").asText()))
@@ -1490,6 +1514,210 @@ class AgentSessionTaskHandlerTest {
                     .filter(request -> "client-session".equals(request.required("session_id").asText())
                             && "resume".equals(request.path("execution_mode").asText()))
                     .count());
+        }
+    }
+
+    // ---- S-12: disconnect recovery ladder ----
+
+    @Test
+    void recoveryLadderParametersMirrorElectronPolicy() {
+        // Electron agent-loop-recovery-policy: 首查立即，之后 1/2/5/10/20/30×4 秒，共 10 轮。
+        assertEquals(10, AgentSessionTaskHandler.RECOVERY_ROUNDS);
+        assertArrayEquals(new long[]{1000, 2000, 5000, 10000, 20000, 30000, 30000, 30000, 30000},
+                AgentSessionTaskHandler.RECOVERY_RETRY_DELAYS_MS);
+        assertEquals(1000, AgentSessionTaskHandler.recoveryDelayMs(1));
+        assertEquals(2000, AgentSessionTaskHandler.recoveryDelayMs(2));
+        assertEquals(20000, AgentSessionTaskHandler.recoveryDelayMs(5));
+        assertEquals(30000, AgentSessionTaskHandler.recoveryDelayMs(6));
+        assertEquals(30000, AgentSessionTaskHandler.recoveryDelayMs(9));
+        // 超出档位取末档；非法轮次收敛到首档。
+        assertEquals(30000, AgentSessionTaskHandler.recoveryDelayMs(99));
+        assertEquals(1000, AgentSessionTaskHandler.recoveryDelayMs(0));
+    }
+
+    @Test
+    void recoveryLadderWaitsForCheckpointWhileServerLoopExecutes() throws Exception {
+        // S-12 核心语义：断连后服务端循环仍在执行、检查点尚未到安全点时，阶梯必须逐轮
+        // 等待（每轮先查会话状态），检查点出现后才 resume——绝不盲目续跑、绝不放弃过早。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        AtomicInteger checkpointCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange -> {
+            // 前 3 轮检查点未出现（服务端 ~2s 冻结宽限 + 模型在途），第 4 轮 ready。
+            if (checkpointCalls.incrementAndGet() < 4) {
+                respond(exchange, 200, "[]");
+            } else {
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]");
+            }
+        });
+        AtomicInteger sessionStateCalls = new AtomicInteger();
+        server.createContext("/api/v1/agents/flows/flow-1/sessions/client-session", exchange -> {
+            sessionStateCalls.incrementAndGet();
+            respond(exchange, 200, "{\"session_id\":\"client-session\",\"run_status\":\"running\","
+                    + "\"executing\":true,\"executing_run_id\":\"run-1\"}");
+        });
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.recoveryDelayScale(0.01);
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            handler.recoverDisconnectedSessions();
+
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            assertEquals(4, checkpointCalls.get(), "ladder must keep probing until the checkpoint appears");
+            assertEquals(3, sessionStateCalls.get(), "each checkpoint-less round probes the session state");
+            assertEquals(2, requests.size());
+            assertEquals("resume", requests.get(1).required("execution_mode").asText());
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void recoveryProbeFailuresDoNotConsumeLadderRounds() throws Exception {
+        // S-12 反证（查询失败不计轮）：检查点查询连续失败 5 次后才成功，阶梯不得把这 5 次
+        // 失败计入 10 轮预算——修复前单轮语义下一次失败即 ERROR 假失败。
+        AtomicInteger checkpointCalls = new AtomicInteger();
+        AtomicInteger turn = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange -> {
+            if (checkpointCalls.incrementAndGet() <= 5) {
+                respond(exchange, 500, "{\"detail\":\"transient probe failure\"}");
+            } else {
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]");
+            }
+        });
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.recoveryDelayScale(0.01);
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            handler.recoverDisconnectedSessions();
+
+            ObjectNode completed = (ObjectNode) result.get(5, TimeUnit.SECONDS);
+            assertEquals("partrecovered", completed.required("text").asText());
+            assertEquals(6, checkpointCalls.get());
+            assertEquals(0, handler.countSessionsInState(SessionState.ERROR));
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void recoveryLadderExhaustionGivesUpLocallyWithoutServerCancel() throws Exception {
+        // S-12 反证（放弃不取消服务端）：10 轮用尽仍无检查点且服务端循环在执行时，本地
+        // 以 INTERRUPTED 收口（execute() 回报 cancelled），绝不调用平台 cancel——服务端
+        // run 可能仍在执行，平台保持权威（约束 8）。
+        AtomicInteger cancelCalls = new AtomicInteger();
+        AtomicInteger checkpointCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            mapper.readTree(exchange.getRequestBody());
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange -> {
+            checkpointCalls.incrementAndGet();
+            respond(exchange, 200, "[]");
+        });
+        server.createContext("/api/v1/agents/flows/flow-1/sessions/client-session", exchange ->
+                respond(exchange, 200, "{\"session_id\":\"client-session\",\"run_status\":\"running\","
+                        + "\"executing\":true,\"executing_run_id\":\"run-1\"}"));
+        server.createContext("/api/v1/run/sessions/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            cancelCalls.incrementAndGet();
+            respond(exchange, 202, "{\"status\":\"cancel_requested\"}");
+        });
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.recoveryDelayScale(0.002);
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            handler.recoverDisconnectedSessions();
+
+            ExecutionException error = assertThrows(ExecutionException.class,
+                    () -> result.get(5, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof TaskCancelledException,
+                    "ladder exhaustion settles locally as cancelled, not a false success");
+            assertEquals(AgentSessionTaskHandler.RECOVERY_ROUNDS, checkpointCalls.get(),
+                    "exactly the bounded 10 rounds, no infinite retry");
+            assertEquals(0, cancelCalls.get(), "giving up must NEVER cancel the platform run");
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void recoveryLadderLeavesWaitingCheckpointToPlatformResume() throws Exception {
+        // S-12：waiting 检查点（外部工具结果未回填）绝不 resume/重放——阶梯退出，等待
+        // 平台 resume 通知唤醒（与 core isWaitingCheckpoint 语义一致）。
+        AtomicInteger turn = new AtomicInteger();
+        AtomicInteger resumeCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            JsonNode request = mapper.readTree(exchange.getRequestBody());
+            if ("resume".equals(request.path("execution_mode").asText())) {
+                resumeCalls.incrementAndGet();
+            }
+            if (turn.incrementAndGet() == 1) {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                        + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"recovered\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"waiting\",\"version\":3,"
+                        + "\"waiting_call_ids\":[\"call-1\"]}]"));
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.recoveryDelayScale(0.01);
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            handler.recoverDisconnectedSessions();
+
+            // The ladder exits without resuming; the session stays DISCONNECTED and the
+            // task keeps waiting (no false terminal, no replay).
+            Thread.sleep(200);
+            assertFalse(result.isDone());
+            assertEquals(0, resumeCalls.get(), "waiting checkpoint must never be resumed by the ladder");
+            assertEquals(1, handler.countSessionsInState(SessionState.DISCONNECTED));
+        } finally {
+            caller.shutdownNow();
         }
     }
 
