@@ -609,6 +609,138 @@ class ScheduleToolsTest {
         assertTrue(requests.stream().noneMatch(request -> request.startsWith("PATCH ")));
     }
 
+    // ---- S-6: mutually exclusive scheduling parameters cleaned per schedule_type ----
+
+    @Test
+    void createCleansOtherTypeParametersLikeElectronCleanScheduleParams() {
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "switch").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("prompt", "p").put("run_at", "2026-12-07T09:00:00+08:00")
+                .put("cron_expr", "0 9 * * 1-5").put("delay_seconds", 30));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode body = bodies.get(0);
+        assertEquals(60, body.path("interval_seconds").asInt());
+        // Null (not removed) mirrors Electron; the backend validator counts null as unset.
+        assertTrue(body.path("run_at").isNull());
+        assertTrue(body.path("cron_expr").isNull());
+        assertTrue(body.path("delay_seconds").isNull());
+    }
+
+    @Test
+    void createOnceAcceptsDelaySecondsWithoutRunAt() {
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "later").put("schedule_type", "once").put("delay_seconds", 120)
+                .put("prompt", "p"));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode body = bodies.get(0);
+        assertEquals(120, body.path("delay_seconds").asInt());
+        assertTrue(body.path("interval_seconds").isNull());
+        assertTrue(body.path("cron_expr").isNull());
+        assertFalse(body.has("run_at"));
+    }
+
+    @Test
+    void createOnceRejectsBothRunAtAndDelaySeconds() {
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "both").put("schedule_type", "once")
+                .put("run_at", "2026-12-07T09:00:00+08:00").put("delay_seconds", 120)
+                .put("prompt", "p"));
+        assertFalse(result.isSuccess());
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void createOnceRejectsNonPositiveDelaySeconds() {
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "zero").put("schedule_type", "once").put("delay_seconds", 0)
+                .put("prompt", "p"));
+        assertFalse(result.isSuccess());
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void createOnceWithoutRunAtAndDelayIsRejected() {
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "empty").put("schedule_type", "once").put("prompt", "p"));
+        assertFalse(result.isSuccess());
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void updateTypeSwitchNullsOtherTypeParameters() {
+        ToolResult result = execute("schedule_update", MAPPER.createObjectNode()
+                .put("schedule_id", "schedule-1").put("schedule_type", "cron")
+                .put("cron_expr", "0 9 * * 1-5")
+                .put("run_at", "2026-12-07T09:00:00+08:00").put("interval_seconds", 60));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode body = bodies.get(0);
+        assertEquals("0 9 * * 1-5", body.path("cron_expr").asText());
+        assertTrue(body.path("run_at").isNull());
+        assertTrue(body.path("interval_seconds").isNull());
+        assertTrue(body.path("delay_seconds").isNull());
+    }
+
+    @Test
+    void updateWithoutTypeChangeDoesNotCleanParameters() {
+        // Counter-proof: without schedule_type the payload must pass through untouched so a
+        // plain interval_seconds refresh is not expanded into null-clearing of other columns.
+        ToolResult result = execute("schedule_update", MAPPER.createObjectNode()
+                .put("schedule_id", "schedule-1").put("interval_seconds", 300));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode body = bodies.get(0);
+        assertEquals(300, body.path("interval_seconds").asInt());
+        assertFalse(body.has("run_at"));
+        assertFalse(body.has("cron_expr"));
+        assertFalse(body.has("delay_seconds"));
+        assertFalse(body.has("schedule_type"));
+    }
+
+    // ---- S-5: working_directory defaults to the current session workspace ----
+
+    @Test
+    void createDefaultsWorkingDirectoryToSessionWorkspace() {
+        ToolExecutionContext withWorkspace = ToolExecutionContext.builder("trusted-flow", "session-1")
+                .workspace(java.nio.file.Path.of("/tmp/schedule-workspace")).build();
+        ToolResult result = plugins.execute(withWorkspace, new ToolCall("schedule_create", "schedule_create",
+                MAPPER.createObjectNode().put("name", "n").put("schedule_type", "interval")
+                        .put("interval_seconds", 60).put("prompt", "p")));
+        assertTrue(result.isSuccess(), result::getError);
+        assertEquals("/tmp/schedule-workspace", bodies.get(0).path("working_directory").asText());
+    }
+
+    @Test
+    void createKeepsExplicitWorkingDirectoryOverWorkspace() {
+        ToolExecutionContext withWorkspace = ToolExecutionContext.builder("trusted-flow", "session-1")
+                .workspace(java.nio.file.Path.of("/tmp/schedule-workspace")).build();
+        ToolResult result = plugins.execute(withWorkspace, new ToolCall("schedule_create", "schedule_create",
+                MAPPER.createObjectNode().put("name", "n").put("schedule_type", "interval")
+                        .put("interval_seconds", 60).put("prompt", "p")
+                        .put("working_directory", "/data/explicit")));
+        assertTrue(result.isSuccess(), result::getError);
+        assertEquals("/data/explicit", bodies.get(0).path("working_directory").asText());
+    }
+
+    @Test
+    void createWithoutWorkspaceOmitsWorkingDirectory() {
+        // Counter-proof: the default context has no workspace; nothing must be invented.
+        ToolResult result = execute("schedule_create", MAPPER.createObjectNode()
+                .put("name", "n").put("schedule_type", "interval").put("interval_seconds", 60)
+                .put("prompt", "p"));
+        assertTrue(result.isSuccess(), result::getError);
+        assertFalse(bodies.get(0).has("working_directory"));
+    }
+
+    @Test
+    void updateDoesNotInjectWorkspaceDirectory() {
+        // S-5 is create-only (Electron parity): update must not overwrite the saved directory.
+        ToolExecutionContext withWorkspace = ToolExecutionContext.builder("trusted-flow", "session-1")
+                .workspace(java.nio.file.Path.of("/tmp/schedule-workspace")).build();
+        ToolResult result = plugins.execute(withWorkspace, new ToolCall("schedule_update", "schedule_update",
+                MAPPER.createObjectNode().put("schedule_id", "schedule-1").put("name", "renamed")));
+        assertTrue(result.isSuccess(), result::getError);
+        assertFalse(bodies.get(0).has("working_directory"));
+    }
+
     private ToolResult execute(String name, JsonNode arguments) {
         return plugins.execute(context, new ToolCall(name, name, arguments));
     }

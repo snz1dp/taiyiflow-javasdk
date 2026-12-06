@@ -14,6 +14,7 @@
   - 2026-12-04：S-14（notice/voice_broadcast 调度，原 P-5）随 PN-D 落地（见 §2.2 S-14）。
   - **2026-12-06：P1 执行批次（S-8/S-9/S-10）+ P1 回报批次（S-11，含 S-13 duration_ms 顺带）已落地**——schedule 执行侧消费 metadata.reasoning/model/request_mode/timeout_seconds，command 模式走 ShellPlugin 沙盒边界（D3），超时按 timeout 回报，结果增 summary（末段/剥 think/≤100 字）与 duration_ms；新增 `ScheduleCommandExecutor`/`TaskTimeoutException` 两文件，改动 core 2 文件 + worker 7 文件；`AgentSessionTaskHandlerTest` 新增 12 项 schedule 对照/反证用例，core `StreamEventTest` 25/25、worker 全量回归 BUILD SUCCESS 零回归。
   - 提议：本批次（S-8/S-9/S-10/S-11）的设计与实现由新模型「**Qwen4-35B-A3B**」完成，特此登记以便追溯模型版本与产出对应关系。
+  - **2026-12-06：P2 首批（S-5/S-6）已落地**——create 缺省注入当前会话工作区目录（仅 create）；cleanScheduleParams 镜像 Electron 清理互斥调度参数（create + 改类型 update，置 null 语义），顺带补齐 delay_seconds 列与 once 二选一本地校验；改动仅 plugins 模块 ScheduleTools 一文件，`ScheduleToolsTest` 34→45 项（含 3 项反证），plugins 模块回归通过。
 
 ## 0. 审查方法与范围
 
@@ -30,7 +31,7 @@
 
 | 区域 | 结论 |
 |------|------|
-| 定时任务创建侧（ScheduleTools） | **7 项差距**，其中 4 项高危：扩展字段被后端静默丢弃、reasoning/model 不持久化、update 无读合并写、路由标识缺失导致任务派往桌面端 |
+| 定时任务创建侧（ScheduleTools） | **7 项差距**，其中 4 项高危：扩展字段被后端静默丢弃、reasoning/model 不持久化、update 无读合并写、路由标识缺失导致任务派往桌面端 —— **S-1~S-4 已于 2026-12-02 修复（P0 功能批次），S-5/S-6 已于 2026-12-06 修复（P2 首批），S-14 已随 PN-D 落地；仅 S-7 装配决策待定** |
 | 定时任务执行侧（AgentSessionTaskHandler） | **6 项差距**，其中 3 项高危：metadata.reasoning/model 不消费、request_mode（含 command 模式）被忽略、timeout_seconds 无客户端预算执行 —— **S-8/S-9/S-10 高危项已于 2026-12-06 修复（P1 执行批次），S-11 summary 已于同批修复（P1 回报批次）** |
 | 安全守卫（DangerousCommandGuard） | M2 基础版已对齐；`ff1c50e2` 增量**未复刻**：git 注入键覆盖不足（约 20 个键/子键族放行）、`--config-env` 语义差异；guardLoaderEnv 属边界差异非漏洞 |
 | 装配 | `BuiltinPlugins.registerSchedules` 全仓无生产调用方，数字员工默认不具备 schedule 工具（需集成决策） |
@@ -66,18 +67,22 @@
 - Java：ScheduleTools 一个路由字段都不传。DigitalWorker 场景下创建的任务会被派发到用户桌面端而非 worker 自身，或因桌面端不在线而路由失败。
 - 整改方向：从 worker 身份/协同握手信息注入 client_type/client_id/device_id；TaiyiAgent 主动形态需明确路由策略（决策点 D2）。
 
-#### S-5【中】创建时不默认注入当前工作区目录
+#### S-5【中】创建时不默认注入当前工作区目录 —— **已于 2026-12-06 修复（P2 首批）**
 
 - Electron：`payload.working_directory` 缺省时兜底 `store.agentWorkspace || store.sessionGroupWorkspaceDir`，避免 LLM 遗漏导致执行目录为空。
 - Java：`context.getWorkspace()` 可用但未使用。
-- 整改方向：create 时 working_directory 缺省注入 `context.getWorkspace()`。
+- **已实施（2026-12-06）**：`ScheduleTools.create` 在 working_directory 缺省/空白时注入 `context.getWorkspace()`（Builder 已保证绝对+归一化路径）；workspace 为 null 时不注入、不伪造（反证用例覆盖）；显式入参优先；**仅 create 兜底，update 不注入**（Electron 同款，避免覆盖已保存目录）。对照单测 `createDefaultsWorkingDirectoryToSessionWorkspace` / `createKeepsExplicitWorkingDirectoryOverWorkspace` / `createWithoutWorkspaceOmitsWorkingDirectory` / `updateDoesNotInjectWorkspaceDirectory`。
 
-#### S-6【中】不做互斥调度参数清理
+#### S-6【中】不做互斥调度参数清理 —— **已于 2026-12-06 修复（P2 首批）**
 
 - 后端事实：`validate_schedule_fields`（schemas.py:4390-4406）要求 delay_seconds/run_at/interval_seconds/cron_expr **必须且仅能提供一个**，且与 schedule_type 一致。
 - Electron：`cleanScheduleParams` 把非当前调度类型的参数置 null（create 与改类型的 update 都清理）。
 - Java：原样透传，LLM 多传参数时直接 422。
-- 整改方向：按 schedule_type 清理互斥参数后再提交；update 修改 schedule_type 时同样清理。
+- **已实施（2026-12-06）**：
+  - 新增 `cleanScheduleParams(payload)`（镜像 Electron schedule-tool-handle.js:429-443）：once 置 null interval_seconds/cron_expr；interval 置 null run_at/delay_seconds/cron_expr；cron 置 null run_at/delay_seconds/interval_seconds。**置 null 而非删除**——后端 Pydantic 校验把 null 计为未提供（`is not None`/`bool()`），与 Electron 语义一致。
+  - create 在 copyFields 后清理；update 仅在携带 schedule_type（改类型）时清理，不改类型时 payload 原样透传（反证用例覆盖）。
+  - 顺带补齐 `delay_seconds`：CREATE_FIELDS 与工具 schema 增列（后端 once 支持 delay_seconds 或 run_at 二选一，schemas.py:4400-4402）；`validateSchedule` once 分支改为 run_at/delay_seconds 恰一（双传/零传/非正整数均本地拒绝，零平台副作用）。
+  - 对照单测：`createCleansOtherTypeParametersLikeElectronCleanScheduleParams`、`createOnceAcceptsDelaySecondsWithoutRunAt`、`createOnceRejectsBothRunAtAndDelaySeconds`、`createOnceRejectsNonPositiveDelaySeconds`、`createOnceWithoutRunAtAndDelayIsRejected`、`updateTypeSwitchNullsOtherTypeParameters`、`updateWithoutTypeChangeDoesNotCleanParameters`（反证）。
 
 #### S-7【中·集成决策】registerSchedules 无生产调用方
 
@@ -217,7 +222,7 @@ Java 现状（DangerousCommandGuard.java:575-578 附近）仅 7 个前缀：`ali
    - 协议层：`StreamEvent.isSplitAssistantMessage()` 识别 message 事件 split_assistant_message=true（对照后端 process.py split_data），`StreamEventTest` 25/25 通过。
    - 执行层：`SessionExecution` 段跟踪（segmentText/lastSegmentText），`summarySourceText` 取最后一段（优先当前段→上一闭合段→全文），stripThinking 剥 think + summarize 截断 ≤100 字。
    - 结果回报：schedule result 增 summary + duration_ms（S-13 顺带）；非 schedule 任务历史形态零回归（result_payload.text 喂 task_result 通知契约不变）。
-5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。
+5. **P2**（S-5/S-6/S-12/S-13/S-7）：working_directory 兜底、互斥参数清理、恢复阶梯、会话标题、registerSchedules 装配决策。**S-5/S-6 已完成（2026-12-06，P2 首批）**：create 缺省注入 context.getWorkspace()（仅 create，update 不注入）；cleanScheduleParams 镜像 Electron 置 null 清理互斥参数（create + 改类型 update），顺带补齐 delay_seconds 列与 once 二选一本地校验；`ScheduleToolsTest` 34→45 项（新增 11 项含 3 项反证），plugins 模块回归通过（S-13 duration_ms 已随 P1 回报批次顺带落地）。剩余 S-12/S-7 待排期。
 6. **随 PN-D**（S-14，原 P-5）：notice/voice_broadcast 调度字段与 principal 路由维度，依赖 D3=A 通知口径确认（C-1），不单独排期。
 
 每批完成后按项目惯例运行最窄回归（`./mvnw test -pl <module> -am`），协议模型改动补对照单测；P0 安全批次建议追加与 Electron security.js 的逐键反证用例。

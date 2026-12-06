@@ -28,7 +28,7 @@ public final class ScheduleTools {
      * from the trusted ScheduleRoute, never from tool arguments.
      */
     private static final Set<String> CREATE_FIELDS = Set.of("name", "description", "schedule_type", "run_at",
-            "interval_seconds", "cron_expr", "prompt", "request_mode", "working_directory",
+            "delay_seconds", "interval_seconds", "cron_expr", "prompt", "request_mode", "working_directory",
             "session_id", "group_id", "timezone", "effective_start_at", "effective_end_at",
             "action_kind", "notice_payload");
     /** Extension option keys persisted inside metadata_payload, aligned with Electron SCHEDULE_OPTION_KEYS. */
@@ -36,7 +36,8 @@ public final class ScheduleTools {
             "mcp_server_ids", "skill_names");
     private static final String SCHEDULE_PROPERTIES = "\"name\":{\"type\":\"string\"},"
             + "\"description\":{\"type\":\"string\"},\"schedule_type\":{\"type\":\"string\",\"enum\":[\"once\",\"interval\",\"cron\"]},"
-            + "\"run_at\":{\"type\":\"string\"},\"interval_seconds\":{\"type\":\"integer\",\"minimum\":60},"
+            + "\"run_at\":{\"type\":\"string\"},\"delay_seconds\":{\"type\":\"integer\",\"minimum\":1},"
+            + "\"interval_seconds\":{\"type\":\"integer\",\"minimum\":60},"
             + "\"cron_expr\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"},"
             + "\"request_mode\":{\"type\":\"string\",\"enum\":[\"agent\",\"ask\",\"plan\",\"command\"]},"
             + "\"working_directory\":{\"type\":\"string\"},\"session_mode\":{\"type\":\"string\",\"enum\":[\"always_new\",\"new_once\",\"existing\"]},"
@@ -117,6 +118,18 @@ public final class ScheduleTools {
         validateExistingSession(effective);
         requireRoute();
         ObjectNode payload = copyFields(effective, CREATE_FIELDS);
+        // S-6: drop schedule parameters that belong to other schedule types before the backend
+        // "exactly one of delay_seconds/run_at/interval_seconds/cron_expr" check (Electron
+        // cleanScheduleParams). Nulling instead of removing mirrors Electron and keeps the
+        // backend validator counting them as unset.
+        cleanScheduleParams(payload);
+        // S-5: default the working directory to the current session workspace so LLM-created
+        // tasks do not run with an empty execution directory (Electron create fallback).
+        // The context workspace is already absolute+normalized; never fall back to another
+        // session's directory.
+        if (payload.path("working_directory").asText("").isBlank() && context.getWorkspace() != null) {
+            payload.put("working_directory", context.getWorkspace().toString());
+        }
         payload.put("flow_id", flowId(context));
         applyRoute(payload);
         // S-2: reasoning/model must be persisted with the task; what the UI selects at trigger
@@ -186,7 +199,12 @@ public final class ScheduleTools {
             }
             payload.put("action_kind", finalKind);
         }
-        if (payload.has("schedule_type")) validateSchedule(payload, true);
+        if (payload.has("schedule_type")) {
+            validateSchedule(payload, true);
+            // S-6: when the type changes, null out the other types' parameters so the backend
+            // update validator ("at most one scheduling parameter") does not reject the switch.
+            cleanScheduleParams(payload);
+        }
         boolean hasOptions = OPTION_KEYS.stream().anyMatch(arguments::has)
                 || arguments.has("reasoning") || arguments.has("model");
         boolean touchesSession = arguments.has("session_mode") || arguments.has("session_id");
@@ -408,10 +426,52 @@ public final class ScheduleTools {
         return result;
     }
 
+    /**
+     * S-6: null out scheduling parameters that belong to other schedule types (Electron
+     * cleanScheduleParams). The backend counts null as unset, so this satisfies the
+     * "exactly one" (create) / "at most one" (update) mutual-exclusion validators even when
+     * the caller passes leftover parameters from a previous type.
+     */
+    private static void cleanScheduleParams(ObjectNode payload) {
+        String type = payload.path("schedule_type").asText("");
+        switch (type) {
+            case "once" -> {
+                payload.putNull("interval_seconds");
+                payload.putNull("cron_expr");
+            }
+            case "interval" -> {
+                payload.putNull("run_at");
+                payload.putNull("delay_seconds");
+                payload.putNull("cron_expr");
+            }
+            case "cron" -> {
+                payload.putNull("run_at");
+                payload.putNull("delay_seconds");
+                payload.putNull("interval_seconds");
+            }
+            default -> { }
+        }
+    }
+
     private static void validateSchedule(JsonNode arguments, boolean required) {
         String type = requiredText(arguments, "schedule_type");
         switch (type) {
-            case "once" -> requiredText(arguments, "run_at");
+            case "once" -> {
+                // Backend once accepts delay_seconds OR run_at (exactly one of the four
+                // scheduling parameters); mirror that instead of requiring run_at only.
+                boolean hasRunAt = !arguments.path("run_at").asText("").isBlank();
+                JsonNode delay = arguments.get("delay_seconds");
+                boolean hasDelay = delay != null && !delay.isNull();
+                if (hasDelay && (!delay.canConvertToInt() || delay.asInt() <= 0)) {
+                    throw new IllegalArgumentException("delay_seconds must be a positive integer");
+                }
+                if (hasRunAt && hasDelay) {
+                    throw new IllegalArgumentException("run_at and delay_seconds are mutually exclusive");
+                }
+                if (!hasRunAt && !hasDelay) {
+                    throw new IllegalArgumentException("schedule_type=once requires run_at or delay_seconds");
+                }
+            }
             case "interval" -> {
                 if (arguments.path("interval_seconds").asInt(0) < 60) {
                     throw new IllegalArgumentException("interval_seconds must be at least 60");
