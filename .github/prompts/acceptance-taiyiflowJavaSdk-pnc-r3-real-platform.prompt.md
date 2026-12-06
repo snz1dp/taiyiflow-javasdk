@@ -37,7 +37,7 @@
 | -5a | 来源方主体收到 `task_result` 通知（REST 兜底） | PASS | PASS |
 | -5b | 通知 payload 终态 `status=success` & `senderPrincipalId=目标` | PASS | PASS |
 
-**观察项（OBS，被 D-TOOLREC-DICT 阻塞，不计入 PASS/FAIL；该缺陷已于 2026-12-05 修复闭环，OBS 项归因以复验报告 §3-1 口径更正——不可达是通道语义而非缺陷）：**
+**观察项（OBS，被 D-TOOLREC-DICT 阻塞，不计入 PASS/FAIL；该缺陷已于 2026-12-05 修复闭环，OBS 项归因以复验报告 §3-1 口径更正——不可达是通道语义而非缺陷。2026-12-06 再更正：后端已把 `tool_call_status` 桥接到发起端流，该通道语义已失效，部署新后端后 -1b 可在来源流内重新观察，详见复验报告 §3-1 末更正）：**
 - -1b：来源流内 `tool_call_status(send_todo)` 未观察到（后端 save 失败先于 publish）。
 - -2a：平台工具记录查询 404（message 行/工具记录未落表）。
 

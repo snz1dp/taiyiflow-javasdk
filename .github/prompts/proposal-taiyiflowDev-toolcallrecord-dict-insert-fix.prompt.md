@@ -186,6 +186,7 @@ record.__dict__.pop("_sa_instance_state", None)
 - 清单覆盖：#1 工具记录存在 / #2 tool_call_status 事件（attach 观察端）/ #3 按 id 查询 200 非 404 / #4 result 为 JSON 字符串且 result_token_count>0 / #5 list_collaboration_tasks 同形态全过。
 - 关键口径定案（复验过程中新发现，已回填报告 §3）：
   1. `tool_call_status` 只进内存通道与 attach 订阅者、**不进发起端 SSE**（后端 `process.py:1384` 设计语义）——R-3 OBS 项不可达归因更正为通道语义而非缺陷；消费方需另开 attach 观察端。
+     **（2026-12-06 更正：本条已失效。后端在分支 `feature/agent-loop-graceful-shutdown` 把通道内的 `tool_call_status` 全量回投发起端队列（`events.py` 的 `_bridge_to_origin`，后端提交 `592f5db65e`，仅单元测试验证、未做真实环境复验），发起端流上可直接观察到该事件，消费方不必另开 attach 观察端；SDK 零改动即正确消费，详见复验报告 §3-1 末更正。）**
   2. 事件 `result` 为 JSON 字符串（与 REST 记录同口径），消费方解析需兼容 TextNode。
   3. messageId/taskId 以 messages 列表 + message 级 tool-calls REST 权威提取。
 - 遗留（与本缺陷无关，维持不变）：方案 C（TypeDecorator 根治）已登记低优先级技术债；同模式代码 `message/crud.py` `_strip_message_table_watermark` 未纳入本次修改。

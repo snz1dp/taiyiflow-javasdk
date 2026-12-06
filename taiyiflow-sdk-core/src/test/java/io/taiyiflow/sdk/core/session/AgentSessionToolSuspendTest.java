@@ -178,6 +178,43 @@ class AgentSessionToolSuspendTest {
     }
 
     @Test
+    void bridgedInFlightStatusesDoNotDisturbOriginRun() throws Exception {
+        // The backend bridges tool_call_status into the origin stream, so every tool call of
+        // this session now reports its in-flight statuses. They are observation only: no
+        // assistant text, no outstanding suspension, normal close still lands DONE.
+        tailEvents = List.of(toolCallStatus("waiting_result"), toolCallStatus("success"), SERVER_CLOSE);
+        List<String> observed = new CopyOnWriteArrayList<>();
+        List<String> chunks = new CopyOnWriteArrayList<>();
+        AgentSession session = agent.newSession("session-1")
+                .onStream(new StreamHook() {
+                    @Override
+                    public void onToolCallStatus(String sessionId, ToolCallStatus status) {
+                        observed.add(status.getStatus());
+                    }
+
+                    @Override
+                    public void onChunk(String sessionId, String text) {
+                        chunks.add(text);
+                    }
+                })
+                .chat("hello");
+
+        awaitState(session, SessionState.DONE);
+        assertEquals(SessionState.DONE, session.getState());
+        assertEquals(List.of("waiting_result", "success"), observed);
+        assertEquals(List.of("working"), chunks);
+        assertFalse(session.getRunContext().hasOutstandingSuspensions());
+    }
+
+    private static String toolCallStatus(String status) {
+        return "event: message\n"
+                + "data: {\"name\":\"tool_call_status\",\"run_id\":\"run-1\","
+                + "\"execution_attempt_id\":\"attempt-1\",\"tool_call\":{\"call_id\":\"c-1\","
+                + "\"run_id\":\"run-1\",\"session_id\":\"session-1\",\"tool_name\":\"local_tool\","
+                + "\"status\":\"" + status + "\"}}\n\n";
+    }
+
+    @Test
     void toolCallStatusHookObservesSuspension() throws Exception {
         tailEvents = List.of(TOOL_CALL_WAITING, TOOL_SUSPEND_CHECKPOINT, SERVER_CLOSE);
         List<ToolCallStatus> observed = new CopyOnWriteArrayList<>();
