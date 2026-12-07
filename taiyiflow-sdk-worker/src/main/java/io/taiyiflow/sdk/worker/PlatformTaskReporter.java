@@ -28,11 +28,27 @@ public final class PlatformTaskReporter implements TaskReporter {
     // 回报必须经此发送器走 WS；未接线或 WS 未连接时抛异常进入 REPORT_UNKNOWN，
     // 由 connection.ready 后 flushUnknownReports 补传，绝不静默丢弃。
     private volatile CancelledStatusSender cancelledStatusSender;
+    // S-7 双凭证验收：worker 通过协同 WS（tyac- 接入凭证）接收 schedule 任务时，执行回报
+    // 必须走 WS task.* 事件而非 REST /client/schedules/runs/{id}/report——后者不在后端
+    // tyac- 白名单（auth/utils.py PRINCIPAL_CREDENTIAL_ALLOWED_PREFIXES）内，tyac- 调用必 403。
+    // 后端 _record_schedule_feedback 已支持 WS 回报（归属校验用 WS 连接 owner + 终态幂等丢弃），
+    // SDK 侧 sendScheduleAck/Status/Result/Error 与后端事件格式一一对应。
+    private volatile ScheduleStatusSender scheduleStatusSender;
 
     @FunctionalInterface
     public interface CancelledStatusSender {
         /** Sends task.status(status=cancelled) over the collaboration WS; must throw when undeliverable. */
         void send(String taskId, String cancelRequestId, Long expectedVersion) throws Exception;
+    }
+
+    @FunctionalInterface
+    public interface ScheduleStatusSender {
+        /**
+         * Sends a schedule execution report over the collaboration WS.
+         * Maps to backend _record_schedule_feedback: ack→running, status→按 status 字段,
+         * result→success(result_payload), error→failed(error_message). Must throw when undeliverable.
+         */
+        void send(String scheduleId, String runRecordId, String status, Object result, String error) throws Exception;
     }
 
     public PlatformTaskReporter(String baseUrl, WorkerAuth auth, Duration timeout,
@@ -53,6 +69,12 @@ public final class PlatformTaskReporter implements TaskReporter {
     /** Wires the collaboration-WS sender for cancelled terminal confirmation (D-AI4-CANCEL). */
     public PlatformTaskReporter cancelledStatusSender(CancelledStatusSender sender) {
         this.cancelledStatusSender = sender;
+        return this;
+    }
+
+    /** Wires the collaboration-WS sender for schedule execution reports (S-7 dual-credential). */
+    public PlatformTaskReporter scheduleStatusSender(ScheduleStatusSender sender) {
+        this.scheduleStatusSender = sender;
         return this;
     }
 
@@ -187,6 +209,19 @@ public final class PlatformTaskReporter implements TaskReporter {
     private void reportSchedule(CollaborationPlugin.TaskDispatch task, String status, ObjectNode result,
                                 String error, ObjectNode report) throws Exception {
         String runRecordId = requireRunRecordId(task);
+        // S-7 双凭证验收：worker 经协同 WS（tyac- 接入）接收 schedule 任务时，回报走 WS task.*
+        // 事件（后端 _record_schedule_feedback 归属校验用 WS 连接 owner + 终态幂等丢弃）。
+        // tyac- 凭证调 REST /client/schedules/runs/{id}/report 必被白名单 403，故 WS 优先。
+        // 未接线 WS 发送器（非 worker/非 WS 接入场景）时回退 REST，保持向后兼容。
+        ScheduleStatusSender wsSender = scheduleStatusSender;
+        if (wsSender != null) {
+            String scheduleId = task.scheduleId == null ? "" : task.scheduleId;
+            auth.executeWithRetry(() -> {
+                wsSender.send(scheduleId, runRecordId, status, result, error);
+                return null;
+            });
+            return;
+        }
         auth.executeWithRetry(() -> {
             JsonNode snapshot = schedules.getRun(runRecordId);
             if (matchesTerminal(snapshot, status, result, null,

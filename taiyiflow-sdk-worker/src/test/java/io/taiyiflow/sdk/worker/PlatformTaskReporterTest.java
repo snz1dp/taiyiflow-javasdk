@@ -164,6 +164,49 @@ class PlatformTaskReporterTest {
     }
 
     @Test
+    void scheduleTerminalReportsGoOverWsSenderWithZeroRestCalls() throws Exception {
+        // S-7 双凭证验收：接线 scheduleStatusSender 后，schedule 终态回报走协同 WS task.* 事件，
+        // 不再发 REST /client/schedules/runs/{id}/report（tyac- 凭证调该 REST 必被白名单 403）。
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error) ->
+                sent.add(scheduleId + "|" + runRecordId + "|" + status
+                        + "|" + (result == null ? "-" : result) + "|" + (error == null ? "-" : error)));
+
+        CollaborationPlugin.TaskDispatch sched = schedule();
+        sched.scheduleId = "sched-1";
+        reporter.running(sched, null);
+        reporter.success(sched, "done");
+        reporter.failure(sched, "boom");
+        reporter.timeout(sched, "timed out", 1500L);
+
+        synchronized (requests) {
+            // WS 优先路径零 REST 请求（无 GET 快照、无 POST report）。
+            assertEquals(0, requests.size());
+        }
+        assertEquals(List.of(
+                "sched-1|run-record-1|running|-|-",
+                "sched-1|run-record-1|success|{\"result\":\"done\"}|-",
+                "sched-1|run-record-1|failed|-|boom",
+                "sched-1|run-record-1|timeout|-|timed out"), sent);
+    }
+
+    @Test
+    void scheduleWsSenderFailurePropagatesForReportUnknownCompensation() throws Exception {
+        // WS 发送器不可用时抛异常 → TaskExecutor 记 REPORT_UNKNOWN，connection.ready 后补传，绝不静默丢弃。
+        PlatformTaskReporter reporter = reporter();
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error) -> {
+            throw new IllegalStateException("Collaboration WS not connected; schedule report undeliverable");
+        });
+        CollaborationPlugin.TaskDispatch sched = schedule();
+        sched.scheduleId = "sched-1";
+        assertThrows(IllegalStateException.class, () -> reporter.success(sched, "done"));
+        synchronized (requests) {
+            assertEquals(0, requests.size());
+        }
+    }
+
+    @Test
     void cancelledWithoutSenderThrowsForReportUnknownCompensation() throws Exception {
         taskSnapshot.put("status", "running").put("version", 9);
         PlatformTaskReporter reporter = reporter();
