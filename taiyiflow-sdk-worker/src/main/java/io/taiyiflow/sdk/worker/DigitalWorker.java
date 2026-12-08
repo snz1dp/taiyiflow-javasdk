@@ -204,7 +204,7 @@ public final class DigitalWorker {
             });
             // S-7 双凭证验收：schedule 任务经协同 WS（tyac- 接入）执行后，回报走 WS task.* 事件
             // （后端 _record_schedule_feedback），而非 tyac- 白名单外的 REST report 接口。
-            platformReporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error) -> {
+            platformReporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs) -> {
                 CollaborationPlugin plugin = this.collaboration;
                 if (plugin == null) {
                     throw new IllegalStateException(
@@ -214,7 +214,7 @@ public final class DigitalWorker {
                     case "running" -> plugin.sendScheduleStatus(scheduleId, runRecordId, "running");
                     case "success" -> plugin.sendScheduleResult(scheduleId, runRecordId, result);
                     case "failed" -> plugin.sendScheduleError(scheduleId, runRecordId, error);
-                    case "timeout" -> plugin.sendScheduleStatus(scheduleId, runRecordId, "timeout");
+                    case "timeout" -> plugin.sendScheduleStatus(scheduleId, runRecordId, "timeout", durationMs);
                     case "cancelled" -> plugin.sendScheduleStatus(scheduleId, runRecordId, "cancelled");
                     default -> throw new IllegalArgumentException("Unsupported schedule report status " + status);
                 }

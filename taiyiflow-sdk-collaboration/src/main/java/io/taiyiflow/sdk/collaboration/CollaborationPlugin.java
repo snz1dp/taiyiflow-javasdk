@@ -516,23 +516,27 @@ public class CollaborationPlugin {
     }
 
     public void sendScheduleAck(String scheduleId, String runRecordId) {
-        sendScheduleEnvelope("task.ack", scheduleId, runRecordId, null, null, null);
+        sendScheduleEnvelope("task.ack", scheduleId, runRecordId, null, null, null, null);
     }
 
     public void sendScheduleStatus(String scheduleId, String runRecordId, String status) {
-        sendScheduleEnvelope("task.status", scheduleId, runRecordId, status, null, null);
+        sendScheduleStatus(scheduleId, runRecordId, status, null);
+    }
+
+    public void sendScheduleStatus(String scheduleId, String runRecordId, String status, Long durationMs) {
+        sendScheduleEnvelope("task.status", scheduleId, runRecordId, status, null, null, durationMs);
     }
 
     public void sendScheduleResult(String scheduleId, String runRecordId, Object result) {
-        sendScheduleEnvelope("task.result", scheduleId, runRecordId, null, result, null);
+        sendScheduleEnvelope("task.result", scheduleId, runRecordId, null, result, null, null);
     }
 
     public void sendScheduleError(String scheduleId, String runRecordId, String error) {
-        sendScheduleEnvelope("task.error", scheduleId, runRecordId, null, null, error);
+        sendScheduleEnvelope("task.error", scheduleId, runRecordId, null, null, error, null);
     }
 
     private void sendScheduleEnvelope(String event, String scheduleId, String runRecordId,
-                                      String status, Object result, String error) {
+                                      String status, Object result, String error, Long durationMs) {
         ObjectNode payload = mapper.createObjectNode()
                 .put("schedule_id", scheduleId)
                 .put("run_record_id", runRecordId)
@@ -545,6 +549,9 @@ public class CollaborationPlugin {
         }
         if (error != null) {
             payload.put("error", error);
+        }
+        if (durationMs != null && durationMs > 0) {
+            payload.put("duration_ms", durationMs);
         }
         sendEnvelope(event, payload);
     }

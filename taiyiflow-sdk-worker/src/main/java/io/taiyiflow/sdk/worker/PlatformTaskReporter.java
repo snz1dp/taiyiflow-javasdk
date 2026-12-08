@@ -47,8 +47,9 @@ public final class PlatformTaskReporter implements TaskReporter {
          * Sends a schedule execution report over the collaboration WS.
          * Maps to backend _record_schedule_feedback: ack→running, status→按 status 字段,
          * result→success(result_payload), error→failed(error_message). Must throw when undeliverable.
+         * durationMs: optional execution duration in milliseconds (timeout scenario).
          */
-        void send(String scheduleId, String runRecordId, String status, Object result, String error) throws Exception;
+        void send(String scheduleId, String runRecordId, String status, Object result, String error, Long durationMs) throws Exception;
     }
 
     public PlatformTaskReporter(String baseUrl, WorkerAuth auth, Duration timeout,
@@ -216,8 +217,9 @@ public final class PlatformTaskReporter implements TaskReporter {
         ScheduleStatusSender wsSender = scheduleStatusSender;
         if (wsSender != null) {
             String scheduleId = task.scheduleId == null ? "" : task.scheduleId;
+            Long durationMs = report.hasNonNull("duration_ms") ? report.get("duration_ms").asLong() : null;
             auth.executeWithRetry(() -> {
-                wsSender.send(scheduleId, runRecordId, status, result, error);
+                wsSender.send(scheduleId, runRecordId, status, result, error, durationMs);
                 return null;
             });
             return;

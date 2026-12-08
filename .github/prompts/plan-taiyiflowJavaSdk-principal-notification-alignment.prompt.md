@@ -51,6 +51,12 @@ graph LR
 | todos REST：`POST /agents/client/principals/todos`（ClientTodoCreate），源主体固定为调用者人类默认主体 | `agent_principal_client.py:147-190` |
 | notification-policy REST：`GET/PUT /agents/client/principals/{id}/notification-policy` | `agent_principal_client.py:83-134` |
 
+> **口径定案（2026-12-08 代码核实）：来源主体 = 凭证身份服务端解析，请求体不可自报。**
+> - todos 派发：`create_client_todo` 以 `resolve_human_principal(current_user.userid, is_service_account=False)` 服务端解析来源主体（`agent_principal_client.py:163`），`ClientTodoCreate` 请求体**无任何来源主体字段**，调用方无法自报或伪造。
+> - 协同任务创建：`create_agent_client_collaboration` 服务端固定 `source_principal_type="user"` + `source_principal_id=current_user.userid`（`agent_client.py:1289`），两条派发通道口径统一。
+> - SDK 结论：`PrincipalClient.TodoCreate` 现有字段面与后端 Pydantic 逐一对照无缺口，**不得增加来源主体参数**——零改动即正确；与 R-4 验收（R4-1b source_principal_id=root 桌面默认主体）及 S-7「调用者身份」语义一致。全仓回归 1133 tests BUILD SUCCESS（2026-12-08）。
+> - 区分（chat 通道，2026-12-08 逐行核实 `process.py:628-663`）：`principal_id`（会话归属主体）与 `actor_principal_id`（发起主体）均为**可显式声明**字段（PN-B 已落地 Builder 静态默认 + 每请求优先），但**声明≠自报生效**——服务端逐一校验归属当前账号（`owner_user_id != current_user.userid` 即拒绝，防冒充他人主体写入消息/会话归属），actor ≠ principal 时另需 `ensure_principal_delivery_allowed` 派发准入，跨账号审批未过即拒绝；未声明时服务端按凭证身份回落 `resolve_human_principal`。与本条「来源主体不可自报」不冲突——派发通道（todos/协同任务）的来源主体是**审计身份**，请求体无字段、完全服务端解析；chat 通道的主体字段是**发起意图/归属声明**，可声明但受账号归属与准入校验约束，非自由伪造。
+
 ---
 
 ## 1. Phase PN-A：通知接收装配与 task_result 自动对账（P-2，D2=B）
@@ -252,6 +258,7 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 > - **文档**：digital-worker.md 新增「todos 派发与通知策略（PN-D 首期）」章节并更新边界；plugins.md ScheduleTools 段补可信路由与 S-14 说明。
 > - **待办**：~~真实验收 R-4（账号凭证形态）待执行~~ **R-4 已于 2026-12-04 收口 12/12 PASS**（报告 acceptance-taiyiflowJavaSdk-pnd-r4-real-platform.prompt.md）；C-1（PN-D2 通知发送）/C-2（tyac- 白名单扩展）仍为外部确认项。
 > - **D-RESULT-THINK 修复（2026-12-04，R-4 后续发现）**：`AgentSessionTaskHandler` 终态 `result_payload.text` 原样累积 `data.chunk`（含后端流内 `<tag>thinking</tag>` 推理块），经平台 task_result 通知逐字外泄给接收方。修复：新增包内 `stripThinking`（镜像 CLI `splitThinkingContent` 语义——多段/未闭合 think 块全剥离、可见段 trim 后空行连接），`run()` 终态与 `watchAdoptedOutcome` 收养终态两处回报统一走 `visibleResultText()`；流式观察（StreamHook）不受影响。新增单测 3 项（剥离语义含无标签反证 / todo 端到端 SSE 夹具 / 收养 resume 端到端），全仓回归 BUILD SUCCESS。
+> - **来源主体口径复核（2026-12-08，防回归依据）**：再次逐行核实 `create_client_todo`（`agent_principal_client.py:156-199`）与 `create_agent_client_collaboration`（`agent_client.py:1289`）——来源主体均由 REST 凭证身份服务端解析、请求体不可自报（详见 §0 速查表后口径定案）。`PrincipalClient.TodoCreate` 字段面与后端逐一对照无缺口，**不新增来源主体参数**；`actor_principal_id` 赋值链（ChatRequest ↔ RequestDefaults ↔ Builder）与后端校验语义（`process.py:619-663`）亦核实对齐。SDK 零改动零缺陷，全仓 1133 tests BUILD SUCCESS。
 
 ---
 

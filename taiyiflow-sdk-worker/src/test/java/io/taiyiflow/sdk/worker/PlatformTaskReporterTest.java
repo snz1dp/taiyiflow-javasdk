@@ -169,9 +169,10 @@ class PlatformTaskReporterTest {
         // 不再发 REST /client/schedules/runs/{id}/report（tyac- 凭证调该 REST 必被白名单 403）。
         PlatformTaskReporter reporter = reporter();
         List<String> sent = new ArrayList<>();
-        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error) ->
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs) ->
                 sent.add(scheduleId + "|" + runRecordId + "|" + status
-                        + "|" + (result == null ? "-" : result) + "|" + (error == null ? "-" : error)));
+                        + "|" + (result == null ? "-" : result) + "|" + (error == null ? "-" : error)
+                        + "|" + (durationMs == null ? "-" : durationMs)));
 
         CollaborationPlugin.TaskDispatch sched = schedule();
         sched.scheduleId = "sched-1";
@@ -185,17 +186,17 @@ class PlatformTaskReporterTest {
             assertEquals(0, requests.size());
         }
         assertEquals(List.of(
-                "sched-1|run-record-1|running|-|-",
-                "sched-1|run-record-1|success|{\"result\":\"done\"}|-",
-                "sched-1|run-record-1|failed|-|boom",
-                "sched-1|run-record-1|timeout|-|timed out"), sent);
+                "sched-1|run-record-1|running|-|-|-",
+                "sched-1|run-record-1|success|{\"result\":\"done\"}|-|-",
+                "sched-1|run-record-1|failed|-|boom|-",
+                "sched-1|run-record-1|timeout|-|timed out|1500"), sent);
     }
 
     @Test
     void scheduleWsSenderFailurePropagatesForReportUnknownCompensation() throws Exception {
         // WS 发送器不可用时抛异常 → TaskExecutor 记 REPORT_UNKNOWN，connection.ready 后补传，绝不静默丢弃。
         PlatformTaskReporter reporter = reporter();
-        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error) -> {
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs) -> {
             throw new IllegalStateException("Collaboration WS not connected; schedule report undeliverable");
         });
         CollaborationPlugin.TaskDispatch sched = schedule();
