@@ -204,6 +204,14 @@ Java 数字人可持 tyac- 凭证以 assistant/agentbot 主体上线；会话归
 > - **文档**：`docs/digital-worker.md` 新增「todo 任务接收执行（PN-C）」小节并更新边界；`docs/collaboration.md` 能力串同步。
 > - **真实验收 R-3 已于 2026-12-05 收口（22/22 PASS × A/B 两轮）**，报告 `acceptance-taiyiflowJavaSdk-pnc-r3-real-platform.prompt.md`；SDK 零改动零缺陷。前置发现并登记后端缺陷 **D-TOOLREC-DICT**（`save_tool_call_record` 的 `model_copy` 共享 `_sa_instance_state`，dict→str 序列化后 SQLAlchemy flush 仍取原始 dict → 服务端内置工具记录首次 INSERT 抛 `cannot adapt type 'dict'`、`tool_call_status` 不发布；派发先于保存故 todo 任务本体不受影响）。harness 改以平台协同任务列表 REST 权威提取 taskId，观察类断言降级 OBS；后端缺陷登记修复方向待后端团队处理，不擅自修改活跃分支。**【2026-12-05 更新：后端已修复（taiyiflow-dev `d03ccdaa98`），SDK 侧复验 10/10 PASS，缺陷闭环，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`】**
 
+> **增补实施（2026-12-08）：todo 调用者身份转发（actor_principal_id，sameOwnerProbe 只读同账号探针）——SDK 侧已实施，单测收口；跨账号形态待后端确认（C-5），真实验收待执行。**
+> - **动机**：S-7「调用者身份」语义收口后，todo 执行侧补齐发起主体归属——agent 主体派发的 todo 在目标 worker 执行时，chat 请求应把派发方主体声明为 `actor_principal_id`（后端 `process.py:628-663` 校验归属后落库），否则 run 归属回落会话主体、丢失「谁发起」的审计信息。与 §0 口径定案一致：**声明≠自报生效**，服务端仍是归属与准入的权威。
+> - **协议层（CollaborationPlugin.taskFromPayload）**：补解析派发 payload **顶层** `source_principal_type`/`source_principal_id`（后端 `_build_dispatch_payload` 顶层字段）→ `TaskDispatch.sourcePrincipalType/sourcePrincipalId` 可空观察字段。**关键口径**：仅 `source_principal_type=agent` 形态的 `source_principal_id` 是真实主体 ID；`user` 形态携带的是裸 userid（create_task 归一化），**绝不可当主体 ID 转发**。缺字段为 null 不抛错，原始 payload 保留。
+> - **执行层（AgentSessionTaskHandler.todoChatRequest）**：新增包内 `sessionPrincipalIdSupplier`（惰性读本 worker 会话主体）与 `sameOwnerProbe`（`Function<TaskDispatch, Boolean>`：TRUE=同账号可转发 / FALSE=跨账号绝不转发 / null=未知不转发不阻塞）两个接线点，默认均为「不注入」保持既有行为。转发条件全部满足才 `setActorPrincipalId`：①type=agent 且 id 非空；②actor ≠ 本 worker 会话主体（自身派发跳过探针与注入，后端默认归属已正确）；③探针返回 TRUE。探针抛异常按 null 处理（归属尽力而为，**绝不因探针失败而使任务失败**）；未转发时 log.info 留痕，后端回落会话主体归属。
+> - **装配层（DigitalWorker）**：接线 `sessionPrincipalIdSupplier(this::sessionPrincipalId)`；`sameOwnerProbe` 实现为**两步只读平台取证**（经 CollaborationTaskClient，GET 均在 tyac- REST 白名单内，零写调用）：① GET 本任务平台记录 `/agents/client/collaborations/{taskId}`——`owner_user_id` 非空且记录的 `source_principal_*` 与派发 payload 一致（不一致即 payload 不可信，返回 null）；② GET 任务列表（limit=100）找「来源主体作为**执行方** principal_id 且 owner 同账号」的任务记录——执行方归属由平台分配不可自报，以此证明来源主体属于本 worker 账号。任何一步失败/无证据 → null（不注入）。**SDK 绝不从 ID 形态猜测归属**。
+> - **测试（+8，全仓 1133 tests BUILD SUCCESS，2026-12-08 复跑确认）**：`AgentSessionTaskHandlerTest` 59→65（+6：同账号 TRUE 转发 / 跨账号 FALSE 与未知 null 均不转发（反证）/ user 形态即使探针 TRUE 也不转发（反证）/ 自身派发跳过探针与注入 / 未接线探针保持既有不注入 / 探针抛异常不阻塞执行）；`CollaborationProtocolTest` +2（顶层 caller identity 解析 / 缺省 null 且 user 形态原样保留）。
+> - **边界与待办**：跨账号 agentbot 派发形态当前**恒不转发**（探针只认「同账号执行方证据」，跨账号归属证明口径**待后端确认，登记 C-5**）；真实平台验收（同账号 agent 主体派 todo → 目标 worker chat 首帧 actor_principal_id 断言 + 平台会话归属核对）待执行。不改动 PN-D 派发面（TodoCreate 仍无来源主体字段，禁令不变）。
+
 ---
 
 ## 4. Phase PN-D：todos 派发与通知策略客户端（P-4 首期，D3=A）
@@ -266,6 +274,7 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 | C-1 | assistant 主体 REST 通知创建口径（D3=A） | PN-D2 通知发送 | 与后端确认是否开放、路径与鉴权；确认前不实施 |
 | C-2 | tyac- 白名单是否扩展覆盖 `/agents/client/principals/todos` 与 notification-policy | PN-D 的 tyac- 形态可用性 | 与后端确认；未扩展前 SDK 按 §4.3 明确报错，账号凭证形态先行 |
 | C-3 | `connection.kicked` 凭证失效 reason 的结构化取值 | PN-B §2.6 判断条件 | 实施时读后端代码核实；无结构化 reason 则 tyac- 形态 kicked 一律停自动重连 |
+| C-5 | 跨账号 agentbot 派发 todo 时来源主体的归属证明口径（2026-12-08 登记） | PN-C 增补「调用者身份转发」的跨账号形态 | 与后端确认：当前 sameOwnerProbe 只认「同账号执行方证据」，跨账号来源恒不转发（后端回落会话主体归属，执行不受影响）；后端给出权威归属查询口径后再扩展探针，SDK 不猜测归属 |
 | C-4 | **tyac- 经网关传输组合的定案与实测**（演进：D5 原 query+header 双凭证 → 2026-12-03 落地补记否定 query 通道 → **同日事实补记二收敛为独立头方案** → **同日 ①②③ 全部收口：后端改造草案落地 + 真实网关端到端 17/17 PASS，见 §6.1 实测记录**；③ 按方案 a 实施并实测验证，头名 `X-Taiyi-Principal-Credential` 实测生效；**后端已于 2026-12-03 提交入库 `22218529eb`，C-4 全部待办闭环**）。原验证项（已完成）：① **独立头方案端到端实测**——`Authorization: Bearer <网关凭证>` + `X-Taiyi-Principal-Credential: tyac-...`（头名待后端定）经网关 WS 握手与 REST 各一轮，确认头到达后端且凭证分支命中（**前提：后端消费点改造先行**，现状两分支均只读 Authorization，独立头无消费点，改动面见 §6.1）；② 网关认证时是否仍注入 `X-Credential-*` 头及其对 WS 凭证分支的影响（WS 凭证分支优先语义已核实不受影响，实测复核即可）；③ REST 侧网关身份头压制（auth/utils.py:79-80）的处理口径二选一——**方案 a**：独立头分支豁免网关头压制（tyac- 主体优先，路径白名单与人工操作拒绝清单保留；安全含义：过网关请求可用独立头声明主体，需后端团队确认接受）；**方案 b**：REST 不改，tyac- worker 的 REST 回报落网关凭证主体，确认该主体与 tyac- 主体 owner 一致时的对账/审计口径，不一致时网关凭证选用主体 owner 的会话令牌 | ~~PN-B 传输实现阻塞~~ **已解除（2026-12-03）**：①17/17 PASS、②网关仅注入 X-Credential-* 且凭证分支优先不受影响（W1/W3 实证）、③方案 a 实测生效——REST 回报身份落 tyac- 主体账号（R8 反证 3117→7），R-2/R-6 按主体账号口径断言；PN-B 可启动（SDK 传输层零改动，装配层改动面见 §6.1） | 本机融合网关实测（AL-4 同款环境）。后端代码事实已核实：WS `_resolve_credential_principal` 命中即走 `get_loginuser_by_userid(owner_user_id)`，**不依赖网关登录头**（service.py:1678-1683 注释明示）；`get_websocket_loginuser` 让位网关头仅发生在凭证分支未命中时。R5 D-WS"WS 只认 Authorization"结论**恢复有效**（本机实测：未带 Bearer 头 302→登录页）。**网关透传 `X-Taiyi-*` 为用户澄清事实（2026-12-03），①实测时一并复核** |
 
 ### 6.1 C-4 独立头方案改动面盘点（2026-12-03，三侧代码核实）
@@ -321,4 +330,22 @@ Java 侧具备"向其他主体派待办"与"读写自身通知策略"的 REST �
 - 代码：WorkerHook / DigitalWorker / TaskResultReconciler（PN-A）；WorkerAuth / WorkerConfig(.Loader) / DigitalWorkerMain / CollaborationPlugin / TaiyiAgent(.Builder) / ChatRequest 赋值链（PN-B）；WORKER_CAPABILITIES / isAgentSessionTask / taskFromPayload（PN-C）；ClientDirectoryClient 或 PrincipalClient / DigitalWorker.dispatchTodo（PN-D）。
 - 测试：各 Phase  listed 单测 + 协议对照更新 + 全仓回归。
 - 文档：docs/skills.md 修正、digital-worker.md / collaboration.md 增补、S 系列报告补登记、AGENTS.md 登记。
-- 验收：§7 矩阵真实验收报告（落盘 `.github/prompts/acceptance-taiyiflowJavaSdk-principal-notification.prompt.md`）。
+- 验收：§7 矩阵真实验收报告（落盘 `.github/prompts/acceptance-taiyiflowJavaSdk-principal-notification.prompt.md`）。## 10. 变更记录
+
+### 2026-12-08：「不可自报」口径全文一致性审查（文档修正，零代码改动）
+
+- **触发**：S-7 双凭证验收收口后，用户质询「worker 必须用调用者身份」与「来源主体不可自报」是否矛盾；经取证澄清口径（派发 owner 取 REST 凭证解析的调用者身份，来源主体服务端权威解析、请求体无字段），随后对本文档全文（331 行）做逐节一致性审查。
+- **审查范围**：速查表口径定案（D1–D5）、PN-B §2.5 会话归属、PN-D §4.1 createTodo 字段清单与 S-14 ScheduleRoute、PN-A b 档派发登记、§7 R-3/R-4 验收记录、PN-E P-6 skills.md 缓存键修正。
+- **发现与修正（1 处）**：§0「区分」条目原表述只提 `actor_principal_id` 可显式声明，未覆盖 PN-B 同时注入的 `principal_id`（会话归属主体），易被误读为与「不可自报」冲突。经逐行核实后端 `process.py:628-663` 后重写：
+  - `principal_id` 与 `actor_principal_id` **均可声明，但声明≠自报生效**——服务端逐一校验 `owner_user_id` 归属当前账号（不归属即拒绝，防冒充他人主体写入消息/会话归属）；actor ≠ principal 时另过 `ensure_principal_delivery_allowed` 派发准入（跨账号审批未过即拒绝）；未声明时按凭证身份回落 `resolve_human_principal`。
+  - 明确两通道本质区别：**派发通道**（todos/协同任务）来源主体是审计身份，请求体无字段、完全服务端解析；**chat 通道**主体字段是归属/意图声明，可声明但受账号归属与准入校验约束，非自由伪造。
+  - 行号引用同步修正 619→628（实际校验代码位于 `process.py:628-663`）。
+- **核对无冲突项**：D4/D5 与速查表「自报 client-type」（连接终端类型声明，另一维度，后端以凭证裁决主体）；PN-B §2.5 principalId 注入与 identity.principal-id 覆盖（可声明受校验）；PN-D createTodo 字段清单（无来源主体字段，与禁令一致）；S-14 受信路由盖章（SDK 侧防伪造，方向同口径）；PN-A b 档派发登记（本地 taskId 缓存，非身份自报）；R-3/R-4 验收记录（服务端解析口径实证）；P-6 skills.md 合成隔离键（非平台主体，无残留歧义）。
+- **结论**：全文从速查表口径 → PN-B 赋值链 → PN-D 字段禁令 → 验收实证形成闭环，「不可自报」（审计来源）与「可声明受校验」（chat 归属/意图）边界在所有出现点表述一致；本次仅文档修正，SDK/后端零代码改动，无回归影响。
+
+### 2026-12-08：PN-C 增补「todo 调用者身份转发」实施登记（补记，代码此前已落地未登记）
+
+- **改动面**：`CollaborationPlugin.taskFromPayload` 顶层 `source_principal_type/source_principal_id` 解析（+2 对照单测）；`AgentSessionTaskHandler.todoChatRequest` 条件转发 `actor_principal_id`（sessionPrincipalIdSupplier + sameOwnerProbe 双接线点，默认不注入，+6 单测含 3 项反证）；`DigitalWorker` 两步只读同账号探针接线（GET 本任务记录一致性核对 → GET 任务列表执行方归属证明，零写调用）。详见 §3 PN-C 增补实施块。
+- **口径**：与 §0「声明≠自报生效」一致——SDK 仅在平台可证明同账号归属时声明 actor，服务端仍逐一校验归属与派发准入；user 形态裸 userid 绝不转发；探针失败/未知一律不注入且不阻塞执行。
+- **验证**：全仓 `./mvnw test` 1133 tests，0 failures，0 errors，1 skipped（既有），BUILD SUCCESS（2026-12-08 复跑取证，surefire 报告核对 6 个新用例与 2 个协议对照用例均在列且通过）。
+- **遗留**：C-5（跨账号 agentbot 来源归属证明口径，待后端确认，当前恒不转发）；真实平台验收待执行（同账号 agent 派 todo → chat 首帧 actor_principal_id + 平台归属核对）。

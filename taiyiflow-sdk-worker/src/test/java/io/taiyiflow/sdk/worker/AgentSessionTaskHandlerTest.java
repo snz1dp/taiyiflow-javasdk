@@ -1966,6 +1966,167 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    // ---- caller identity: actor_principal_id forwarding ----
+
+    /** todoTask + top-level agent-source caller identity (backend _build_dispatch_payload). */
+    private CollaborationPlugin.TaskDispatch todoTaskWithCaller(String sourcePrincipalType,
+                                                                String sourcePrincipalId) {
+        CollaborationPlugin.TaskDispatch task = todoTask("flow-1", "agent");
+        ((ObjectNode) task.payload).put("source_principal_type", sourcePrincipalType);
+        ((ObjectNode) task.payload).put("source_principal_id", sourcePrincipalId);
+        // Re-parse so the typed fields reflect the payload (same path as a real dispatch).
+        return CollaborationPlugin.taskFromPayload(task.payload, "task");
+    }
+
+    private void todoStreamContext(List<JsonNode> requests) {
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+    }
+
+    @Test
+    void todoTaskForwardsSameOwnerCallerAsActorPrincipal() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.sessionPrincipalIdSupplier(() -> "principal-self");
+            handler.sameOwnerProbe(task -> Boolean.TRUE);
+            handler.execute(todoTaskWithCaller("agent", "principal-caller"), progress -> { });
+
+            assertEquals(1, requests.size());
+            assertEquals("principal-caller", requests.get(0).required("actor_principal_id").asText());
+        }
+    }
+
+    @Test
+    void todoTaskNeverForwardsCrossOwnerOrUnknownCaller() throws Exception {
+        // 反证：probe FALSE（跨账号）与 null（未知/探测失败）都不得注入 actor_principal_id，
+        // 且任务照常执行（归属探测绝不阻塞执行）。
+        for (Boolean probeResult : new Boolean[]{Boolean.FALSE, null}) {
+            List<JsonNode> requests = new CopyOnWriteArrayList<>();
+            HttpServer localServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            localServer.setExecutor(serverExecutor);
+            localServer.createContext("/api/v1/run/flow-1/stream", exchange -> {
+                requests.add(mapper.readTree(exchange.getRequestBody()));
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"ok\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            });
+            localServer.start();
+            String localBaseUrl = "http://127.0.0.1:" + localServer.getAddress().getPort();
+            try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId ->
+                    TaiyiAgent.builder()
+                            .baseUrl(localBaseUrl)
+                            .accessToken(() -> "token")
+                            .flowId(flowId)
+                            .streamProtocol(StreamProtocol.SSE)
+                            .recoveryPolicy(RecoveryPolicy.MANUAL)
+                            .build())) {
+                handler.sessionPrincipalIdSupplier(() -> "principal-self");
+                handler.sameOwnerProbe(task -> probeResult);
+                ObjectNode result = (ObjectNode) handler.execute(
+                        todoTaskWithCaller("agent", "principal-foreign"), progress -> { });
+                assertEquals("ok", result.required("text").asText());
+                assertEquals(1, requests.size());
+                assertTrue(requests.get(0).path("actor_principal_id").isMissingNode()
+                        || requests.get(0).path("actor_principal_id").isNull());
+            } finally {
+                localServer.stop(0);
+            }
+        }
+    }
+
+    @Test
+    void todoTaskUserSourceCallerIsNeverForwardedEvenWithTrueProbe() throws Exception {
+        // 反证：user 形态 source_principal_id 是裸 userid，即使 probe 误答 TRUE 也不得注入。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+        AtomicInteger probeCalls = new AtomicInteger();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.sessionPrincipalIdSupplier(() -> "principal-self");
+            handler.sameOwnerProbe(task -> {
+                probeCalls.incrementAndGet();
+                return Boolean.TRUE;
+            });
+            handler.execute(todoTaskWithCaller("user", "100000"), progress -> { });
+
+            assertEquals(1, requests.size());
+            assertTrue(requests.get(0).path("actor_principal_id").isMissingNode()
+                    || requests.get(0).path("actor_principal_id").isNull());
+            // user 形态在 probe 之前就被拒绝，不产生任何归属探测请求。
+            assertEquals(0, probeCalls.get());
+        }
+    }
+
+    @Test
+    void todoTaskSelfCallerSkipsProbeAndInjection() throws Exception {
+        // source == 会话主体：后端缺省 actor=principal 已是正确归属，不注入也不探测。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+        AtomicInteger probeCalls = new AtomicInteger();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.sessionPrincipalIdSupplier(() -> "principal-self");
+            handler.sameOwnerProbe(task -> {
+                probeCalls.incrementAndGet();
+                return Boolean.TRUE;
+            });
+            handler.execute(todoTaskWithCaller("agent", "principal-self"), progress -> { });
+
+            assertEquals(1, requests.size());
+            assertTrue(requests.get(0).path("actor_principal_id").isMissingNode()
+                    || requests.get(0).path("actor_principal_id").isNull());
+            assertEquals(0, probeCalls.get());
+        }
+    }
+
+    @Test
+    void todoTaskWithoutProbeWiringKeepsLegacyNoInjection() throws Exception {
+        // 反证：未接线 probe（独立 handler / 默认值）时保持既有不注入行为，零平台调用。
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.execute(todoTaskWithCaller("agent", "principal-caller"), progress -> { });
+            assertEquals(1, requests.size());
+            assertTrue(requests.get(0).path("actor_principal_id").isMissingNode()
+                    || requests.get(0).path("actor_principal_id").isNull());
+        }
+    }
+
+    @Test
+    void todoTaskProbeExceptionDoesNotBlockExecution() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.sessionPrincipalIdSupplier(() -> "principal-self");
+            handler.sameOwnerProbe(task -> {
+                throw new IllegalStateException("probe backend unreachable");
+            });
+            // probe 抛异常向上传播会破坏执行——handler 必须容忍（DigitalWorker 接线已捕获，
+            // 这里验证 handler 侧契约：probe 异常不得让任务失败）。
+            ObjectNode result = (ObjectNode) handler.execute(
+                    todoTaskWithCaller("agent", "principal-caller"), progress -> { });
+            assertEquals("ok", result.required("text").asText());
+            assertTrue(requests.get(0).path("actor_principal_id").isMissingNode()
+                    || requests.get(0).path("actor_principal_id").isNull());
+        }
+    }
+
     // ---- S-8: schedule metadata.reasoning/model consumption ----
 
     @Test

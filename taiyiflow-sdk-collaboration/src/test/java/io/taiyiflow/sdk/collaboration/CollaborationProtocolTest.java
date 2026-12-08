@@ -420,6 +420,45 @@ class CollaborationProtocolTest {
     }
 
     @Test
+    void taskFromPayloadParsesCallerIdentityFromTopLevel() throws Exception {
+        // 后端 _build_dispatch_payload：source_principal_type/source_principal_id 在顶层，
+        // 不在 command 内；agent 形态 source_principal_id 是主体 id。
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        JsonNode payload = mapper.readTree("""
+                {"task_id":"todo-3","task_kind":"todo","source_principal_type":"agent","source_principal_id":"principal-caller","command":{"prompt":"p","flow_id":"flow-1"}}
+                """);
+        CollaborationPlugin.TaskDispatch task = CollaborationPlugin.taskFromPayload(payload, "task");
+        assertEquals("agent", task.sourcePrincipalType);
+        assertEquals("principal-caller", task.sourcePrincipalId);
+        // command 内同名键不得覆盖顶层（顶层是派发权威）。
+        JsonNode nested = mapper.readTree("""
+                {"task_id":"todo-4","task_kind":"todo","source_principal_type":"agent","source_principal_id":"principal-top","command":{"prompt":"p","source_principal_id":"principal-nested"}}
+                """);
+        assertEquals("principal-top",
+                CollaborationPlugin.taskFromPayload(nested, "task").sourcePrincipalId);
+    }
+
+    @Test
+    void taskFromPayloadCallerIdentityNullWhenAbsentAndUserFormPreserved() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        // 缺失 → null（不误造默认值）。
+        JsonNode absent = mapper.readTree("""
+                {"task_id":"task-2","task_kind":"remote_task","command":{"input_value":"run"}}
+                """);
+        CollaborationPlugin.TaskDispatch task = CollaborationPlugin.taskFromPayload(absent, "task");
+        org.junit.jupiter.api.Assertions.assertNull(task.sourcePrincipalType);
+        org.junit.jupiter.api.Assertions.assertNull(task.sourcePrincipalId);
+        // user 形态：source_principal_id 是裸 userid（后端 create_task 归一化），原样保留，
+        // 由消费方负责不得当作主体 id 使用。
+        JsonNode userForm = mapper.readTree("""
+                {"task_id":"task-3","task_kind":"remote_task","source_principal_type":"user","source_principal_id":"100000","command":{"input_value":"run"}}
+                """);
+        CollaborationPlugin.TaskDispatch userTask = CollaborationPlugin.taskFromPayload(userForm, "task");
+        assertEquals("user", userTask.sourcePrincipalType);
+        assertEquals("100000", userTask.sourcePrincipalId);
+    }
+
+    @Test
     void resumeRequestDeliversTypedFieldsAndDeduplicatesByNotificationId() {
         RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
         java.util.List<CollaborationPlugin.ResumeRequest> received = new java.util.concurrent.CopyOnWriteArrayList<>();

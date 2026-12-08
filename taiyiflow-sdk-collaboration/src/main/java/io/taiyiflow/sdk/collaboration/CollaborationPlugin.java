@@ -900,6 +900,13 @@ public class CollaborationPlugin {
         // Never used for execution decisions; notify_on_terminal is consumed server-side.
         String targetPrincipalId = firstText(command, payload, "target_principal_id");
         task.targetPrincipalId = targetPrincipalId.isBlank() ? null : targetPrincipalId;
+        // Caller identity (backend _build_dispatch_payload top level). source_principal_id
+        // is a principal id only for source_principal_type=agent; the user form carries a
+        // raw userid (create_task normalization) and must never be used as a principal id.
+        String sourcePrincipalType = text(payload, "source_principal_type");
+        task.sourcePrincipalType = sourcePrincipalType.isBlank() ? null : sourcePrincipalType;
+        String sourcePrincipalId = text(payload, "source_principal_id");
+        task.sourcePrincipalId = sourcePrincipalId.isBlank() ? null : sourcePrincipalId;
         JsonNode notifyNode = command.path("notify_on_terminal");
         if (!notifyNode.isMissingNode() && !notifyNode.isNull()) {
             task.notifyOnTerminal = notifyNode.isBoolean() ? notifyNode.asBoolean()
@@ -1108,6 +1115,19 @@ public class CollaborationPlugin {
         public String targetPrincipalId;
         /** PN-C: server-consumed terminal-notice flag (observation only; null when absent). */
         public Boolean notifyOnTerminal;
+        /**
+         * Caller principal type from the dispatch payload top level (backend
+         * ClientCollaborationSourcePrincipalType: user/agent/system; null when absent).
+         * Only the agent form carries a real principal id in {@link #sourcePrincipalId}.
+         */
+        public String sourcePrincipalType;
+        /**
+         * Caller identity from the dispatch payload top level (null when absent).
+         * source_principal_type=agent → the dispatching principal's id;
+         * source_principal_type=user → a raw userid (backend create_task normalization),
+         * NOT a principal id — never forward it as actor_principal_id.
+         */
+        public String sourcePrincipalId;
         public JsonNode payload;
     }
 

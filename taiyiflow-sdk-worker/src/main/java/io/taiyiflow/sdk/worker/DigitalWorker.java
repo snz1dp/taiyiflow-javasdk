@@ -232,6 +232,47 @@ public final class DigitalWorker {
                                         + localState + " for task " + taskId + " (read-only, no action)"))),
                 todoDispatchRegistry);
         this.agentSessionTaskHandler.onControl(taskExecutor::registerControl, taskExecutor::unregisterControl);
+        // Caller-identity attribution: forward a todo's dispatching principal as
+        // actor_principal_id only after a read-only same-owner probe against platform task
+        // records (GET /agents/client/collaborations*, on the tyac- REST whitelist). The
+        // platform resolves ownership, the SDK never guesses it from ids. Any failure or
+        // missing proof answers "unknown" (null): no injection, no execution blocking.
+        this.agentSessionTaskHandler.sessionPrincipalIdSupplier(this::sessionPrincipalId);
+        io.taiyiflow.sdk.transport.rest.CollaborationTaskClient ownershipClient =
+                new io.taiyiflow.sdk.transport.rest.CollaborationTaskClient(restClient);
+        this.agentSessionTaskHandler.sameOwnerProbe(task -> {
+            try {
+                // Read THIS task's platform record (GET /agents/client/collaborations/{id},
+                // on the tyac- REST whitelist). The record's owner_user_id is the worker
+                // account (backend create_task: owner = target principal's owner), and its
+                // source_principal_* must match the dispatch payload — a mismatch means the
+                // payload cannot be trusted for attribution.
+                com.fasterxml.jackson.databind.JsonNode record = ownershipClient.get(task.taskId);
+                String owner = record.path("owner_user_id").asText(null);
+                if (owner == null || owner.isBlank()
+                        || !task.sourcePrincipalId.equals(record.path("source_principal_id").asText(null))
+                        || !"agent".equals(record.path("source_principal_type").asText(""))) {
+                    return null;
+                }
+                // Same-owner proof: the source principal appears as the EXECUTOR principal
+                // (principal_id) of a task owned by the same account. Executor ownership is
+                // assigned by the platform, never self-reported, so this proves the source
+                // principal belongs to the worker account. No proof → unknown (null): the
+                // cross-owner agentbot form stays unforwarded (backend confirmation pending).
+                com.fasterxml.jackson.databind.JsonNode tasks = ownershipClient.list(Map.of("limit", 100));
+                for (com.fasterxml.jackson.databind.JsonNode other : tasks.path("data")) {
+                    if (task.sourcePrincipalId.equals(other.path("principal_id").asText(null))
+                            && owner.equals(other.path("owner_user_id").asText(null))) {
+                        return Boolean.TRUE;
+                    }
+                }
+                return null;
+            } catch (Exception exception) {
+                log.debug("Same-owner probe failed for task {}; actor_principal_id not forwarded",
+                        task.taskId, exception);
+                return null;
+            }
+        });
         this.agentSessionTaskHandler.onTaskWaiting((taskId, waitingCallIds) ->
                 notifyHooks(hook -> hook.onTaskWaiting(taskId, waitingCallIds)));
         // TS-7c: adopted tasks report their terminal outcome through the same TaskExecutor

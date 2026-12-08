@@ -35,6 +35,12 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     // PN-C: the flow this worker is bound to (builder flowId; null = server-default form).
     // A todo whose payload flow_id differs is refused instead of silently switching flows.
     private volatile String boundFlowId;
+    // Caller-identity attribution: lazy session-principal read (DigitalWorker wiring) and a
+    // read-only same-owner probe over the whole dispatch. Defaults keep the legacy
+    // no-injection behavior: an unknown session principal and a probe that always answers
+    // "unknown" never forward an actor.
+    private volatile java.util.function.Supplier<String> sessionPrincipalIdSupplier = () -> null;
+    private volatile Function<CollaborationPlugin.TaskDispatch, Boolean> sameOwnerProbe = task -> null;
     private volatile SubtaskMcpResolver mcpResolver = (flowId, names) -> mapper.createObjectNode();
     // S-9: schedule command-mode executor. Default rejects (a command task fails explicitly
     // instead of being silently sent to the model). DigitalWorker injects a ShellPlugin-backed
@@ -118,6 +124,26 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         this.boundFlowId = value == null || value.isBlank() ? null : value;
     }
 
+    /**
+     * Caller-identity wiring: lazy read of this worker's session principal (the same value
+     * injected as principal_id on chat requests). Null restores the unknown-principal default.
+     */
+    void sessionPrincipalIdSupplier(java.util.function.Supplier<String> value) {
+        this.sessionPrincipalIdSupplier = value == null ? () -> null : value;
+    }
+
+    /**
+     * Read-only same-owner probe for actor_principal_id forwarding: TRUE = the dispatching
+     * principal is owned by this worker's account (forward), FALSE = foreign account (never
+     * forward), null = unknown (probe failed / not configured — never forward, never block
+     * execution). Receives the whole dispatch so ownership can be anchored on the task's
+     * own platform record. The probe must not perform any write; the platform stays
+     * authoritative for admission.
+     */
+    void sameOwnerProbe(Function<CollaborationPlugin.TaskDispatch, Boolean> value) {
+        this.sameOwnerProbe = value == null ? task -> null : value;
+    }
+
     void onTaskWaiting(BiConsumer<String, List<String>> observer) {
         this.taskWaiting = observer == null ? (taskId, waitingCallIds) -> { } : observer;
     }
@@ -188,6 +214,37 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                         + task.requestMode);
             }
             request.setRequestType(task.requestMode);
+        }
+        // Caller identity: forward the dispatching principal as actor_principal_id only when
+        // the platform marked the source as an agent principal AND a read-only ownership
+        // probe confirms it belongs to this worker's account (backend process.py rejects an
+        // actor principal owned by another account). The user source form carries a raw
+        // userid, never a principal id — it is never forwarded. Any probe failure or unknown
+        // ownership falls back to no injection (backend defaults actor to the session
+        // principal); attribution loss is logged, execution is never blocked by the probe.
+        // The probe receives the whole dispatch so it can anchor ownership on THIS task's
+        // record (task.owner_user_id is the worker account by backend admission).
+        if ("agent".equals(task.sourcePrincipalType)
+                && task.sourcePrincipalId != null && !task.sourcePrincipalId.isBlank()) {
+            String actor = task.sourcePrincipalId;
+            if (!actor.equals(sessionPrincipalIdSupplier.get())) {
+                Boolean sameOwner;
+                try {
+                    sameOwner = sameOwnerProbe.apply(task);
+                } catch (RuntimeException exception) {
+                    // Attribution is best-effort: a broken probe must never fail the task.
+                    log.debug("Same-owner probe threw for todo {}; actor_principal_id not forwarded",
+                            task.taskId, exception);
+                    sameOwner = null;
+                }
+                if (Boolean.TRUE.equals(sameOwner)) {
+                    request.setActorPrincipalId(actor);
+                } else {
+                    log.info("Todo {} caller principal {} not forwarded as actor_principal_id "
+                            + "(same-owner probe result: {}); backend will attribute the run "
+                            + "to the session principal", task.taskId, actor, sameOwner);
+                }
+            }
         }
         return request;
     }
