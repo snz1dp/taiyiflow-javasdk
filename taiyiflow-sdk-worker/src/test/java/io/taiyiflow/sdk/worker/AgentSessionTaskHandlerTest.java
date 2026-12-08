@@ -1929,6 +1929,33 @@ class AgentSessionTaskHandlerTest {
     }
 
     @Test
+    void todoTaskRunsUnderPlatformChildIdentifiers() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"todo-done\",\"run_id\":\"child-run\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            CollaborationPlugin.TaskDispatch plain = todoTask("flow-1", "agent");
+            // 后端 _build_dispatch_payload 把子标识放在负载顶层
+            ObjectNode payload = (ObjectNode) plain.payload;
+            payload.put("child_session_id", "child-session").put("child_run_id", "child-run");
+            ObjectNode result = (ObjectNode) handler.execute(
+                    CollaborationPlugin.taskFromPayload(payload, "task"), progress -> { });
+
+            // 平台下发的子会话 / 运行标识必须原样带到会话与首帧，服务端据此反查派活人。
+            assertEquals("child-session", requests.get(0).required("session_id").asText());
+            assertEquals("child-run", requests.get(0).required("run_id").asText());
+            assertEquals("child-session", result.required("session_id").asText());
+            assertEquals("child-run", result.required("run_id").asText());
+        }
+    }
+
+    @Test
     void todoTaskWithoutBoundFlowKeepsPayloadAuthoritative() throws Exception {
         // 未绑定 flow（无 defaultFlowId 的独立 handler / SERVER_DEFAULT 未解析）时，
         // payload flow_id 保持权威——与 remote_task 既有语义一致，不误拒。

@@ -206,6 +206,7 @@ identity:
 - **能力声明**：协同握手能力串无条件包含 `task.todo.v1`（后端派发门禁与排队补投均按此过滤）与 `coordination.v1`（前向兼容）。desktop 主体连接声明该能力无副作用——todo 目标校验按主体 kind 而非能力。
 - **执行链**：todo 与 remote_task 同构（command 含 `prompt/request_mode/flow_id`），走同一 `AgentSessionTaskHandler` 执行链；`request_mode` 显式透传到 ChatRequest（ask/plan/agent，非法值 fail-fast；缺失时回落 RequestDefaults）。taskId 幂等、取消、暂停、断连恢复语义与 remote_task 完全一致。
 - **跨 flow 守卫**：todo 的 `flow_id` 由平台按目标主体绑定 flow 解析。worker 有绑定 flow（显式 `defaultFlowId` 或 SERVER_DEFAULT 解析值）且 payload flow 不一致时，**拒绝执行并回报 failed**（明确错误消息），不静默换 flow；未绑定 flow 时 payload 保持权威。
+- **子会话 / 运行标识**：平台为每条 todo 预生成 `child_session_id` / `child_run_id`（负载顶层）。worker 在这两个标识下执行（会话 id 与首帧 `run_id` 原样使用），服务端据此从机器人的运行反查派活人，作为该运行内工具调用挂起时的审批人。标识缺失（旧服务端）时保持临时新建会话、由服务端生成运行标识的旧行为。
 - **终态通知**：`notify_on_terminal` 由服务端消费（向来源主体发 task_result 通知），SDK 不自行发通知，仅照常回报任务结果。`TaskDispatch.targetPrincipalId`/`notifyOnTerminal` 为可空观察字段，仅供 Hook 观察，不参与执行决策。
 
 ### todos 派发与通知策略（PN-D 首期）

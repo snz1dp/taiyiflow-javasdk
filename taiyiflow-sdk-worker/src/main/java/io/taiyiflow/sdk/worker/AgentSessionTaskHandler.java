@@ -188,6 +188,11 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         if (task.inputValue == null || task.inputValue.isBlank()) {
             throw new IllegalArgumentException("Agent session task requires inputValue");
         }
+        // 平台为待办下发的子会话 / 运行标识：在其下执行，服务端据本次运行反查派活人；
+        // 缺失（旧服务端）时保持临时新建会话的旧行为。
+        if ("todo".equals(task.taskKind) && task.childSessionId != null && !task.childSessionId.isBlank()) {
+            task.sessionId = task.childSessionId;
+        }
         TaiyiAgent agent = agents.computeIfAbsent(task.flowId, agentFactory);
         if (task.sessionId == null || task.sessionId.isBlank()) {
             return new SessionExecution(agent, (String) null).run(task);
@@ -214,6 +219,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                         + task.requestMode);
             }
             request.setRequestType(task.requestMode);
+        }
+        if (task.childRunId != null && !task.childRunId.isBlank()) {
+            request.setRunId(task.childRunId);
         }
         // Caller identity: forward the dispatching principal as actor_principal_id only when
         // the platform marked the source as an agent principal AND a read-only ownership
