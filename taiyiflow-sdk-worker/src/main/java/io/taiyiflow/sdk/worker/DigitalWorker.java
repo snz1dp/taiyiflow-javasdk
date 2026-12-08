@@ -204,7 +204,9 @@ public final class DigitalWorker {
             });
             // S-7 双凭证验收：schedule 任务经协同 WS（tyac- 接入）执行后，回报走 WS task.* 事件
             // （后端 _record_schedule_feedback），而非 tyac- 白名单外的 REST report 接口。
-            platformReporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs) -> {
+            // SC-D6: cancelled 终态透传 cancel_request_id（后端白名单消费，非法值静默忽略）。
+            platformReporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs,
+                                                   cancelRequestId) -> {
                 CollaborationPlugin plugin = this.collaboration;
                 if (plugin == null) {
                     throw new IllegalStateException(
@@ -215,7 +217,8 @@ public final class DigitalWorker {
                     case "success" -> plugin.sendScheduleResult(scheduleId, runRecordId, result);
                     case "failed" -> plugin.sendScheduleError(scheduleId, runRecordId, error);
                     case "timeout" -> plugin.sendScheduleStatus(scheduleId, runRecordId, "timeout", durationMs);
-                    case "cancelled" -> plugin.sendScheduleStatus(scheduleId, runRecordId, "cancelled");
+                    case "cancelled" -> plugin.sendScheduleStatus(scheduleId, runRecordId, "cancelled", null,
+                            cancelRequestId);
                     default -> throw new IllegalArgumentException("Unsupported schedule report status " + status);
                 }
             });
@@ -380,6 +383,7 @@ public final class DigitalWorker {
                         }
                     })
                     .onTaskCancel(this::cancel)
+                    .onScheduleCancel(this::scheduleCancel)
                     .onResumeRequested(request -> Thread.ofVirtual().name("agent-loop-resume")
                             .start(() -> resumeAgentLoop(request)))
                     .onConnectionReady(payload -> {
@@ -809,6 +813,11 @@ public final class DigitalWorker {
 
     private void cancel(CollaborationPlugin.TaskCancel cancel) {
         taskExecutor.cancel(cancel);
+    }
+
+    /** SC-D: schedule_task.cancel 事件接线——以 run_record_id 为取消锚点（D5）。 */
+    private void scheduleCancel(CollaborationPlugin.ScheduleCancel cancel) {
+        taskExecutor.scheduleCancel(cancel);
     }
 
     private void resumeAgentLoop(CollaborationPlugin.ResumeRequest request) {

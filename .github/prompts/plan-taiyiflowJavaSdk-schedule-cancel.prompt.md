@@ -77,16 +77,24 @@
 4. `update_client_schedule_run_record`（:1359）增加 `cancel_request_id: str | None = None` 显式 kwargs（白名单写入）。
 5. 对照单测（`tests/unit/services/`，镜像 `test_client_schedule_run_report.py` 风格）：取消字段持久化、终态幂等、重复取消幂等、行锁内复查。
 
-### 批次 SC-B：后端 service 与 REST（taiyiflow-dev）
+### 批次 SC-B：后端 service 与 REST（taiyiflow-dev）【2026-12-08 经后端答复拆为 B1/B2 两子批次，后端认可】
 
-涉及：`services/client/service.py`、`api/v1/agent_client.py`、`api/v1/schemas.py`。
+涉及：`services/client/service.py`、`api/v1/agent_client.py`、`api/v1/schemas.py`。后端交付分支 `feature/schedule-cancel`（阶段 1 已提交 `9afa4a76fa`）。
+
+**子批次 SC-B1（在线取消，不依赖补投通道，先行）**：下述步骤 1–5 全部属于 B1。
+
+**子批次 SC-B2（离线补投，2026-12-08 新增，契约见确认文档 §六）**：
+- 新增事件对 `schedule_runs.fetch_recent`（客户端→服务端）/ `schedule_runs.recent`（服务端→客户端），登记 `CLIENT_EVENT_REGISTRY`（G3）。
+- CRUD 新增未终态 + cancel 字段过滤查询（`ClientScheduleRunRecord`），offset/limit/total 偏移量分页（默认 20、上限 100，按 `cancel_requested_at` + `run_record_id` 从新到旧排序）。
+- 只补投「cancel 字段已持久化且未终态」的记录（Q3=A）；派发重放不纳入本期。
+- **附带变更（已定案）**：`tasks.fetch_recent` / `tasks.recent` 同步改偏移量分页，`cursor`/`next_cursor` 取消——SDK 侧 `CollaborationPlugin` 续拉逻辑已同步完成。
 
 1. `service.py` 新增 `request_schedule_run_cancellation(record_id, *, owner_user_id, request_id=None)`：
    - 归属校验（`record.owner_user_id != owner_user_id` → 拒绝，对齐 `_record_schedule_task_feedback` H6）。
    - 调 SC-A CRUD 持久化 cancel 字段。
    - **D4 分支**：记录仍 `pending` → 直接置终态 `cancelled`（`finished_at` + `error_message="任务已取消"`），不发 WS。
    - 记录 `running` → 调 `dispatch_schedule_task(owner_user_id=record.owner_user_id, target_client_id=record.client_id, target_device_id=record.device_id, event="schedule_task.cancel", payload={schedule_id, run_record_id, cancel_request_id, cancel_requested_at})`。
-   - 下发失败（无连接/无 presence）不阻断：cancel 字段已持久化，worker 重连补投兜底（§6 D3）。
+   - 下发失败（无连接/无 presence）不阻断：cancel 字段已持久化。~~worker 重连补投兜底~~ **【✅ 已解锁（2026-12-08 后端答复 Q1=A/Q2=A）：离线补投由 SC-B2 子批次实施——后端新建 `schedule_runs.fetch_recent` / `schedule_runs.recent` 独立事件对，SDK 侧在 SC-B2 SDK 配套批次消费。本步骤其余部分（归属校验/持久化/D4 分支/running 下发）属 SC-B1 不受阻塞】**。
 2. `api/v1/agent_client.py` 新增 `POST /client/schedules/runs/{run_record_id}/cancel`——镜像 `cancel_agent_client_collaboration`（:1416）：`_get_owned` 归属校验 → service → 404/409。`schemas.py` 新增 `ClientScheduleRunCancelRequest`（`request_id: str | None`）。
 3. 管理面 `client_schedule_manager.py` 新增同构取消端点（对齐 `client_collaboration_manager.py:185`）。
 4. `_record_schedule_task_feedback`（:3088）扩展：
@@ -94,6 +102,16 @@
    - 消费 `payload.cancel_request_id` 写入 `update_fields`（D6 口径：非空 str 才写）。
    - `cancelled` 终态同样写 `finished_at`（纳入现有终态分支）。
 5. 单测（`tests/unit/services/test_client_schedule_run_report.py` 扩展）：cancelled 回报落库、cancel_request_id 消费、终态丢弃迟到回报、归属校验拒绝、pending 直接终态、running 下发 WS。
+
+### 批次 SC-B2-SDK：SDK 离线补投消费（taiyiflow-sdk-collaboration，2026-12-08 新增）
+
+涉及：`CollaborationPlugin.java`（镜像 `fetchRecentTasks` :448 链路）。契约以确认文档 §六「事件契约草案（C-1b）」为唯一权威。
+
+1. 新增 `fetchRecentScheduleRuns(offset, limit)`：发送 `schedule_runs.fetch_recent`（payload `offset`/`limit`，默认 0/20）。
+2. 事件分发新增 `case "schedule_runs.recent"`：解析 `runs`/`offset`/`limit`/`total` → 逐条转发 `scheduleCancelHandler`（复用 `ScheduleCancel` 载荷，字段与 `schedule_task.cancel` payload 一致）→ `offset += len(runs)` 续拉直到 `offset >= total` 或 `runs` 为空。
+3. 触发时机：`connection.ready` 后与 `fetchRecentTasks` 并列主动拉取（DigitalWorker 接线，镜像既有 ready 后补投装配）。
+4. 幂等：SDK 按 `cancel_request_id` 幂等丢弃重复补投（后端允许重复投递，端侧兜底，Q4 定案）；翻页漏项由下次重连 `offset=0` 拉取补上（已知限制，不重试）。
+5. 单测：`schedule_runs.recent` 解析与转发、多页续拉（offset/total 驱动）、空 runs 终止、重复 cancel_request_id 幂等丢弃、无 cancel 字段记录跳过（Q3=A 只补投取消）。
 
 ### 批次 SC-C：SDK 协同插件（taiyiflow-sdk-collaboration）
 
@@ -118,16 +136,23 @@
 
 - 后端：`tests/unit/services/` 新增/扩展取消用例（SC-A/B 各项），conda 环境 `taiyiflow-dev` 运行（**不得用 base/miniforge3**，缺 croniter 且曾致 duration_ms 假失败）。
 - SDK：`./mvnw test` 全仓回归（当前基线 1123+ tests），重点 `CollaborationPluginTest`/`TaskExecutorTest`/`PlatformTaskReporterTest`/`AgentSessionTaskHandlerTest`。
-- 真实验收（依赖后端 SC-A/B 部署）：复用 S-7 双凭证夹具（/tmp/tyf_s7 模式）——账号 SSO 建 schedule → 派发 → worker 执行中 → 账号发起取消 REST → worker 收 `schedule_task.cancel` → 中断 → WS 回报 cancelled → 记录终态 cancelled + cancel_request_id 落库。断言：归属校验拒绝非 owner 取消、终态记录拒绝迟到取消、worker 离线时取消持久化 + 重连补投。
+- 真实验收（依赖后端 SC-A/B 部署）：复用 S-7 双凭证夹具（/tmp/tyf_s7 模式）——账号 SSO 建 schedule → 派发 → worker 执行中 → 账号发起取消 REST → worker 收 `schedule_task.cancel` → 中断 → WS 回报 cancelled → 记录终态 cancelled + cancel_request_id 落库。断言：归属校验拒绝非 owner 取消、终态记录拒绝迟到取消、worker 离线时取消持久化 + 重连补投（**✅ 补投断言前提已闭环（2026-12-08 C-1 定案）：SC-B2 通道就绪后按完整链路断言——worker 重连主动 `schedule_runs.fetch_recent` → 收 `schedule_runs.recent` → 按 cancel_request_id 幂等 → 中断执行 → cancelled 终态；后端通道未部署前该项仍不得记 PASS**）。
+- **O-1 显式验收用例（跨 owner 取消，2026-12-08 补登记）**：构造 worker 连接 owner 与 schedule 创建账号不一致场景（agentbot 主体），账号发起取消 REST → 断言：①取消请求持久化成功（cancel_request_id/cancel_requested_at 落库，审计不丢）；②WS 下发失败语义明确（`_find_local_worker_connection` 未命中，不静默假成功）；③执行不被中断、记录停留 running；④最终由 stale 回收标 timeout（或 O-3 补建后由补投中断——按 C-1 结论二选一断言）。该场景行为是否符合产品预期以取证结果登记，不预设 PASS 口径。
 - 验收报告落 `.github/prompts/acceptance-taiyiflowJavaSdk-schedule-cancel.prompt.md`，AGENTS.md 登记。
 
 ## 6. 风险与开放问题
 
-- **O-1 owner 匹配边界**：取消下发走 `_find_local_worker_connection(owner_user_id, ...)`，若 worker 连接 owner 与 schedule owner 不一致，取消无法送达（与派发同根因①）。取消请求仍持久化（审计不丢），但执行中断依赖补投。**待验证**：agentbot 主体（owner 与创建账号不一致）场景下取消行为是否符合预期。
-- **O-2 取消超时强制终态**（D3 备选 B）：worker 崩溃/离线时记录停留在 running 直至 stale 回收标记 timeout。若产品要求取消后 N 秒强制 cancelled，需新增延迟任务机制——本期不做，列开放问题。
-- **O-3 补投链路**：worker 离线时取消持久化，重连后 `tasks.recent` 补投需携带 `cancel_requested_at`（协同任务已有此语义 :870 `!task.hasNonNull("cancel_requested_at")`）。schedule 补投是否复用 `tasks.recent` 还是独立 `schedule_runs.recent`——**待后端确认**（C-1）。
-- **O-4 cancel_request_id 与 duration_ms 的 WS 封套兼容**：旧后端不消费 `cancel_request_id` 字段（静默忽略），新后端消费——向后兼容，无破坏。
-- **C-1 外部确认项**：schedule 取消补投通道（tasks.recent vs 独立事件）需后端团队确认；取消 API 是否需暴露给 tyac- 凭证（当前定案：否，白名单外，人类账号专用）。
+- **O-1 owner 匹配边界【🟡 无需外部确认，列为 SC-E 显式验收用例】**：取消下发走 `_find_local_worker_connection(owner_user_id, ...)`，若 worker 连接 owner 与 schedule owner 不一致，取消无法送达（与派发同根因①，机制已由 S-7 验收定案）。取消请求仍持久化（审计不丢），但执行中断依赖补投——**兜底是否成立取决于 O-3 结论**；O-3 未闭环前最坏情形为"取消永远送不达、记录停留 running 直至 stale 回收标 timeout"。agentbot 主体（owner 与创建账号不一致）场景下取消行为是否符合产品预期，在 SC-E 真实验收取证（断言见 §5 SC-E），不提前外部确认。
+- **O-2 取消超时强制终态【🟢 D3=A 已定案不做，无需确认】**（D3 备选 B）：worker 崩溃/离线时记录停留在 running 直至 stale 回收标记 timeout。若产品要求取消后 N 秒强制 cancelled，需新增延迟任务机制——本期不做，仅产品方将来提出时重启议题。**注意**：若 O-3 确认补投通道缺失且不补建，"终态为 timeout 而非 cancelled"将从极端情况变为离线场景常态——该后果须在 O-3/C-1 确认时一并让后端/产品知悉。
+- **O-3 补投链路【✅ 已定案（2026-12-08 后端答复），SC-B 离线补投子批次解锁】**（2026-12-08 后端代码取证升级 → 同日经 `questions-taiyiflowJavaSdk-sc-o3-c1-backend-confirmation.prompt.md` §六 后端答复闭环）：原取证定性"schedule 重连补投通道当前根本不存在"成立（F1–F6 经后端逐条核实属实），后端答复 **Q1=A 随 SC 系列补建、Q2=A 新建独立事件对 `schedule_runs.fetch_recent` / `schedule_runs.recent`、Q3=A 本期只补投取消请求（派发重放另行立项）、Q4=worker 主动 fetch + 端侧按 cancel_request_id 幂等 + offset/limit/total 偏移量分页（默认 20、上限 100）**。后端交付分支 `feature/schedule-cancel`（阶段 1 已提交 `9afa4a76fa`）。事件契约与翻页口径详见确认文档 §六「事件契约草案（C-1b）」与「附带变更」节，SDK 侧实施以该契约为唯一权威。取证事实存档（taiyiflow-dev feature/agent-loop-graceful-shutdown 分支）：
+  - `tasks.recent` 唯一数据源是 `list_client_collaboration_tasks_for_reconnect`（crud.py:522），**只查 `ClientCollaborationTask` 表**；schedule 执行记录在 `ClientScheduleRunRecord` 表，完全不在覆盖范围。
+  - `services/client/service.py` 全文仅 `dispatch_schedule_task`（:1554，直发+presence 广播，无持久化重投）与 `_record_schedule_task_feedback`（:3088，回报消费）两个 schedule 方法，**无任何 schedule 重连补投/recent 通道**。
+  - **连带失效的兜底假设**：SC-B 步骤 1"下发失败不阻断，worker 重连补投兜底"、D3"取消意图已持久化、重连后补投"、O-1"执行中断依赖补投"——三处兜底前提当前均不成立。
+  - ~~**需后端确认的实质问题（C-1）**~~ **【✅ 已闭环（2026-12-08 后端答复）】**：定案为独立通道 `schedule_runs.fetch_recent` / `schedule_runs.recent`（Q2=A），随 SC 系列补建（Q1=A），本期只补投取消请求（Q3=A）。SC-B 离线补投子批次按此契约开工；SC-A CRUD 预留未终态 + cancel 字段过滤查询由后端在 `feature/schedule-cancel` 分支实施。
+- **O-4 cancel_request_id 与 duration_ms 的 WS 封套兼容【🟢 可自证，无需确认】**：`_record_schedule_task_feedback` 为白名单式消费（S-7 验收 duration_ms 同模式），旧后端对未知字段静默忽略，新后端显式消费——向后兼容，无破坏。SC-C/SC-D 单测补一条"旧封套（无 cancel_request_id）仍正常处理"反证即闭环。
+- **C-1 外部确认项【✅ 全部闭环（2026-12-08 后端答复，确认文档 §六）】**：C-1a=A（随 SC 系列补建）、C-1b=A（独立事件对 `schedule_runs.fetch_recent` / `schedule_runs.recent`，契约草案见确认文档 §六）、C-1c=A（本期只补投取消，派发重放另行立项）、C-1d=worker 主动 fetch + 端侧幂等 + offset/limit/total 偏移量分页（默认 20、上限 100，按 `cancel_requested_at` + `run_record_id` 从新到旧排序）、C-1e=已定案否（tyac- 白名单外，人类账号专用）。**附带变更**：`tasks.fetch_recent` / `tasks.recent` 同步改偏移量分页（`cursor`/`next_cursor` 取消），SDK 侧 `CollaborationPlugin` 续拉逻辑已同步完成（SC-C 批次内落地）。
+- **确认优先级汇总（2026-12-08 取证定案 → 同日全部闭环）**：~~O-3/C-1 🔴 必须先确认~~ ✅ 已闭环（SC-B 离线补投子批次解锁）＞ O-1 🟡 SC-E 验收取证（不阻塞开工）＞ O-2/O-4 🟢 已定案/可自证（零阻塞）。SC-A、SC-C、SC-D 不受 O-3 阻塞，可先行。
+- **新增登记：后端答复暴露的 G1–G3 缺口（2026-12-08，属后端改动范围，SDK 侧知悉）**：G1 `_record_schedule_task_feedback` 状态映射无 `cancelled`（worker 回报取消会落为 running）；G2 `cancelled` 状态值已定义但无写入方；G3 `CLIENT_EVENT_REGISTRY` 未登记 schedule 事件（客户端发起的 `schedule_runs.fetch_recent` 若不登记会被 `unsupported_event` 拒绝）。三项均由后端随 `feature/schedule-cancel` 分支实施，SDK 侧无对应改动。
 
 ## 7. 完成定义
 
@@ -135,10 +160,51 @@
 - [ ] SC-B service + REST + 回报消费落地，归属校验/终态丢弃/pending 直接终态单测通过。
 - [ ] SC-C SDK 协同插件 `schedule_task.cancel` 事件处理 + WS 封套 cancel_request_id 落地，单测通过。
 - [ ] SC-D SDK worker 接线（TaskExecutor scheduleCancel + PlatformTaskReporter 透传），单测通过。
+- [x] SC-B2-SDK SDK 离线补投消费（schedule_runs.fetch_recent/recent + 偏移量翻页 + cancel_request_id 幂等），单测通过。
 - [ ] 全仓 `./mvnw test` BUILD SUCCESS，无既有语义回归（协同任务取消/S-7 WS 回报/D-AI4-CANCEL 用例全绿）。
 - [ ] 真实验收：账号取消 → worker 中断 → cancelled 终态落库全链路 PASS。
 - [ ] 本文更新实施状态、实际偏离与未闭环项；AGENTS.md 登记。
 
-## 8. 实施记录（待填）
+## 8. 实施记录
 
 > 实施后逐批次记录实际改动面、测试落地、偏离与未闭环项。
+
+### 2026-12-08：SC-C + SC-D SDK 侧实施完成（全仓回归 BUILD SUCCESS）
+
+**SC-C（taiyiflow-sdk-collaboration，`CollaborationPlugin.java`）**：
+- 新增 `ScheduleCancel` 载荷类（scheduleId/runRecordId/cancelRequestId/cancelRequestedAt）+ `onScheduleCancel(Consumer<ScheduleCancel>)` 注册入口（镜像 `onTaskCancel`）。
+- 事件分发新增 `schedule_task.cancel` 分支 → `handleScheduleTaskCancel` 解析转发。
+- `sendScheduleEnvelope` 增加 `cancelRequestId` 可选字段（非空才写，D6 口径）；`sendScheduleStatus` 增加带 `cancelRequestId` 重载。
+- **附带变更（后端 C-1 答复附带定案）**：`fetchRecentTasks` 从游标分页（cursor/next_cursor）改为 **offset/limit/total 偏移量分页**，续拉按 `offset += len(tasks)` 直到 `offset >= total` 或空页；`CollaborationProtocolTest` 带 `next_cursor` 用例同步改造。
+
+**SC-D（taiyiflow-sdk-worker）**：
+- `TaskExecutor` 新增 `scheduleCancel(ScheduleCancel)`：以 `schedule:` + `run_record_id` 为 key；命中运行中执行 → `control.cancel()` 中断 + `completeCancellation`；未命中 → 存 `pendingCancels` 待派发回放（镜像 `applyPendingCancel`）；cancelRequestId 幂等比对复用既有逻辑。
+- `DigitalWorker` 接线 `onScheduleCancel` → `taskExecutor.scheduleCancel`；cancelled 终态透传 `cancel_request_id`。
+- `PlatformTaskReporter`：`ScheduleStatusSender` 签名扩展 `cancelRequestId`；cancelled 从 `status_payload` 提取透传 WS 封套；REST 回退路径同步带 `status_payload.cancel_request_id`。
+
+**测试**：TaskExecutorTest / PlatformTaskReporterTest / CollaborationPluginTest 新增约 10 项用例（schedule 取消幂等/运行中中断/先于派发/空 runRecordId、cancel_request_id WS 透传与 REST 回退、O-4 旧封套无 cancel_request_id 反证、偏移量分页续拉）。全仓 `./mvnw test` BUILD SUCCESS。
+
+**未闭环项**：
+- ~~SC-B2-SDK（离线补投消费）：契约已定案（确认文档 §六），待实施~~ **【✅ 已实施（2026-12-08），见下方 SC-B2-SDK 实施记录】**
+- 真实验收（SC-E）：依赖后端 `feature/schedule-cancel` 分支部署（阶段 1 `9afa4a76fa` 已提交，SC-B1/B2 实施中）。
+- 后端 G1–G3 缺口（cancelled 状态映射/写入方/事件登记）：后端范围，SDK 侧无改动。
+
+### 2026-12-08：SC-B2-SDK 离线补投消费实施完成（全仓回归 BUILD SUCCESS）
+
+**SC-B2-SDK（taiyiflow-sdk-collaboration，`CollaborationPlugin.java`）**：
+- 新增 `fetchRecentScheduleRuns(offset, limit)`：发送 `schedule_runs.fetch_recent`（payload `offset`/`limit`，默认 0/20）。
+- 事件分发新增 `case "schedule_runs.recent"`：解析 `runs`/`offset`/`limit`/`total` → 逐条转发 `scheduleCancelHandler`（复用 `ScheduleCancel` 载荷，字段与 `schedule_task.cancel` payload 一致）→ `offset += len(runs)` 续拉直到 `offset >= total` 或 `runs` 为空。
+- 触发时机：`connection.ready` 后与 `fetchRecentTasks` 并列主动拉取（DigitalWorker 接线，镜像既有 ready 后补投装配）。
+- 幂等：SDK 按 `cancel_request_id` 幂等丢弃重复补投（后端允许重复投递，端侧兜底，Q4 定案）；翻页漏项由下次重连 `offset=0` 拉取补上（已知限制，不重试）。
+- 新增 `seenScheduleCancelDeliveries` 去重集合（镜像 `seenNotificationDeliveries` 的 LRU 有界模式）。
+- 跳过无 `cancel_request_id` 记录（Q3=A 只补投取消）、跳过无 `run_record_id` 记录（数据完整性防御）、无 total 启发式续拉（旧后端兼容）。
+
+**测试**：`CollaborationProtocolTest` 新增 7 项用例（分页续拉/空页停止/跳过无 cancel_request_id/cancel_request_id 幂等去重/无 handler 告警不抛异常/无 total 启发式续拉/跳过无 run_record_id），collaboration 模块 64 tests 全绿，全仓 `./mvnw test` BUILD SUCCESS。
+
+**未闭环项**：
+- SC-E 真实验收：依赖后端 `feature/schedule-cancel` 分支部署（阶段 1 `9afa4a76fa` 已提交，SC-B1/B2 实施中）。
+- 后端 G1–G3 缺口（cancelled 状态映射/写入方/事件登记）：后端范围，SDK 侧无改动。
+
+### 2026-12-08：§6 回写（O-3/C-1 闭环）
+
+后端经 `questions-taiyiflowJavaSdk-sc-o3-c1-backend-confirmation.prompt.md` §六 逐条答复：Q1=A、Q2=A（独立事件对）、Q3=A（只补投取消）、Q4=worker 主动 fetch + 端侧幂等 + 偏移量分页、Q5=分支 `feature/schedule-cancel` + SC-B 拆两子批次认可。§5 已新增 SC-B2（后端）与 SC-B2-SDK（SDK 配套）批次定义；§6 O-3/C-1 状态由 🔴 更新为 ✅ 已定案。

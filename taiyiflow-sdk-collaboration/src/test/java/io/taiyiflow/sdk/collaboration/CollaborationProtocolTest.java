@@ -32,7 +32,8 @@ class CollaborationProtocolTest {
                 """);
 
         assertTrue(plugin.isConnected());
-        assertEquals(2, plugin.sent.size());
+        // SC-B2-SDK: ready 后并列拉取 tasks.recent 与 schedule_runs.recent 两条补投通道。
+        assertEquals(3, plugin.sent.size());
         JsonNode sessionUpdate = plugin.sent.remove();
         assertEquals("collaboration", sessionUpdate.get("type").asText());
         assertEquals("session.update", sessionUpdate.get("event").asText());
@@ -40,6 +41,10 @@ class CollaborationProtocolTest {
         JsonNode fetch = plugin.sent.remove();
         assertEquals("tasks.fetch_recent", fetch.get("event").asText());
         assertEquals(20, fetch.get("payload").get("limit").asInt());
+        JsonNode scheduleFetch = plugin.sent.remove();
+        assertEquals("schedule_runs.fetch_recent", scheduleFetch.get("event").asText());
+        assertEquals(20, scheduleFetch.get("payload").get("limit").asInt());
+        assertEquals(0, scheduleFetch.get("payload").get("offset").asInt());
     }
 
     @Test
@@ -98,6 +103,20 @@ class CollaborationProtocolTest {
         JsonNode result = plugin.sent.remove();
         assertSchedulePayload(result, "task.result");
         assertEquals("done", result.get("payload").get("result").get("summary").asText());
+    }
+
+    @Test
+    void scheduleStatusAndErrorUseTaskEventNames() throws Exception {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.sendScheduleStatus("schedule-1", "run-record-1", "running");
+        JsonNode status = plugin.sent.remove();
+        assertSchedulePayload(status, "task.status");
+        assertEquals("running", status.get("payload").get("status").asText());
+
+        plugin.sendScheduleError("schedule-1", "run-record-1", "boom");
+        JsonNode error = plugin.sent.remove();
+        assertSchedulePayload(error, "task.error");
+        assertEquals("boom", error.get("payload").get("error").asText());
     }
 
     @Test
@@ -173,7 +192,7 @@ class CollaborationProtocolTest {
     }
 
     @Test
-    void recentTasksDoNotReplayDispatchedWorkAndFollowCursor() {
+    void recentTasksDoNotReplayDispatchedWorkAndFollowOffsetPagination() {
         RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
         AtomicReference<JsonNode> snapshot = new AtomicReference<>();
         plugin.onTaskSnapshot(snapshot::set);
@@ -181,15 +200,198 @@ class CollaborationProtocolTest {
             throw new AssertionError("Dispatched work must not be replayed");
         });
 
+        // SC-C/D3: tasks.recent 改偏移量分页——响应带 offset/limit/total，SDK 按 offset 续拉。
         plugin.handleMessage("""
-                {"type":"collaboration","event":"tasks.recent","payload":{"tasks":[{"task_id":"task-1","status":"dispatched","command":{"input_value":"unknown"}}],"next_cursor":{"task_id":"task-1","updated_at":"2026-11-11T12:00:00Z"}}}
+                {"type":"collaboration","event":"tasks.recent","payload":{"tasks":[{"task_id":"task-1","status":"dispatched","command":{"input_value":"unknown"}}],"offset":0,"limit":20,"total":21}}
                 """);
 
         assertEquals("task-1", snapshot.get().get("task_id").asText());
         assertEquals(1, plugin.sent.size());
         JsonNode fetch = plugin.sent.remove();
         assertEquals("tasks.fetch_recent", fetch.get("event").asText());
-        assertEquals("task-1", fetch.get("payload").get("cursor").get("task_id").asText());
+        assertEquals(1, fetch.get("payload").get("offset").asInt());
+        assertEquals(20, fetch.get("payload").get("limit").asInt());
+        assertFalse(fetch.get("payload").has("cursor"));
+    }
+
+    @Test
+    void recentTasksStopPagingWhenOffsetReachesTotal() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.onTaskSnapshot(snapshot -> { });
+        plugin.onTask(task -> { });
+
+        // 最后一页：offset+size >= total，不再续拉。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"tasks.recent","payload":{"tasks":[{"task_id":"task-21","status":"dispatched","command":{"input_value":"last"}}],"offset":20,"limit":20,"total":21}}
+                """);
+
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void recentTasksWithoutTotalFallBackToLimitHeuristic() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.onTaskSnapshot(snapshot -> { });
+        plugin.onTask(task -> { });
+
+        // 旧后端（无 total 字段）：满页按 limit 启发式续拉，非满页停止。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"tasks.recent","payload":{"tasks":[{"task_id":"task-1","status":"dispatched","command":{"input_value":"a"}}],"offset":0,"limit":1}}
+                """);
+        assertEquals(1, plugin.sent.size());
+        JsonNode fetch = plugin.sent.remove();
+        assertEquals(1, fetch.get("payload").get("offset").asInt());
+
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"tasks.recent","payload":{"tasks":[{"task_id":"task-2","status":"dispatched","command":{"input_value":"b"}}],"offset":1,"limit":20}}
+                """);
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    // ---- SC-B2-SDK: schedule_runs.recent 离线取消补投消费 ----
+
+    @Test
+    void scheduleRunsRecentForwardsCancellationsAndFollowsOffsetPagination() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        List<CollaborationPlugin.ScheduleCancel> received = new CopyOnWriteArrayList<>();
+        plugin.onScheduleCancel(received::add);
+
+        // 第一页：offset=0, limit=2, total=3 → 续拉 offset=2。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-1","run_record_id":"run-1","status":"running","cancel_request_id":"cancel-1","cancel_requested_at":"2026-12-08T10:00:00+00:00"},
+                {"schedule_id":"schedule-2","run_record_id":"run-2","status":"running","cancel_request_id":"cancel-2","cancel_requested_at":"2026-12-08T10:01:00+00:00"}],
+                "offset":0,"limit":2,"total":3}}
+                """);
+
+        assertEquals(2, received.size());
+        assertEquals("schedule-1", received.get(0).scheduleId);
+        assertEquals("run-1", received.get(0).runRecordId);
+        assertEquals("cancel-1", received.get(0).cancelRequestId);
+        assertEquals("2026-12-08T10:00:00+00:00", received.get(0).cancelRequestedAt);
+        assertEquals("run-2", received.get(1).runRecordId);
+
+        assertEquals(1, plugin.sent.size());
+        JsonNode fetch = plugin.sent.remove();
+        assertEquals("schedule_runs.fetch_recent", fetch.get("event").asText());
+        assertEquals(2, fetch.get("payload").get("offset").asInt());
+        assertEquals(20, fetch.get("payload").get("limit").asInt());
+
+        // 第二页：offset=2, 1 条记录, offset+size >= total → 停止。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-3","run_record_id":"run-3","status":"running","cancel_request_id":"cancel-3","cancel_requested_at":"2026-12-08T10:02:00+00:00"}],
+                "offset":2,"limit":2,"total":3}}
+                """);
+
+        assertEquals(3, received.size());
+        assertEquals("run-3", received.get(2).runRecordId);
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void scheduleRunsRecentStopsOnEmptyPage() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.onScheduleCancel(cancel -> { });
+
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[],"offset":0,"limit":20,"total":0}}
+                """);
+
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void scheduleRunsRecentSkipsItemsWithoutCancelRequestId() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        List<CollaborationPlugin.ScheduleCancel> received = new CopyOnWriteArrayList<>();
+        plugin.onScheduleCancel(received::add);
+
+        // Q3=A：只补投取消；无 cancel_request_id 的记录跳过（后端查询已过滤，SDK 双保险）。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-1","run_record_id":"run-1","status":"running"},
+                {"schedule_id":"schedule-2","run_record_id":"run-2","status":"running","cancel_request_id":"cancel-2"}],
+                "offset":0,"limit":20,"total":2}}
+                """);
+
+        assertEquals(1, received.size());
+        assertEquals("run-2", received.get(0).runRecordId);
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void scheduleRunsRecentDeduplicatesByCancelRequestId() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        List<CollaborationPlugin.ScheduleCancel> received = new CopyOnWriteArrayList<>();
+        plugin.onScheduleCancel(received::add);
+
+        String message = """
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-1","run_record_id":"run-1","status":"running","cancel_request_id":"cancel-dup"}],
+                "offset":0,"limit":20,"total":1}}
+                """;
+        plugin.handleMessage(message);
+        // Q4 幂等：同 cancel_request_id 重复补投不再进 handler。
+        plugin.handleMessage(message);
+
+        assertEquals(1, received.size());
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void scheduleRunsRecentWithoutHandlerLogsWarningAndDoesNotThrow() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        // 未注册 handler：告警不抛异常，不续拉。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-1","run_record_id":"run-1","status":"running","cancel_request_id":"cancel-1"}],
+                "offset":0,"limit":20,"total":1}}
+                """);
+
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void scheduleRunsRecentWithoutTotalFallsBackToLimitHeuristic() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.onScheduleCancel(cancel -> { });
+
+        // 旧后端（无 total 字段）：满页按 limit 启发式续拉，非满页停止。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-1","run_record_id":"run-1","status":"running","cancel_request_id":"cancel-1"}],
+                "offset":0,"limit":1}}
+                """);
+        assertEquals(1, plugin.sent.size());
+        JsonNode fetch = plugin.sent.remove();
+        assertEquals("schedule_runs.fetch_recent", fetch.get("event").asText());
+        assertEquals(1, fetch.get("payload").get("offset").asInt());
+
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-2","run_record_id":"run-2","status":"running","cancel_request_id":"cancel-2"}],
+                "offset":1,"limit":20}}
+                """);
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void scheduleRunsRecentIgnoresItemsWithoutRunRecordId() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        List<CollaborationPlugin.ScheduleCancel> received = new CopyOnWriteArrayList<>();
+        plugin.onScheduleCancel(received::add);
+
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_runs.recent","payload":{"runs":[
+                {"schedule_id":"schedule-1","status":"running","cancel_request_id":"cancel-no-run"},
+                {"schedule_id":"schedule-2","run_record_id":"run-2","status":"running","cancel_request_id":"cancel-ok"}],
+                "offset":0,"limit":20,"total":2}}
+                """);
+
+        assertEquals(1, received.size());
+        assertEquals("run-2", received.get(0).runRecordId);
+        assertTrue(plugin.sent.isEmpty());
     }
 
     @Test

@@ -83,6 +83,7 @@ public class CollaborationPlugin {
     private volatile Consumer<TaskDispatch> taskHandler;
     private volatile Predicate<TaskDispatch> taskDispatchHandler;
     private volatile Consumer<TaskCancel> taskCancelHandler;
+    private volatile Consumer<ScheduleCancel> scheduleCancelHandler;
     private volatile Consumer<JsonNode> taskSnapshotHandler;
     private volatile Consumer<ReleasePush> releaseHandler;
     private volatile Consumer<JsonNode> connectionReadyHandler;
@@ -90,6 +91,15 @@ public class CollaborationPlugin {
     private volatile Consumer<JsonNode> notificationHandler;
     private final Set<String> seenNotificationDeliveries = Collections.newSetFromMap(
             Collections.synchronizedMap(new LinkedHashMap<>(128, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > 1000;
+                }
+            }));
+    // SC-B2-SDK: schedule 取消补投按 cancel_request_id 端侧幂等（后端 Q4 定案：允许重复投递，
+    // 端侧兜底丢弃）。有界 LRU 镜像 seenNotificationDeliveries，防止长期在线 worker 无界增长。
+    private final Set<String> seenScheduleCancelRequests = Collections.newSetFromMap(
+            Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, false) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
                     return size() > 1000;
@@ -182,6 +192,12 @@ public class CollaborationPlugin {
 
     public CollaborationPlugin onTaskCancel(Consumer<TaskCancel> handler) {
         this.taskCancelHandler = handler;
+        return this;
+    }
+
+    /** SC-C: schedule 取消事件（schedule_task.cancel）注册入口，镜像 onTaskCancel。 */
+    public CollaborationPlugin onScheduleCancel(Consumer<ScheduleCancel> handler) {
+        this.scheduleCancelHandler = handler;
         return this;
     }
 
@@ -446,15 +462,26 @@ public class CollaborationPlugin {
     }
 
     private void fetchRecentTasks() {
-        fetchRecentTasks(null);
+        fetchRecentTasks(0);
     }
 
-    private void fetchRecentTasks(JsonNode cursor) {
-        ObjectNode payload = mapper.createObjectNode().put("limit", 20);
-        if (cursor != null && cursor.isObject()) {
-            payload.set("cursor", cursor.deepCopy());
-        }
+    /**
+     * SC-C/D3: tasks.recent 改偏移量分页——请求带 offset（缺省 0），响应带 tasks/offset/limit/total。
+     * 旧游标字段 next_cursor 后端已不再返回，翻页直到 offset+limit >= total 或 tasks 为空。
+     */
+    private void fetchRecentTasks(int offset) {
+        ObjectNode payload = mapper.createObjectNode().put("limit", 20).put("offset", Math.max(offset, 0));
         sendEnvelope("tasks.fetch_recent", payload);
+    }
+
+    /**
+     * SC-B2-SDK: schedule 离线取消补投拉取——请求 schedule_runs.fetch_recent（offset/limit，
+     * 后端 Q4 定案：默认 20、上限 100，按 cancel_requested_at + run_record_id 从新到旧排序）。
+     * 响应 schedule_runs.recent 带 runs/offset/limit/total，翻页口径与 tasks.recent 一致。
+     */
+    private void fetchRecentScheduleRuns(int offset) {
+        ObjectNode payload = mapper.createObjectNode().put("limit", 20).put("offset", Math.max(offset, 0));
+        sendEnvelope("schedule_runs.fetch_recent", payload);
     }
 
     public void sendTaskAck(String taskId) {
@@ -516,7 +543,7 @@ public class CollaborationPlugin {
     }
 
     public void sendScheduleAck(String scheduleId, String runRecordId) {
-        sendScheduleEnvelope("task.ack", scheduleId, runRecordId, null, null, null, null);
+        sendScheduleEnvelope("task.ack", scheduleId, runRecordId, null, null, null, null, null);
     }
 
     public void sendScheduleStatus(String scheduleId, String runRecordId, String status) {
@@ -524,19 +551,26 @@ public class CollaborationPlugin {
     }
 
     public void sendScheduleStatus(String scheduleId, String runRecordId, String status, Long durationMs) {
-        sendScheduleEnvelope("task.status", scheduleId, runRecordId, status, null, null, durationMs);
+        sendScheduleEnvelope("task.status", scheduleId, runRecordId, status, null, null, durationMs, null);
+    }
+
+    /** SC-C/D6: cancelled 终态回报带 cancel_request_id（后端 _record_schedule_task_feedback 白名单消费）。 */
+    public void sendScheduleStatus(String scheduleId, String runRecordId, String status, Long durationMs,
+                                   String cancelRequestId) {
+        sendScheduleEnvelope("task.status", scheduleId, runRecordId, status, null, null, durationMs, cancelRequestId);
     }
 
     public void sendScheduleResult(String scheduleId, String runRecordId, Object result) {
-        sendScheduleEnvelope("task.result", scheduleId, runRecordId, null, result, null, null);
+        sendScheduleEnvelope("task.result", scheduleId, runRecordId, null, result, null, null, null);
     }
 
     public void sendScheduleError(String scheduleId, String runRecordId, String error) {
-        sendScheduleEnvelope("task.error", scheduleId, runRecordId, null, null, error, null);
+        sendScheduleEnvelope("task.error", scheduleId, runRecordId, null, null, error, null, null);
     }
 
     private void sendScheduleEnvelope(String event, String scheduleId, String runRecordId,
-                                      String status, Object result, String error, Long durationMs) {
+                                      String status, Object result, String error, Long durationMs,
+                                      String cancelRequestId) {
         ObjectNode payload = mapper.createObjectNode()
                 .put("schedule_id", scheduleId)
                 .put("run_record_id", runRecordId)
@@ -552,6 +586,10 @@ public class CollaborationPlugin {
         }
         if (durationMs != null && durationMs > 0) {
             payload.put("duration_ms", durationMs);
+        }
+        // O-4 反证口径：cancel_request_id 为可选字段，缺省时封套与旧版完全一致（旧后端静默忽略）。
+        if (cancelRequestId != null && !cancelRequestId.isBlank()) {
+            payload.put("cancel_request_id", cancelRequestId);
         }
         sendEnvelope(event, payload);
     }
@@ -698,9 +736,11 @@ public class CollaborationPlugin {
                 case "connection.ready" -> handleConnectionReady(payload);
                 case "task.dispatch" -> handleTaskDispatch(payload);
                 case "task.cancel" -> handleTaskCancel(payload);
+                case "schedule_task.cancel" -> handleScheduleTaskCancel(payload);
                 case "primary_task.dispatch" -> handlePrimaryTaskDispatch(payload);
                 case "schedule_task.dispatch" -> handleScheduleTaskDispatch(payload);
                 case "tasks.recent" -> handleRecentTasks(payload);
+                case "schedule_runs.recent" -> handleRecentScheduleRuns(payload);
                 case "connection.kicked" -> {
                     String reason = payload.path("reason").asText("Kicked by platform");
                     log.warn("Kicked from collaboration connection: {}", reason);
@@ -758,6 +798,9 @@ public class CollaborationPlugin {
         }
         if (ROLE_COLLABORATION_WORKER.equals(role)) {
             fetchRecentTasks();
+            // SC-B2-SDK: 重连后并列拉取 schedule 取消补投（后端 Q4 定案：worker 主动 fetch，
+            // 只补投取消字段已持久化且未终态的记录；端侧按 cancel_request_id 幂等）。
+            fetchRecentScheduleRuns(0);
         }
         Consumer<JsonNode> handler = connectionReadyHandler;
         if (handler != null) {
@@ -828,6 +871,27 @@ public class CollaborationPlugin {
         handler.accept(cancel);
     }
 
+    /** SC-C: schedule_task.cancel 事件——以 run_record_id 为取消锚点（D1），转发 scheduleCancelHandler。 */
+    private void handleScheduleTaskCancel(JsonNode payload) {
+        Consumer<ScheduleCancel> handler = scheduleCancelHandler;
+        if (handler == null) {
+            log.warn("No schedule cancel handler registered, ignoring schedule_task.cancel");
+            return;
+        }
+        String runRecordId = text(payload, "run_record_id");
+        if (runRecordId.isBlank()) {
+            log.warn("Ignoring schedule_task.cancel without run_record_id");
+            return;
+        }
+        ScheduleCancel cancel = new ScheduleCancel();
+        cancel.scheduleId = text(payload, "schedule_id");
+        cancel.runRecordId = runRecordId;
+        cancel.cancelRequestId = text(payload, "cancel_request_id");
+        cancel.cancelRequestedAt = text(payload, "cancel_requested_at");
+        cancel.payload = payload;
+        handler.accept(cancel);
+    }
+
     private void handlePrimaryTaskDispatch(JsonNode payload) {
         TaskDispatch task = taskFromPayload(payload, "primary");
         task.instanceId = text(payload, "instance_id");
@@ -871,9 +935,76 @@ public class CollaborationPlugin {
                 handleTaskDispatch(task);
             }
         }
-        JsonNode nextCursor = payload.path("next_cursor");
-        if (nextCursor.isObject()) {
-            fetchRecentTasks(nextCursor);
+        // SC-C/D3: 偏移量分页——响应带 offset/limit/total，翻页直到取满 total 或无更多数据。
+        // 已知限制（后端 D2/D3 定案）：翻页期间记录变终态会漏一条，下次重连从 offset=0 补上。
+        int limit = payload.path("limit").asInt(20);
+        int offset = payload.path("offset").asInt(0);
+        int total = payload.path("total").asInt(-1);
+        if (tasks.size() == 0) {
+            return;
+        }
+        int nextOffset = offset + tasks.size();
+        if (total >= 0 ? nextOffset < total : tasks.size() == limit) {
+            fetchRecentTasks(nextOffset);
+        }
+    }
+
+    /**
+     * SC-B2-SDK: schedule_runs.recent 消费——离线期间持久化的取消请求补投。
+     * 契约（后端确认文档 §六 C-1b）：runs 每项与 schedule_task.cancel payload 字段一致
+     * （schedule_id/run_record_id/cancel_request_id/cancel_requested_at），复用同一处理分支。
+     * Q3=A 只补投取消：无 cancel_request_id 的记录跳过（后端查询已过滤，SDK 双保险）。
+     * Q4 幂等：按 cancel_request_id 端侧丢弃重复补投；翻页漏项由下次重连 offset=0 拉取补上。
+     */
+    private void handleRecentScheduleRuns(JsonNode payload) {
+        JsonNode runs = payload.path("runs");
+        if (!runs.isArray()) {
+            return;
+        }
+        Consumer<ScheduleCancel> handler = scheduleCancelHandler;
+        if (handler == null) {
+            log.warn("No schedule cancel handler registered, ignoring schedule_runs.recent "
+                    + "(cancellations persisted server-side, will be re-fetched on next reconnect)");
+            return;
+        }
+        for (JsonNode run : runs) {
+            String runRecordId = text(run, "run_record_id");
+            String cancelRequestId = text(run, "cancel_request_id");
+            if (runRecordId.isBlank()) {
+                log.warn("Ignoring schedule_runs.recent item without run_record_id");
+                continue;
+            }
+            if (cancelRequestId.isBlank()) {
+                // Q3=A：补投通道只服务取消语义；无取消字段的记录不属于本期范围。
+                continue;
+            }
+            if (!seenScheduleCancelRequests.add(cancelRequestId)) {
+                log.debug("Duplicate schedule cancel re-delivery ignored: cancel_request_id={}", cancelRequestId);
+                continue;
+            }
+            ScheduleCancel cancel = new ScheduleCancel();
+            cancel.scheduleId = text(run, "schedule_id");
+            cancel.runRecordId = runRecordId;
+            cancel.cancelRequestId = cancelRequestId;
+            cancel.cancelRequestedAt = text(run, "cancel_requested_at");
+            cancel.payload = run;
+            try {
+                handler.accept(cancel);
+            } catch (RuntimeException exception) {
+                log.error("Schedule cancel handler failed for run {}", runRecordId, exception);
+            }
+        }
+        // 偏移量翻页——与 tasks.recent 同口径：offset += len(runs) 直到取满 total 或空页。
+        // 已知限制（后端 Q4 定案）：翻页期间记录变终态会漏一条，下次重连从 offset=0 补上。
+        int limit = payload.path("limit").asInt(20);
+        int offset = payload.path("offset").asInt(0);
+        int total = payload.path("total").asInt(-1);
+        if (runs.size() == 0) {
+            return;
+        }
+        int nextOffset = offset + runs.size();
+        if (total >= 0 ? nextOffset < total : runs.size() == limit) {
+            fetchRecentScheduleRuns(nextOffset);
         }
     }
 
@@ -1144,6 +1275,15 @@ public class CollaborationPlugin {
         public long version;
         public String sourcePrincipalType;
         public String correlationId;
+        public String cancelRequestId;
+        public String cancelRequestedAt;
+        public JsonNode payload;
+    }
+
+    /** SC-C: schedule_task.cancel 事件载荷——以 run_record_id 为取消锚点（D1），镜像 TaskCancel。 */
+    public static class ScheduleCancel {
+        public String scheduleId;
+        public String runRecordId;
         public String cancelRequestId;
         public String cancelRequestedAt;
         public JsonNode payload;

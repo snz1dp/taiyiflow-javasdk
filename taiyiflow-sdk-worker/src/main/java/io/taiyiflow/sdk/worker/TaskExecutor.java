@@ -301,6 +301,65 @@ public final class TaskExecutor {
         return true;
     }
 
+    /**
+     * SC-D5: schedule 取消入口——以 schedule: + run_record_id 为 key 查 pendingCancels/活跃执行。
+     * 命中运行中执行 → control.cancel() 中断 + completeCancellation；未命中 → 存 pendingCancels
+     * 待派发时回放（镜像 applyPendingCancel）。cancelRequestId 幂等比对复用既有逻辑。
+     * schedule 任务无 version 语义（后端 ClientScheduleRunRecord 无 version 字段），跳过版本比较。
+     */
+    boolean scheduleCancel(CollaborationPlugin.ScheduleCancel cancel) {
+        if (cancel.runRecordId == null || cancel.runRecordId.isBlank()) {
+            return false;
+        }
+        String key = "schedule:" + cancel.runRecordId;
+        Execution execution = executions.get(key);
+        if (execution == null) {
+            // 取消先于派发到达：存 pendingCancels，prepare() 时 applyPendingCancel 回放。
+            // 用 TaskCancel 承载（仅 cancelRequestId 字段被 applyPendingCancel 消费）。
+            CollaborationPlugin.TaskCancel pending = new CollaborationPlugin.TaskCancel();
+            pending.cancelRequestId = cancel.cancelRequestId;
+            pendingCancels.put(key, pending);
+            return true;
+        }
+        pendingCancels.remove(key);
+        synchronized (execution) {
+            if (cancel.cancelRequestId != null && cancel.cancelRequestId.equals(execution.cancelRequestId)) {
+                return true;
+            }
+            if (execution.state == TaskExecutionState.CANCELLED) {
+                return true;
+            }
+            if (execution.isTerminal()) {
+                return false;
+            }
+            execution.cancelRequested = true;
+            execution.cancelRequestId = cancel.cancelRequestId;
+        }
+        Future<?> future = execution.future;
+        TaskControl control = execution.control;
+        if (!execution.handlerStarted) {
+            if (future != null) {
+                future.cancel(false);
+            }
+            completeCancellation(execution);
+            return true;
+        }
+        try {
+            if (control != null) {
+                control.cancel();
+            }
+        } catch (Exception exception) {
+            execution.state = TaskExecutionState.REPORT_UNKNOWN;
+            return true;
+        } finally {
+            if (future != null) {
+                future.cancel(true);
+            }
+        }
+        completeCancellation(execution);
+        return true;
+    }
+
     void pauseAll() {
         for (Execution execution : new ArrayList<>(executions.values())) {
             TaskControl control = execution.control;

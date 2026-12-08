@@ -169,10 +169,11 @@ class PlatformTaskReporterTest {
         // 不再发 REST /client/schedules/runs/{id}/report（tyac- 凭证调该 REST 必被白名单 403）。
         PlatformTaskReporter reporter = reporter();
         List<String> sent = new ArrayList<>();
-        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs) ->
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs, cancelRequestId) ->
                 sent.add(scheduleId + "|" + runRecordId + "|" + status
                         + "|" + (result == null ? "-" : result) + "|" + (error == null ? "-" : error)
-                        + "|" + (durationMs == null ? "-" : durationMs)));
+                        + "|" + (durationMs == null ? "-" : durationMs)
+                        + "|" + (cancelRequestId == null ? "-" : cancelRequestId)));
 
         CollaborationPlugin.TaskDispatch sched = schedule();
         sched.scheduleId = "sched-1";
@@ -186,17 +187,17 @@ class PlatformTaskReporterTest {
             assertEquals(0, requests.size());
         }
         assertEquals(List.of(
-                "sched-1|run-record-1|running|-|-|-",
-                "sched-1|run-record-1|success|{\"result\":\"done\"}|-|-",
-                "sched-1|run-record-1|failed|-|boom|-",
-                "sched-1|run-record-1|timeout|-|timed out|1500"), sent);
+                "sched-1|run-record-1|running|-|-|-|-",
+                "sched-1|run-record-1|success|{\"result\":\"done\"}|-|-|-",
+                "sched-1|run-record-1|failed|-|boom|-|-",
+                "sched-1|run-record-1|timeout|-|timed out|1500|-"), sent);
     }
 
     @Test
     void scheduleWsSenderFailurePropagatesForReportUnknownCompensation() throws Exception {
         // WS 发送器不可用时抛异常 → TaskExecutor 记 REPORT_UNKNOWN，connection.ready 后补传，绝不静默丢弃。
         PlatformTaskReporter reporter = reporter();
-        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs) -> {
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs, cancelRequestId) -> {
             throw new IllegalStateException("Collaboration WS not connected; schedule report undeliverable");
         });
         CollaborationPlugin.TaskDispatch sched = schedule();
@@ -231,6 +232,60 @@ class PlatformTaskReporterTest {
         // 平台已 cancelled 且 request_id 一致：幂等短路，不再触发发送器。
         taskSnapshot.put("status", "cancelled").put("version", 10).put("cancel_request_id", "cancel-1");
         reporter.cancelled(task(), "cancel-1");
+    }
+
+    @Test
+    void scheduleCancelledCarriesCancelRequestIdOverWsSender() throws Exception {
+        // SC-D6: schedule cancelled 终态从 status_payload 提取 cancel_request_id 透传 WS 封套，
+        // 后端 _record_schedule_task_feedback 白名单消费（非法值静默忽略）。
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs, cancelRequestId) ->
+                sent.add(scheduleId + "|" + runRecordId + "|" + status + "|" + cancelRequestId));
+        CollaborationPlugin.TaskDispatch sched = schedule();
+        sched.scheduleId = "sched-1";
+        reporter.cancelled(sched, "cancel-9");
+        assertEquals(List.of("sched-1|run-record-1|cancelled|cancel-9"), sent);
+        synchronized (requests) {
+            // WS 优先路径零 REST 请求。
+            assertEquals(0, requests.size());
+        }
+    }
+
+    @Test
+    void scheduleCancelledWithoutCancelRequestIdStillReportsOverWsSender() throws Exception {
+        // O-4 反证：cancel_request_id 缺省时封套与旧版一致（null 透传，后端静默忽略），不阻断回报。
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.scheduleStatusSender((scheduleId, runRecordId, status, result, error, durationMs, cancelRequestId) ->
+                sent.add(scheduleId + "|" + runRecordId + "|" + status + "|" + cancelRequestId));
+        CollaborationPlugin.TaskDispatch sched = schedule();
+        sched.scheduleId = "sched-1";
+        reporter.cancelled(sched, null);
+        assertEquals(List.of("sched-1|run-record-1|cancelled|null"), sent);
+    }
+
+    @Test
+    void scheduleCancelledRestFallbackCarriesStatusPayloadCancelRequestId() throws Exception {
+        // SC-D REST 回退路径：未接线 WS 发送器时 cancelled 走 REST report，
+        // status_payload.cancel_request_id 落库（后端 update_client_schedule_run_record 白名单消费）。
+        PlatformTaskReporter reporter = reporter();
+        CollaborationPlugin.TaskDispatch sched = schedule();
+        sched.scheduleId = "sched-1";
+        reporter.cancelled(sched, "cancel-7");
+        synchronized (requests) {
+            // 首次 GET 401 → 刷新令牌重读，共 3 次请求（GET×2 + POST×1）。
+            assertEquals(3, requests.size());
+            assertEquals("GET", requests.get(0).method);
+            assertEquals(RUN_PATH, requests.get(0).path);
+            assertEquals("GET", requests.get(1).method);
+            assertEquals(RUN_PATH, requests.get(1).path);
+            assertEquals("POST", requests.get(2).method);
+            assertEquals(RUN_PATH + "/report", requests.get(2).path);
+            assertEquals("cancelled", requests.get(2).body.required("status").asText());
+            assertEquals("cancel-7",
+                    requests.get(2).body.required("status_payload").required("cancel_request_id").asText());
+        }
     }
 
     private PlatformTaskReporter reporter() throws Exception {

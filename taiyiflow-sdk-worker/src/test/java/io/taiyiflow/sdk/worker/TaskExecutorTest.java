@@ -123,6 +123,107 @@ class TaskExecutorTest {
     }
 
     @Test
+    void scheduleCancelBeforeDispatchIsRememberedAndSkipsHandler() {
+        RecordingReporter reporter = new RecordingReporter();
+        AtomicInteger executions = new AtomicInteger();
+        TaskExecutor executor = new TaskExecutor((task, progress) -> {
+            executions.incrementAndGet();
+            return "done";
+        }, reporter);
+        CollaborationPlugin.TaskDispatch task = task("");
+        task.taskType = "schedule";
+        task.runRecordId = "run-record-1";
+
+        // SC-D5: 取消先于派发到达——以 schedule:run-record-1 为 key 存 pendingCancels，
+        // prepare() 时 applyPendingCancel 回放，handler 不启动。
+        assertTrue(executor.scheduleCancel(scheduleCancel("run-record-1", "cancel-early")));
+        TaskExecutor.Reservation reservation = executor.prepare(task);
+        assertTrue(reservation.accepted());
+        assertEquals(TaskExecutionState.CANCELLED, executor.executePrepared(reservation));
+        assertEquals(0, executions.get());
+        assertEquals(List.of("cancelled:cancel-early"), reporter.events);
+    }
+
+    @Test
+    void scheduleCancelDuringRunningInterruptsHandlerAndReportsCancelled() throws Exception {
+        RecordingReporter reporter = new RecordingReporter();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger executions = new AtomicInteger();
+        TaskExecutor executor = new TaskExecutor((task, progress) -> {
+            executions.incrementAndGet();
+            started.countDown();
+            release.await(2, TimeUnit.SECONDS);
+            return "done";
+        }, reporter);
+        CollaborationPlugin.TaskDispatch task = task("");
+        task.taskType = "schedule";
+        task.runRecordId = "run-record-1";
+        TaskExecutor.Reservation reservation = executor.prepare(task);
+        FutureTask<TaskExecutionState> running = new FutureTask<>(() -> executor.executePrepared(reservation));
+        Thread thread = new Thread(running);
+        thread.start();
+        assertTrue(started.await(1, TimeUnit.SECONDS));
+        AtomicInteger cancels = new AtomicInteger();
+        executor.registerControl(task, new TaskControl() {
+            @Override
+            public void pause() {
+            }
+
+            @Override
+            public void resume() {
+            }
+
+            @Override
+            public void cancel() {
+                cancels.incrementAndGet();
+            }
+
+            @Override
+            public void invalidate() {
+            }
+        });
+
+        // SC-D5: 运行中取消——control.cancel() 中断 + completeCancellation 回报 cancelled。
+        assertTrue(executor.scheduleCancel(scheduleCancel("run-record-1", "cancel-run")));
+        release.countDown();
+
+        assertEquals(TaskExecutionState.CANCELLED, running.get(1, TimeUnit.SECONDS));
+        assertEquals(1, executions.get());
+        assertTrue(reporter.events.contains("cancelled:cancel-run"));
+        assertFalse(reporter.events.contains("success:done"));
+    }
+
+    @Test
+    void scheduleCancelIsIdempotentAndRejectsTerminalExecutions() {
+        RecordingReporter reporter = new RecordingReporter();
+        TaskExecutor executor = new TaskExecutor((task, progress) -> "done", reporter);
+        CollaborationPlugin.TaskDispatch task = task("");
+        task.taskType = "schedule";
+        task.runRecordId = "run-record-1";
+
+        // 取消先于派发：第一次存 pendingCancels。
+        assertTrue(executor.scheduleCancel(scheduleCancel("run-record-1", "cancel-1")));
+        // 相同 cancelRequestId 重复到达：幂等返回 true，不重复回报。
+        assertTrue(executor.scheduleCancel(scheduleCancel("run-record-1", "cancel-1")));
+        assertEquals(TaskExecutionState.CANCELLED, executor.execute(task));
+        assertEquals(1, reporter.events.stream().filter("cancelled:cancel-1"::equals).count());
+        // 终态后再次取消（不同 requestId）：CANCELLED 状态幂等返回 true，不重复回报，
+        // 事件总数保持 1（cancel-1 只回报一次）。
+        assertTrue(executor.scheduleCancel(scheduleCancel("run-record-1", "cancel-2")));
+        assertEquals(1, reporter.events.size());
+    }
+
+    @Test
+    void scheduleCancelWithoutRunRecordIdIsRejected() {
+        RecordingReporter reporter = new RecordingReporter();
+        TaskExecutor executor = new TaskExecutor((task, progress) -> "done", reporter);
+
+        assertFalse(executor.scheduleCancel(scheduleCancel("", "cancel-x")));
+        assertFalse(executor.scheduleCancel(scheduleCancel(null, "cancel-x")));
+    }
+
+    @Test
     void queuedCancellationSkipsHandlerAndBindsLateFuture() {
         RecordingReporter reporter = new RecordingReporter();
         AtomicInteger executions = new AtomicInteger();
@@ -372,6 +473,14 @@ class TaskExecutorTest {
         cancel.taskId = task.taskId;
         cancel.taskKind = task.taskKind;
         cancel.version = version;
+        cancel.cancelRequestId = requestId;
+        return cancel;
+    }
+
+    private static CollaborationPlugin.ScheduleCancel scheduleCancel(
+            String runRecordId, String requestId) {
+        CollaborationPlugin.ScheduleCancel cancel = new CollaborationPlugin.ScheduleCancel();
+        cancel.runRecordId = runRecordId;
         cancel.cancelRequestId = requestId;
         return cancel;
     }

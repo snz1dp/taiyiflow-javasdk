@@ -48,8 +48,11 @@ public final class PlatformTaskReporter implements TaskReporter {
          * Maps to backend _record_schedule_feedback: ack→running, status→按 status 字段,
          * result→success(result_payload), error→failed(error_message). Must throw when undeliverable.
          * durationMs: optional execution duration in milliseconds (timeout scenario).
+         * cancelRequestId: SC-D6 optional cancel request id (cancelled terminal; backend
+         * _record_schedule_task_feedback consumes it whitelist-style, invalid values ignored).
          */
-        void send(String scheduleId, String runRecordId, String status, Object result, String error, Long durationMs) throws Exception;
+        void send(String scheduleId, String runRecordId, String status, Object result, String error,
+                  Long durationMs, String cancelRequestId) throws Exception;
     }
 
     public PlatformTaskReporter(String baseUrl, WorkerAuth auth, Duration timeout,
@@ -218,8 +221,11 @@ public final class PlatformTaskReporter implements TaskReporter {
         if (wsSender != null) {
             String scheduleId = task.scheduleId == null ? "" : task.scheduleId;
             Long durationMs = report.hasNonNull("duration_ms") ? report.get("duration_ms").asLong() : null;
+            // SC-D6: cancelled 终态从 status_payload 提取 cancel_request_id 透传 WS 封套
+            // （后端 _record_schedule_task_feedback 白名单消费，非法值静默忽略）。
+            String cancelRequestId = "cancelled".equals(status) ? cancelRequestId(report) : null;
             auth.executeWithRetry(() -> {
-                wsSender.send(scheduleId, runRecordId, status, result, error, durationMs);
+                wsSender.send(scheduleId, runRecordId, status, result, error, durationMs, cancelRequestId);
                 return null;
             });
             return;
@@ -252,6 +258,7 @@ public final class PlatformTaskReporter implements TaskReporter {
                 if (actual.isEmpty()) {
                     actual = snapshot.path("status_payload").path("cancel_request_id").asText("");
                 }
+                // SC-D6: cancel_request_id 可能缺省（旧封套/未带），空对空视为一致。
                 yield expected.equals(actual);
             }
             default -> true;
@@ -270,7 +277,8 @@ public final class PlatformTaskReporter implements TaskReporter {
     }
 
     private static String cancelRequestId(ObjectNode report) {
-        return report.path("status_payload").path("cancel_request_id").asText("");
+        String value = report.path("status_payload").path("cancel_request_id").asText("");
+        return value.isBlank() ? null : value;
     }
 
     private static boolean isSchedule(CollaborationPlugin.TaskDispatch task) {
