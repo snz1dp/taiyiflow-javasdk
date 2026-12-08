@@ -58,6 +58,8 @@ plugin.sendTaskStatus(taskId, status);
 // 定时任务回执
 plugin.sendScheduleAck(scheduleId, runRecordId);
 plugin.sendScheduleStatus(scheduleId, runRecordId, status);
+plugin.sendScheduleStatus(scheduleId, runRecordId, status, durationMs);                    // S-13：超时等场景携带耗时
+plugin.sendScheduleStatus(scheduleId, runRecordId, status, durationMs, cancelRequestId);   // SC-D：取消终态携带 cancel_request_id
 plugin.sendScheduleResult(scheduleId, runRecordId, result);
 plugin.sendScheduleError(scheduleId, runRecordId, error);
 
@@ -66,24 +68,29 @@ plugin.fetchRecentNotifications(limit, cursor);              // WS 拉取近期�
 plugin.markNotificationRead(deliveryId);                     // 标记一条投递已读（notification.read 按 delivery_id）
 plugin.sendResumeNotificationAck(notificationId, checkpointId,
     checkpointVersion, result);                              // 恢复通知回执，result 见下文
+
+// 定时任务取消（SC-C）
+plugin.onScheduleCancel(cancel -> { ... });                  // Consumer<ScheduleCancel>；以 run_record_id 为取消锚点
 ```
 
 ### TaskDispatch 字段
 
-`taskId, taskKind, taskType, version, flowId, inputValue, sessionId, childSessionId, childRunId, sourceSessionId, sourceRunId, sourceMessageId, scheduleId, runRecordId, requestMode, instanceId, payload`。
+`taskId, taskKind, taskType, version, flowId, inputValue, sessionId, childSessionId, childRunId, sourceSessionId, sourceRunId, sourceMessageId, scheduleId, runRecordId, requestMode, instanceId, targetPrincipalId, notifyOnTerminal, payload`。
 
-`dialogue_subtask` 且带 `childSessionId` 时会用它覆盖 `sessionId`。
+`dialogue_subtask` 且带 `childSessionId` 时会用它覆盖 `sessionId`。`targetPrincipalId/notifyOnTerminal` 为 PN-D todos 派发的只读观察字段。
 
 ### 处理的服务端事件
 
 | 事件 | 行为 |
 |------|------|
-| `connection.ready` | worker 角色拉取 `tasks.fetch_recent`（limit=20 游标翻页）补拉近期任务 |
+| `connection.ready` | worker 角色并列拉取 `tasks.fetch_recent` 与 `schedule_runs.fetch_recent`（均为 limit=20 **偏移量分页**：请求带 offset，响应带 offset/limit/total，翻页直到 offset+limit ≥ total 或页空）补拉离线期间记录 |
 | `task.dispatch` | 按 version 去重，回调成功后自动回执（ack） |
 | `task.cancel` | 触发 onTaskCancel |
 | `primary_task.dispatch` | primary 任务下发 |
 | `schedule_task.dispatch` | 按 `schedule:<runRecordId>` 去重 |
-| `tasks.recent` | 近期任务快照 |
+| `schedule_task.cancel` | SC-C：以 `run_record_id` 为取消锚点（D1），转发 onScheduleCancel（`ScheduleCancel`：scheduleId/runRecordId/cancelRequestId/cancelRequestedAt/payload）；无 run_record_id 丢弃并告警 |
+| `tasks.recent` | 近期任务快照（偏移量分页消费） |
+| `schedule_runs.recent` | SC-B2-SDK：schedule 离线取消补投快照；按 `cancel_request_id` 幂等去重，跳过无 cancel 字段/无 run_record_id 的记录，无 total 时启发式续拉 |
 | `connection.kicked` | stop + onKicked 回调 |
 | `release.push` | onRelease 回调 |
 | `notification.deliver` | onNotification 回调 + 自动 `notification.ack`（按 delivery_id） |
@@ -144,6 +151,12 @@ scheduler.shutdown();
 ```
 
 内部为 2 线程 ScheduledExecutorService；`scheduleOnce` 完成后自动移除。平台侧定时任务的创建/管理用 `agent.schedules()`（ScheduleClient），触发后经协同连接下发到本插件。
+
+### 平台定时任务的取消与补投（SC 系列）
+
+- **取消下发**：平台经 `schedule_task.cancel` 事件下发取消（锚点 `run_record_id`，D1 定案），`onScheduleCancel` 注册消费；DigitalWorker 已接线 `TaskExecutor.scheduleCancel`——命中运行中执行则中断并回报 `cancelled` 终态，未命中进入 pendingCancels 待派发回放（取消早于派发也能命中）。
+- **离线补投**：`connection.ready` 后 worker 角色并列发送 `schedule_runs.fetch_recent`（offset/limit），响应 `schedule_runs.recent` 只补投取消字段已持久化且未终态的记录；端侧按 `cancel_request_id` 幂等去重，无 cancel 字段的记录跳过。
+- **终态回报**：`sendScheduleStatus` 重载支持 `durationMs`（S-13，timeout 场景）与 `cancelRequestId`（SC-D，cancelled 终态）；封套 `task.status` 可选携带 `duration_ms`/`cancel_request_id`，后端与 REST report 同口径消费。
 
 ## 独立使用（无 TaiyiAgent）
 

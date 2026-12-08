@@ -91,8 +91,9 @@ worker.await();
 
 WorkerState getState();               // ONLINE / BUSY / PAUSED / OFFLINE
 int getActiveTaskCount();
-TaskExecutionState getTaskState(task); // QUEUED/RUNNING/WAITING/PAUSED/SUCCESS/FAILED/CANCELLED/REPORT_UNKNOWN
+TaskExecutionState getTaskState(task); // QUEUED/RUNNING/WAITING/PAUSED/SUCCESS/FAILED/CANCELLED/TIMEOUT/REPORT_UNKNOWN
                                       // WAITING = 工具挂起冻结（tool_suspend），等平台 resume 唤醒
+                                      // TIMEOUT = S-10：schedule 任务超出客户端超时预算，回报 status=timeout
 boolean isConnected();
 String getInstanceId();               // 仅 PRIMARY_CLI 角色非 null
 String principalId();                 // connection.ready 确认的协同主体 id；ready 前为 null（PN-B）
@@ -259,7 +260,7 @@ public interface TaskReporter {
 - **执行中状态前置回报**：先成功回报执行中（running）才执行任务，避免平台未接收状态时产生副作用；running 回报失败进入 `REPORT_UNKNOWN`，不执行任务，也不通过重跑补救。
 - **幂等**：按 `task:<taskId>`（定时任务 `schedule:<runRecordId>`）去重；同版本重复下发不重复执行；注册表容量 1024，满时淘汰最旧终态记录。
 - **终态回报**：success/failed/cancelled 回报失败进入 `REPORT_UNKNOWN`；连接就绪后 `flushUnknownReports()` 只补传回报，不重跑任务。
-- **对账**：重连后通过 `tasks.fetch_recent` 分页补拉。只有平台明确为 `pending` 且未取消的任务会自动执行；`dispatched/acknowledged/running` 只对账不重放；平台终态用于校正本地状态；旧版本快照不会覆盖新版本。
+- **对账**：重连后通过 `tasks.fetch_recent` 偏移量分页补拉（offset/limit/total），并经 `schedule_runs.fetch_recent` 补拉 schedule 离线取消（按 `cancel_request_id` 幂等）。只有平台明确为 `pending` 且未取消的任务会自动执行；`dispatched/acknowledged/running` 只对账不重放；平台终态用于校正本地状态；旧版本快照不会覆盖新版本。
 - **取消**：携带版本与 cancelRequestId，旧版本取消拒绝、同请求幂等；未启动的任务直接撤销，已启动的任务经控制接口取消。取消早于任务注册时进入 **pending-cancel 登记**（有界 LRU），任务被接受时立即应用；配合**竞态三查**——本地启动入口、running 回报成功后开流前、执行成功后 success 回报前——覆盖注册与回报窗口内到达的取消（对照 Electron `_cancelRequests` 契约，详见 [execution-control.md](execution-control.md)）。
 - `taskType == "primary"` 的任务直接执行处理器（handler），不经 TaskExecutor、无平台回报。
 
@@ -294,7 +295,17 @@ DigitalWorker 订阅协同 WS 的 `agent_loop.resume_requested`，在虚拟线�
 
 ### 重连恢复轮
 
-协同 WS 每次收到 `connection.ready`（含断线重连）时，DigitalWorker **先补传发件箱（flushReports），再触发重连恢复轮**：`AgentSessionTaskHandler.recoverDisconnectedSessions` 单飞防重入，对所有 DISCONNECTED 会话在各自虚拟线程上并行 `resume()`；单会话失败仅记 pending 等待下一轮，不中断整轮。重连与平台 resume 通知同属显式外部触发，MANUAL 恢复策略下同样生效。per-checkpoint 租约锁与 60s 建流超时见 [execution-control.md](execution-control.md)。
+协同 WS 每次收到 `connection.ready`（含断线重连）时，DigitalWorker **先补传发件箱（flushReports），再触发重连恢复轮**：`AgentSessionTaskHandler.recoverDisconnectedSessions` 单飞防重入，为每个 DISCONNECTED 会话启动**独立阶梯驱动器**（S-12，镜像 Electron `_recoverScheduleRun`）：首轮立即探测，随后按 1/2/5/10/20/30×4 秒阶梯推进，共 10 轮；每轮续跑前先只读探测（`listResumable` 检查点 + 会话执行状态）——可用检查点即 `resume(checkpoint)` 续跑（waiting 检查点不重放，等平台 resume 通知唤醒）；检查点未落（后端断连后 ~2s 安全点写入）则等下一阶梯；探测/查询失败不计轮（同阶梯退避，连续失败超阶梯长度才放弃）。放弃仅本地收尾（interrupt → INTERRUPTED，execute() 回报 cancelled），**绝不向平台发 cancel**——平台 run 可能仍在执行且保持权威（约束 8）；确定性服务端终态由 core AUTO 恢复路径对账，MANUAL 下阶梯持续探测直到检查点出现或轮次用尽，绝不发明假终态。重连与平台 resume 通知同属显式外部触发，MANUAL 恢复策略下同样生效。per-checkpoint 租约锁与 60s 建流超时见 [execution-control.md](execution-control.md)。
+
+### 定时任务执行语义（S 系列）
+
+`taskType == "schedule"` 的任务在 `AgentSessionTaskHandler` 中的专属语义：
+
+- **metadata 消费（S-8）**：对话型 schedule 任务消费 `metadata.reasoning/model` 与顶层 `request_mode`、`timeout_seconds`（`chat(String)` 会丢弃这些字段，故走专用 `scheduleChatRequest`）。
+- **command 模式（S-9）**：`request_mode == "command"` 的任务不经模型，经 `ScheduleCommandExecutor` SPI 执行；默认执行器由 `DigitalWorker` 用独立 `ShellPlugin` 实例构建（复用沙盒目录 + 命令白名单 + 危险命令守卫，D3 定案）；未启用内置工具或无 workspace 时保持默认拒绝执行器——command 任务显式失败而非静默到达模型。
+- **超时预算（S-10）**：按 `timeout_seconds`（缺省 300s）计时；到期仅中断**本地** run（绝不 cancel 平台任务，冻结中的 run 不中断），抛 `TaskTimeoutException` → TaskExecutor 回报 `status=timeout`（携带 `duration_ms`）。
+- **结果摘要与耗时（S-11/S-13）**：终态 result 携带 `text/summary/duration_ms`——summary 取**末段** assistant 消息、剥离 think 推理块、≤100 字（`StreamEvent.isSplitAssistantMessage` 协议层分段；无分段事件时回落全文）；D-RESULT-THINK 修复后 run() 与收养终态两处统一剥离，防 task_result 通知外泄推理。
+- **取消（SC 系列）**：`schedule_task.cancel` 以 `run_record_id` 为锚点，接线 `TaskExecutor.scheduleCancel`；离线取消经 `schedule_runs.recent` 补投消费，按 `cancel_request_id` 幂等。终态回报走协同 WS `task.*` 事件（`PlatformTaskReporter` WS 优先 + 未接线回退 REST），详见 [collaboration.md](collaboration.md)。
 
 ### 单实例约束
 

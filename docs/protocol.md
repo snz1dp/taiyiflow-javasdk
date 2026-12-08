@@ -120,9 +120,10 @@
 
 - 端点：`/api/v1/agents/client/websocket`；封套 `{type, event, payload}`。
 - 握手 header：`Authorization: Bearer <accessToken>`（网关 ssoauth 只认 Bearer 头，令牌 query 已移除）。
-- 握手 query：`client-id`、`device-id`、`connection-role`、`device-type=java`、`client-type=text`、`instance-id`（如有）；worker 角色附 `capabilities=notification.v1,task.remote_task.v1,task.dialogue_subtask.v1,agent_loop.resume.v1`。
+- 握手 query：`client-id`、`device-id`、`connection-role`、`device-type=java`、`client-type=text`、`instance-id`（如有）；worker 角色附 `capabilities=notification.v1,task.remote_task.v1,task.dialogue_subtask.v1,task.todo.v1,coordination.v1,agent_loop.resume.v1`。
 - `primary_cli` 角色必须携带 instance_id；无 register 首帧，收 `connection.ready` 即就绪。
 - 事件与回调见 [collaboration.md](collaboration.md)。
+- **schedule 事件族（SC 系列）**：下发 `schedule_task.dispatch` / `schedule_task.cancel`（锚点 `run_record_id`，携带 `cancel_request_id`）；补投 `schedule_runs.fetch_recent`（请求 offset/limit）→ `schedule_runs.recent`（runs/offset/limit/total，只含取消字段已持久化且未终态的记录）；回报走 `task.status/task.result/task.error` 封套（可选 `duration_ms`/`cancel_request_id`）。`tasks.fetch_recent/recent` 同为偏移量分页（offset/limit/total）。
 
 ## REST 辅助面
 

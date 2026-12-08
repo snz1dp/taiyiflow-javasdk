@@ -71,7 +71,7 @@ session.resume(checkpoints.get(0));
 
 - **per-checkpoint 租约锁**：`ResumeLeaseRegistry` 以 `sessionId/checkpointId` 为键做进程内互斥（单实例容器下等价 Electron 的 Web Locks/localStorage 租约），默认租期 5min，原子获取、仅持有者可释放、过期可接管。三条检查点恢复路径（AUTO 对账恢复、`resume(checkpoint)`、`resume()` 自动发现）统一受保护；租约被占用时抛 `IllegalStateException`，不并发恢复同一检查点。
 - **建流超时**：RESUMING 执行开流后 60s 内未收到首个流事件（对照 Electron `RESUME_STREAM_TIMEOUT_MS`），按可恢复错误进入断线退避重试；首个事件到达即解除。
-- **重连恢复轮**：DigitalWorker 协同 WS 收到 `connection.ready` 时，**先补传发件箱（flushReports）再并行恢复**所有 DISCONNECTED 会话（`AgentSessionTaskHandler.recoverDisconnectedSessions`）：单飞（single-flight）防重入，每会话独立虚拟线程恢复，单会话失败仅记 pending 等待下一轮，不中断整轮。重连与平台 resume 通知同属显式外部触发，**MANUAL 策略下同样生效**。
+- **重连恢复轮**：DigitalWorker 协同 WS 收到 `connection.ready` 时，**先补传发件箱（flushReports）再触发恢复轮**（`AgentSessionTaskHandler.recoverDisconnectedSessions`）：单飞（single-flight）防重入，为每个 DISCONNECTED 会话启动**独立阶梯驱动器**（S-12）——首轮立即探测，随后 1/2/5/10/20/30×4 秒阶梯共 10 轮；每轮续跑前只读探测检查点与会话执行状态，可用检查点即恢复，waiting 检查点不重放；探测失败不计轮。放弃仅本地 interrupt 收尾（回报 cancelled），绝不向平台发 cancel。重连与平台 resume 通知同属显式外部触发，**MANUAL 策略下同样生效**。
 - 回调补偿队列口径：400 确定性拒绝不重试（转死信）、`tool_call_paused`（用户暂停冻结）直接丢弃；401/403/408/429/5xx 与网络错误按退避重试。与「状态未知不重放」约束联合生效，不放大副作用重放。
 
 ## 会话并发配额与 auto-loop 轮次
@@ -216,6 +216,13 @@ if (submitted.ready()) {
 - **轮询可中断**：等待终态的轮询线程在取消时被立即 interrupt 唤醒，不等轮询间隔耗尽；结果状态记为 `cancelled`。
 - **detached 不入取消链**：`wait_for_completion=false` 的远端子任务创建后立即返回（`detached: true`），不登记进父执行取消链；父取消或 SDK 关闭不会取消其平台任务。本地任务恒等待终态，不受该参数影响。
 - **流准备窗口**：会话级任务控制在注册回调时同步重放待定取消；chat 前无 run 可远程取消时仅置标记即可阻止启动，运行循环以 200ms 有界 await 轮询标记，取消可即时生效。
+
+## 定时任务超时与取消契约（S-10 / SC 系列）
+
+- **超时（S-10）**：schedule 任务按 `timeout_seconds`（缺省 300s）设客户端预算；到期仅 `interrupt()` 本地 run（**绝不 cancel 平台任务**——终态由 timeout 回报决定，镜像 stop() 不取消平台任务的修复口径），冻结（WAITING/PAUSED）中的 run 不中断；抛 `TaskTimeoutException` → TaskExecutor 以 `status=timeout` 回报并携带 `duration_ms`，本地状态记 `TaskExecutionState.TIMEOUT`。
+- **取消下发（SC-C）**：平台经协同 WS `schedule_task.cancel` 下发（锚点 `run_record_id`）；`TaskExecutor.scheduleCancel` 命中运行中执行则中断 + 回报 `cancelled`，未命中进入 pendingCancels 待派发回放。
+- **离线补投（SC-B2-SDK）**：`connection.ready` 后并列 `schedule_runs.fetch_recent`（偏移量分页），`schedule_runs.recent` 只含取消字段已持久化且未终态的记录；按 `cancel_request_id` 幂等去重。
+- **终态回报通道**：schedule 终态（success/failed/cancelled/timeout）走协同 WS `task.status/task.result/task.error` 事件（`PlatformTaskReporter.ScheduleStatusSender` WS 优先，未接线回退 REST 向后兼容）；WS 封套可选携带 `duration_ms`/`cancel_request_id`，后端 `_record_schedule_task_feedback` 用 WS 连接 owner 校验归属 + 终态幂等丢弃。
 
 ## 会话状态机
 
