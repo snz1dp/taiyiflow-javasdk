@@ -161,8 +161,8 @@
 - [ ] SC-C SDK 协同插件 `schedule_task.cancel` 事件处理 + WS 封套 cancel_request_id 落地，单测通过。
 - [ ] SC-D SDK worker 接线（TaskExecutor scheduleCancel + PlatformTaskReporter 透传），单测通过。
 - [x] SC-B2-SDK SDK 离线补投消费（schedule_runs.fetch_recent/recent + 偏移量翻页 + cancel_request_id 幂等），单测通过。
-- [ ] 全仓 `./mvnw test` BUILD SUCCESS，无既有语义回归（协同任务取消/S-7 WS 回报/D-AI4-CANCEL 用例全绿）。
-- [ ] 真实验收：账号取消 → worker 中断 → cancelled 终态落库全链路 PASS。
+- [x] 全仓 `./mvnw test` BUILD SUCCESS，无既有语义回归（协同任务取消/S-7 WS 回报/D-AI4-CANCEL 用例全绿）。
+- [ ] 真实验收：账号取消 → worker 中断 → cancelled 终态落库全链路 PASS（后端阶段 1–3 已提交，待分支部署）。
 - [ ] 本文更新实施状态、实际偏离与未闭环项；AGENTS.md 登记。
 
 ## 8. 实施记录
@@ -204,6 +204,30 @@
 **未闭环项**：
 - SC-E 真实验收：依赖后端 `feature/schedule-cancel` 分支部署（阶段 1 `9afa4a76fa` 已提交，SC-B1/B2 实施中）。
 - 后端 G1–G3 缺口（cancelled 状态映射/写入方/事件登记）：后端范围，SDK 侧无改动。
+
+### 2026-12-08：后端交付核对（taiyiflow-dev `feature/schedule-cancel`）——SDK 零改动对齐确认
+
+后端分支已提交 4 个 commit，SDK 侧逐项核对协议与实现，**完全对齐、零改动**：
+
+| 后端提交 | 内容 | SDK 对齐结论 |
+|---------|------|-------------|
+| `9afa4a76fa` | 阶段 1：`cancel_requested_at`/`cancel_request_id` 落库 + 迁移 | SC-A 已定案，无 SDK 依赖 |
+| `913f4d615e` | 阶段 2：取消 REST + `schedule_task.cancel` 实时下发 + `cancelled` 回报映射（G1/G2 修复） | SDK `handleScheduleTaskCancel` + `TaskExecutor.scheduleCancel` + WS 回报 `cancel_request_id` 透传均已就绪 |
+| `4dd19feebd` | `tasks.recent` 改偏移量分页（offset/limit/total，取消 cursor/next_cursor） | SDK `fetchRecentTasks(offset)` + `handleRecentTasks` 偏移量续拉已实施（SC-C 附带变更），`next_cursor` 已移除 |
+| `d9a1ed7cff` | 阶段 3：`schedule_runs.fetch_recent/recent` 事件登记 + 补投查询（仅 worker 角色） | SDK SC-B2-SDK 已实施：事件名、payload 字段、limit 1–100 默认 20、按 `cancel_requested_at` 倒序——逐项吻合 |
+
+**关键口径双向确认**：
+- 后端「不记录投递状态，重复拉取重复返回，由终端按 `cancel_request_id` 幂等」↔ SDK `seenScheduleCancelRequests` 有界 LRU 去重。
+- 后端翻页漏项「下次重连 offset=0 补上」↔ SDK 每次 `connection.ready` 都从 0 拉取。
+- 后端 `runs` 每项与 `schedule_task.cancel` payload 字段一致（C-1b 契约）↔ SDK 复用同一 `ScheduleCancel` 处理分支。
+- 后端 G3 缺口已修复：`CLIENT_EVENT_REGISTRY` 已登记 `schedule_runs.fetch_recent`（client→server，仅 worker）与 `schedule_runs.recent`（server→client，仅 worker，persistent）。
+- 后端测试已覆盖：分页续拉、越界空页、非法参数拒绝（limit 0/101/abc、offset abc）、worker 路由、primary_cli 拒绝。
+
+**SDK 侧测试补强**：`CollaborationProtocolTest` 新增 2 项 `schedule_task.cancel` 协议级用例（payload 字段转发 + 无 run_record_id 丢弃反证），补齐此前仅 worker 侧覆盖的插件层分发缺口；collaboration 模块 66 tests 全绿。
+
+**未闭环项（更新）**：
+- ~~后端 G1–G3 缺口~~ **【✅ 已随阶段 2/3 提交修复闭环】**
+- SC-E 真实验收：后端阶段 1–3 已提交（`9afa4a76fa`/`913f4d615e`/`4dd19feebd`/`d9a1ed7cff`），待分支部署后执行；后端计划文档阶段 4「与 SDK 联调」即对应本项。
 
 ### 2026-12-08：§6 回写（O-3/C-1 闭环）
 

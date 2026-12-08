@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -168,6 +169,45 @@ class CollaborationProtocolTest {
         assertEquals("cancel-1", cancel.cancelRequestId);
         assertEquals("2026-01-01T00:00:00+00:00", cancel.cancelRequestedAt);
         assertEquals("task-1", cancel.payload.get("task_id").asText());
+    }
+
+    // ---- SC-C: schedule_task.cancel 在线取消事件（后端 913f4d615e 实时下发通道）----
+
+    @Test
+    void scheduleTaskCancelForwardsPayloadWithRunRecordAnchor() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        AtomicReference<CollaborationPlugin.ScheduleCancel> received = new AtomicReference<>();
+        plugin.onScheduleCancel(received::set);
+
+        // 后端 _build_schedule_cancel_payload 契约：schedule_id/run_record_id/cancel_request_id/cancel_requested_at。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_task.cancel","payload":{"schedule_id":"schedule-1","run_record_id":"run-1","cancel_request_id":"cancel-1","cancel_requested_at":"2026-12-08T10:00:00+00:00"}}
+                """);
+
+        CollaborationPlugin.ScheduleCancel cancel = received.get();
+        assertNotNull(cancel);
+        assertEquals("schedule-1", cancel.scheduleId);
+        assertEquals("run-1", cancel.runRecordId);
+        assertEquals("cancel-1", cancel.cancelRequestId);
+        assertEquals("2026-12-08T10:00:00+00:00", cancel.cancelRequestedAt);
+        assertEquals("run-1", cancel.payload.get("run_record_id").asText());
+        // 在线取消不产生任何回发（无 ack、无续拉）。
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void scheduleTaskCancelWithoutRunRecordIdIsIgnored() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        List<CollaborationPlugin.ScheduleCancel> received = new CopyOnWriteArrayList<>();
+        plugin.onScheduleCancel(received::add);
+
+        // D1 锚点：run_record_id 缺失即丢弃，不得以 schedule_id 猜测取消目标。
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"schedule_task.cancel","payload":{"schedule_id":"schedule-1","cancel_request_id":"cancel-1"}}
+                """);
+
+        assertTrue(received.isEmpty());
+        assertTrue(plugin.sent.isEmpty());
     }
 
     @Test
