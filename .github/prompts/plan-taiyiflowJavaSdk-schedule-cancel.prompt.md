@@ -156,14 +156,14 @@
 
 ## 7. 完成定义
 
-- [ ] SC-A 模型 + 迁移 + CRUD 落地，取消字段持久化/幂等单测通过。
-- [ ] SC-B service + REST + 回报消费落地，归属校验/终态丢弃/pending 直接终态单测通过。
-- [ ] SC-C SDK 协同插件 `schedule_task.cancel` 事件处理 + WS 封套 cancel_request_id 落地，单测通过。
-- [ ] SC-D SDK worker 接线（TaskExecutor scheduleCancel + PlatformTaskReporter 透传），单测通过。
+- [x] SC-A 模型 + 迁移 + CRUD 落地，取消字段持久化/幂等单测通过（后端 `feature/schedule-cancel` 已合并入 `feature/agent-loop-graceful-shutdown` 并部署，2026-12-08 复验：`test_client_schedule_manager_api.py` + `test_client_task_lifecycle.py` 46/46 PASS，含 `test_cancellation_request_is_persistent_and_idempotent`）。
+- [x] SC-B service + REST + 回报消费落地，归属校验/终态丢弃/pending 直接终态单测通过（同上部署，2026-12-08 复验：`test_client_schedule_run_report.py` 23/23 PASS，覆盖取消字段持久化/幂等/归属校验拒绝非 owner/终态拒绝迟到取消/pending 直接终态/WS 回报 cancelled/离线补投翻页；运行中服务 7860 已暴露 `/schedules/runs/{run_record_id}/cancel` 路由）。
+- [x] SC-C SDK 协同插件 `schedule_task.cancel` 事件处理 + WS 封套 cancel_request_id 落地，单测通过（2026-12-08 实施，见 §8）。
+- [x] SC-D SDK worker 接线（TaskExecutor scheduleCancel + PlatformTaskReporter 透传），单测通过（2026-12-08 实施，见 §8）。
 - [x] SC-B2-SDK SDK 离线补投消费（schedule_runs.fetch_recent/recent + 偏移量翻页 + cancel_request_id 幂等），单测通过。
 - [x] 全仓 `./mvnw test` BUILD SUCCESS，无既有语义回归（协同任务取消/S-7 WS 回报/D-AI4-CANCEL 用例全绿）。
-- [ ] 真实验收：账号取消 → worker 中断 → cancelled 终态落库全链路 PASS（后端阶段 1–3 已提交，待分支部署）。
-- [ ] 本文更新实施状态、实际偏离与未闭环项；AGENTS.md 登记。
+- [x] 真实验收：账号取消 → worker 中断 → cancelled 终态落库全链路 PASS（2026-12-08 SC-E 收口，3/3 PASS：A 执行中取消→CANCELLED 终态+平台 cancelled 落库+cancel_request_id 匹配；B 完成后迟到取消→幂等拒绝/状态保持 success；C 离线补投→cancel_request_id 持久化+重连消费；修复 D-SC-E-VALIDATE：sendScheduleEnvelope 补 task_id 字段满足后端 validate_client_event 验证，全仓回归 BUILD SUCCESS）
+- [x] 本文更新实施状态、实际偏离与未闭环项；AGENTS.md 登记（2026-12-08 已登记，见 AGENTS.md SC 系列条目）。
 
 ## 8. 实施记录
 

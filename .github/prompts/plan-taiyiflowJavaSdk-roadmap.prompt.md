@@ -750,9 +750,9 @@ SDK 不为第三方任务系统封闭执行与回报入口，预留以下使用�
 | Phase W | 已完成 | 原子替换、file_edit SHA 冲突、沙盒、有界审计和锁清理已通过插件模块及全量回归；产物上传与元数据真实性待平台联调。 |
 | Phase X | 已完成 | SDK 私有进程句柄、增量输出、进程树停止、会话/Worker 清理及重启后 unknown/lost 已通过本地进程测试；真实平台产物补扫待联调。 |
 | Phase Y | 已完成 | Stdio MCP 配置兼容、single-flight 启动、JSON-RPC 分帧、环境隔离与取消清理已通过真实子进程测试；后端配置下发与多服务联调待平台验收。 |
-| Phase Z | 已完成 | request_mode 防提权、无凭证能力快照、平台任务先行、本机投递、fan-out 上限、按索引聚合、创建对账和版本化取消已通过测试；detached 子任务未启用，真实父子任务、跨实例恢复及取消竞态待平台联调。 |
+| Phase Z | 已完成 | request_mode 防提权、无凭证能力快照、平台任务先行、本机投递、fan-out 上限、按索引聚合、创建对账和版本化取消已通过测试；~~detached 子任务未启用~~ **远程 detached 已启用并真实验收通过（2026-12-01，能力对齐计划 Phase AK-3：真实派单 detached 到另一在线 client、父取消不达、平台终态 success、幂等重放同 taskId + 列表对账命中，12/12，见 acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md）**；真实父子任务、跨实例恢复及取消竞态待平台联调。 |
 
-全模块 `./mvnw test` 共 345 项测试通过（0 failure、0 error、0 skipped）。以上“已完成”仅表示 SDK 代码与本地自动化验收完成，不代表真实平台端到端闭环；真实平台联调、跨实例恢复、detached 子任务和生产压测仍是外部或后续验收项。
+全模块 `./mvnw test` 共 345 项测试通过（0 failure、0 error、0 skipped）。以上“已完成”仅表示 SDK 代码与本地自动化验收完成，不代表真实平台端到端闭环；真实平台联调、跨实例恢复、~~detached 子任务~~（已于 2026-12-01 随能力对齐计划 Phase AK-3 真实验收启用）和生产压测仍是外部或后续验收项。
 
 ## 十、Electron 后台能力对齐计划（独立文档）
 

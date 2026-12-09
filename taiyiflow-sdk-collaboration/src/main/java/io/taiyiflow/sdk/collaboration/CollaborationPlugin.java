@@ -575,6 +575,9 @@ public class CollaborationPlugin {
                 .put("schedule_id", scheduleId)
                 .put("run_record_id", runRecordId)
                 .put("task_type", "schedule");
+        // SC-E 修复：后端 validate_client_event 要求 task.status 事件必须包含 task_id 字段，
+        // schedule 任务没有独立 task_id，使用 run_record_id 作为占位值满足验证要求。
+        payload.put("task_id", runRecordId);
         if (status != null) {
             payload.put("status", status);
         }
