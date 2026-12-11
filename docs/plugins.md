@@ -16,6 +16,8 @@ BuiltinPlugins.registerReadOnly(PluginManager pm, Path sandboxRoot);
 
 也可单独注册：`ShellPlugin.register(pm, dir, whitelist)`、`FilePlugin.register(pm, root)`、`SearchPlugin.register(pm, root)`。注册时会同时把插件实例登记为 closeable，`agent.shutdown()` 时自动清理。
 
+> **本地工具执行需要协同在线（平台既定语义）**：注册插件只是让首帧 `available_tools` 携带工具清单；后端派发 `client_tool` 事件前会校验**发起端**（会话 `origin_client_id`/`origin_device_id`）是否有在线协同 WS 连接（`mcp_tool/service.py` `_is_origin_online`）。仅建对话流（SSE/WS）而未 `enableCollaboration()` 时，工具调用会被置为 `pending` + `wait_reason="origin_offline"` 挂起等待（默认 300s `origin_wait_deadline`），SDK 侧表现为只收 heartbeat 直至超时——这不是缺陷。需要模型驱动本地工具时，`TaiyiAgent.builder().enableCollaboration()` 必须开启，且协同 `clientId`/`deviceId` 与对话身份一致（Builder 缺省即复用）。2026-12-10 本机融合网关对照验证：无协同 → `origin_offline` 挂起；有协同 → `pending → dispatching → client_tool 派发 → waiting_result → success`，两轮一致。
+
 ## ShellPlugin
 
 ### 构造
@@ -42,7 +44,15 @@ new ShellPlugin(Path workingDirectory, List<String> allowedCommands, long timeou
 | `cwd` | string | 否 | 构造时工作目录 | 相对路径基于工作目录解析；normalize + realpath 双重校验不得逃逸沙盒 |
 | `background` | boolean | 否 | false | true 时立即返回 `started=true` 与 `process_handle` |
 | `scan_workspace` / `scanWorkspace` | boolean | 否 | 自动判定 | 是否做工作区变更审计扫描 |
-| `fileOperations` / `file_operations` | array | 否 | 空 | 声明式文件操作：`type`、`path` 必填，`newPath`、`is_artifact`（默认 true）可选 |
+| `fileOperations` / `file_operations` | array | 否 | 空 | 声明式文件操作：`type`、`path` 必填，`newPath`、`is_artifact`（默认 true）可选；`path` 可为目录（`/` 结尾或实际目录），create/edit 目录声明在命令执行后逐文件展开（上限 1000，超限记 `DIRECTORY_OPS_TRUNCATED`），rename/delete/read 不展开 |
+| `rawCommand` | string | 否 | — | 直接交 shell 执行的原始命令（需要管道/重定向/内建语法时使用），与 `command`+`args` 二选一 |
+| `args` | array | 否 | 空 | `command` 的参数数组 |
+| `env` | object | 否 | 空 | 追加环境变量 |
+| `stdin` | string | 否 | — | 显式标准输入内容 |
+| `timeout` | integer | 否 | 插件默认 | 前台执行超时秒数 |
+| `taskName` | string | 否 | — | 后台任务命名，便于识别 |
+
+以上参数已在工具 schema 中完整暴露（XD-A 补齐，四别名共用）；schema 只含已实现参数。
 
 **白名单校验**：对分词后的第一个词元（token）精确匹配（不做路径归一化），不在白名单返回 `Command not in whitelist: ...`。
 
@@ -258,10 +268,12 @@ new WorkspaceAudit(Path root, Limits limits);
 
 默认扫描预算 `Limits(maxDepth=12, maxEntries=20000, maxScanMillis=250, maxHashes=256, maxHashBytes=16MiB)`。
 
-- 忽略目录：`.git node_modules dist build out target __pycache__ .venv .cache .snz1dp .idea .vscode .gradle state state-dir credentials secrets` 等；跳过符号链接与临时文件。
-- 降级原因码：`MAX_DEPTH_EXCEEDED`、`MAX_ENTRIES_EXCEEDED`、`TIME_BUDGET_EXCEEDED`、`SCAN_CONFLICT`、`SCAN_IO_ERROR`；降级时 `complete=false`，绝不把部分结果当完整变更集。
+- 忽略目录：`.git node_modules dist build out target third_party __pycache__ .venv .cache .snz1dp .idea .vscode .gradle state state-dir credentials secrets` 等；跳过符号链接与临时文件。
+- 降级原因码：`MAX_DEPTH_EXCEEDED`、`MAX_ENTRIES_EXCEEDED`、`TIME_BUDGET_EXCEEDED`、`SCAN_CONFLICT`、`SCAN_IO_ERROR`、`DIRECTORY_OPS_TRUNCATED`（目录声明展开超 1000 文件）；降级时 `complete=false`，绝不把部分结果当完整变更集。
 - 差异对比产出 create/edit/delete；声明过的路径从扫描结果排除；按指纹去重避免重复上报同一修订。
-- **edit 归属过滤**（对齐 Electron `hasFileSnapshot` 口径）：扫描发现的 `edit` 仅当本会话 agent 写过/声明过该路径（有内容快照）才补报；从未触碰的文件被编辑视为外部进程改动，不补报。`create`/`delete` 不受此过滤。快照来源：shell 声明操作（`fileOperations`）与 `write_file`/`file_edit` 成功写入（经 `BuiltinPlugins.registerAll` 或 starter 注册时共享同一 `WorkspaceAudit`）；按会话分桶、每会话上限 10000 条先进先出，`clearSnapshots(sessionId)` 或 `clear(null,null)` 清除。
+- **edit 归属过滤（仅后台，XD-A 对齐 Electron f96ad1e7）**：**前台**扫描不做归属过滤——脚本修改「本会话从未写过」的已有文件同样补报 edit；**后台**进程退出补扫保留过滤：扫描发现的 `edit` 仅当本会话写过/声明过该路径（有内容快照）才补报，`create`/`delete` 不受过滤。快照来源：shell 声明操作（`fileOperations`）与 `write_file`/`file_edit` 成功写入（经 `BuiltinPlugins.registerAll` 或 starter 注册时共享同一 `WorkspaceAudit`）；按会话分桶、每会话上限 10000 条先进先出，`clearSnapshots(sessionId)` 或 `clear(null,null)` 清除。
+- **目录声明展开（XD-A，执行后时点）**：create/edit 类型的目录声明在命令执行后遍历展开（每文件按有无会话快照判 edit/create，继承目录声明的 `is_artifact`），覆盖命令新建的目录；执行前已存在但被命令删除的文件由扫描 delete 兜底。与 Electron 执行前展开存在有意偏差（计划 XD-D2 登记）。
+- **后台声明携带（XD-A）**：后台任务启动时携带 `fileOperations` 声明，进程结束后 `task_output` 的 `file_operations` 合并声明条目并如实报告 `declared_operations`；扫描排除声明路径不重复补报。
 - **同工作区占用警告**：同一 agent 的多个会话并行执行共享工作区根目录，新发起对话时若已有其他执行中会话，记非阻断 `WARN` 日志（并行可能互相覆盖文件），不阻断发起、无协议变更；自动续跑/检查点恢复不经此路径，不重复提示。
 
 ## 自定义工具

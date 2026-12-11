@@ -21,3 +21,4 @@ docs/.vitepress/dist/
 docs/npm-debug.log*
 .snz1dp/cli-*.json
 */.snz1dp/
+.snz1dp/browser/

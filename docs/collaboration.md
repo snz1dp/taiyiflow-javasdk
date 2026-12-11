@@ -4,7 +4,7 @@
 
 ## CollaborationPlugin
 
-连接 `{base}/api/v1/agents/client/websocket`，封套格式 `{type, event, payload}`；握手传 client-id/device-id，收 `connection.ready` 后开始收任务（无 register 首帧）。
+连接 `{base}/api/v1/agents/client/websocket`，封套格式 `{type, event, payload}`；握手传 client-id/device-id/device-name（N-3：device-name 为主机名，后端截断 64 字符落设备在线记录，定时任务列表返回 target_device_name），收 `connection.ready` 后开始收任务（无 register 首帧）。
 
 ### 构造
 
@@ -95,12 +95,15 @@ plugin.onScheduleCancel(cancel -> { ... });                  // Consumer<Schedul
 | `release.push` | onRelease 回调 |
 | `notification.deliver` | onNotification 回调 + 自动 `notification.ack`（按 delivery_id） |
 | `notification.recent` | 近期通知快照，逐条重投（同样自动 ack） |
+| `notification.read_sync` | N-4（D2=B）：多端已读同步广播，Java worker 不消费（无 snooze/已读同步 UX 需求）；首次 INFO、后续 DEBUG 去重日志，不静默丢弃 |
 | `agent_loop.resume_requested` | onResumeRequested 回调（ResumeRequest） |
 | `agent_loop.checkpoint_state` | onCheckpointState 回调 |
 | `agent_loop.origin_available` | onOriginAvailable 回调 |
 | `connection.ping/pong` | 心跳 |
 
 **显式排除**：CLI 隧道事件族 `agent_loop.persistence_activate` / `agent_loop.persistence_active` / `agent_loop.event` 属 Electron 主进程渲染层隧道协议，worker 角色不声明也不处理（收到即忽略），避免"声明而不处理"的中间态。每种事件首次出现时记录含 role/clientId/deviceId 的 INFO，后续记 DEBUG，不记录事件载荷。
+
+**notification.v1 边界声明（N-4，D2=B）**：Java worker 声明 `notification.v1` 能力但不实现 `reminder_action`（提醒 snooze/dismiss 发送）与 `notification.read_sync`（多端已读同步消费）——数字人形态无提醒 snooze 交互需求。`notification.read_sync` 入站时以去重日志观察（首次 INFO、后续 DEBUG），不静默丢弃；`reminder_action` 无发送入口。若将来多端已读同步成为数字人需求（如 worker 需知道通知已被人类读过再停止催办），再升级实现。
 
 ## notification.v1 与恢复通知语义
 

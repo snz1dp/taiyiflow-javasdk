@@ -95,7 +95,7 @@ TaiyiAgent agent = TaiyiAgent.builder()
 
 | 方法 | 默认值 | 说明 |
 |------|--------|------|
-| `enableCollaboration()` | 关闭 | **Builder 方法**；build 时立即创建并启动协同 WS（角色 `collaboration_worker`） |
+| `enableCollaboration()` | 关闭 | **Builder 方法**；build 时立即创建并启动协同 WS（角色 `collaboration_worker`）。**模型驱动本地工具执行必须开启**：后端派发 `client_tool` 前校验发起端协同在线，未开启时工具调用挂起 `origin_offline`（见 [plugins.md](plugins.md) 边界说明） |
 | `collaborationClientId(String)` | — | 协同连接 clientId |
 | `collaborationDeviceId(String)` | — | 协同连接 deviceId |
 | `collaborationInstanceId(String)` | — | primary_cli 角色必填 |

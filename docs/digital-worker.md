@@ -140,6 +140,7 @@ WorkerAuth.persistentToken(token, deviceId, credentialStore);  // store 必填
 - persistentToken：经平台单点登录（SSO，salt + SHA-256 签名）换发 accessToken；响应携带新 persistent_token 时自动轮换并写入 store；HTTP 400/401/403/410 为确定性拒绝，清空凭据。
 - **换牌基址（D-AUTH-BASE）**：SSO 换牌端点 `/xeai/sso/salt`、`/xeai/sso` 在网关部署下挂在**网关根路径**（`/xeai` 路由），不在业务通道 `/taiyi/composer` 下（与 Electron `服务器根地址 + /xeai`、CLI `backend_base_url + auth_api_prefix` 口径一致）。网关部署 + persistentToken 形态须显式配置 `authBaseUrl(...)`（worker.yml `auth-base-url` / starter `taiyiflow.auth-base-url`）为网关 origin；缺省在业务 baseUrl 上换牌（直连部署零变化）。初次换牌与 401 刷新均走该基址；apiKey/jwt 静态形态不换牌，忽略此配置。
 - 所有长期流式连接读取最新 accessToken；401 换牌按认证代次合并（同代只交换一次），每个操作最多重试一次。
+- **网关登录页形态识别（XD-B2，方向 A）**：融合网关对未认证请求按 `Accept` 头协商——`application/json` 返回 401 JSON（走上述换牌路径）；HTML/`*/*` 返回 **200 登录页直出**（无 302、无 Location）。SDK 所有 REST 请求固定携带 `Accept: application/json`，主链路天然落在 401 分支；防御性兜底：认证 JSON 调用收到 2xx `text/html` 响应时判定为登录页，转 **401 语义凭证失效错误**（文案脱敏，不回显页面内容与令牌），persistentToken 形态照常换牌重试一次，apiKey/jwt 形态 fail-fast 不重试。非 2xx 响应保持原状态码不被改写。**未实现 302+Location 判定**：本机融合网关取证（2026-12-10）未观察到该形态，如生产网关出现须先取证再立项（XD 计划 §7.2）。
 
 ### 加密凭证存储
 
@@ -209,9 +210,9 @@ identity:
 - **子会话 / 运行标识**：平台为每条 todo 预生成 `child_session_id` / `child_run_id`（负载顶层）。worker 在这两个标识下执行（会话 id 与首帧 `run_id` 原样使用），服务端据此从机器人的运行反查派活人，作为该运行内工具调用挂起时的审批人。标识缺失（旧服务端）时保持临时新建会话、由服务端生成运行标识的旧行为。
 - **终态通知**：`notify_on_terminal` 由服务端消费（向来源主体发 task_result 通知），SDK 不自行发通知，仅照常回报任务结果。`TaskDispatch.targetPrincipalId`/`notifyOnTerminal` 为可空观察字段，仅供 Hook 观察，不参与执行决策。
 
-### todos 派发与通知策略（PN-D 首期）
+### todos 派发、通知策略与主体通知（PN-D / PN-D2）
 
-账号凭证形态（apiKey/jwt/persistentToken）的 worker 可向其他主体派发待办、读写主体通知策略：
+账号凭证形态（apiKey/jwt/persistentToken）的 worker 可向其他主体派发待办、读写主体通知策略、主动发送主体通知：
 
 ```java
 // 派发待办：来源主体由后端固定为调用账号的人类默认主体，SDK 不发送来源主体
@@ -224,16 +225,26 @@ worker.dispatchTodo(new PrincipalClient.TodoCreate("p-target", "整理本周周�
 worker.principals().getNotificationPolicy("p-1");
 worker.principals().updateNotificationPolicy("p-1",
         new PrincipalClient.NotificationPolicy(List.of("desktop_ws", "inbox"), "inbox", "23:00-07:00", 30));
+
+// 主动发送主体通知（PN-D2，C-1 已收口）：sender 由后端从凭证账号解析，SDK 不发送来源主体
+JsonNode notice = worker.sendNotice(PrincipalClient.NoticeCreate.of("p-target", "周报已整理完毕"));
+// 完整形态：intent(info/reminder/task_result/ask/report)/channel(auto/desktop_ws/voice/inbox)/
+//          title/ttlSeconds(1..31536000)/dedupKey/correlationId/deliverWhenOffline
+worker.sendNotice(new PrincipalClient.NoticeCreate("p-target", "周报已整理完毕", "report",
+        "inbox", "周报提醒", 3600, "notice-week-1", "corr-1", Boolean.TRUE));
 ```
 
 - **派发登记与终态观察**：`dispatchTodo` 将返回的 taskId 记入内存派发登记（约束 10：仅最小执行状态，不落权威结果、重启不恢复）。后续 `task_result` 通知按 PN-A 对账 b 档更新本地终态缓存，`worker.dispatchedTodoStatus(taskId)` 只读观察；平台仍是执行与结果权威，零平台写调用。
+- **通知无任务生命周期**：`sendNotice` 返回 201 即结束，**不登记本地派发状态、不参与 task_result 对账**（与 `dispatchTodo` 的关键区别）。跨账号审批、免打扰时段、目标频控（`max_notice_per_hour`）、`dedupKey` 幂等、通道选择全部由后端通知服务裁决，SDK 零本地策略叠加；`dedupKey` 重复时后端返回既有通知（同 notification_id），SDK 如实透传不做 at-most-once 承诺。
+- **REST 通知面无 payload 字段（R-8 实证）**：后端 `ClientNoticeCreate` 不含 payload，`sendNotice(intent=task_result)` 发出的通知 `payload={}`，**不会触发 PN-A 对账 b 档**（b 档以 `payload.task_id` 为入口）。携带结构化 payload 的通知只有 S-14 调度 notice 与后端内部任务终态通知两条通道；如需经 REST 面发送携带 payload 的通知，需后端扩展 `ClientNoticeCreate`（待产品决策）。
+- **通知错误语义**：403=跨账号审批未过（「跨账号通知需要目标主人确认」）/联系名单拒绝/主体已禁用；400=文本为空、intent/channel 不支持、ttl 越界、目标频控或创建限频；404=目标主体不存在。异常透传后端 detail，不自行编造。
 - **错误语义**：409=幂等键冲突（同 key 不同内容）、403=派发准入拒绝（assistant 仅 owner 本人可派/跨账号审批）、400=目标无效/从未接入/`fail_if_offline` 离线；异常透传后端 detail，不自行编造。
-- **tyac- 凭证边界（C-2）**：`/agents/client/principals/*` 不在后端 tyac- REST 白名单，tyac- 叠加形态调用 `principals()`/`dispatchTodo()` 在本地直接抛出带指引的异常（零 HTTP 请求），不绕过、不换通道；待后端开放白名单后解除。
+- **tyac- 凭证边界（C-2）**：`/agents/client/principals/*` 不在后端 tyac- REST 白名单，tyac- 叠加形态调用 `principals()`/`dispatchTodo()`/`sendNotice()` 在本地直接抛出带指引的异常（零 HTTP 请求），不绕过、不换通道。后端已确认此为**设计原则而非临时限制**（授权动作由账号凭证发起，主体凭证只做执行），跨账号审批在任何形态下都生效。
 
 ### 边界（当前版本）
 
-- assistant 主体主动发通知待后端确认口径（C-1，PN-D2 暂缓），SDK 未预造接口。
-- tyac- 形态的 todos/policy 可用性待后端白名单扩展（C-2）；首期真实验收用账号凭证形态（R-4）。
+- tyac- 形态的 todos/policy/notices 可用性：后端倾向维持不扩展（C-2），文档按「设计口径」标注；首期真实验收用账号凭证形态（R-4）。
+- 跨账号 agentbot 派发 todo：`actor_principal_id` 恒不转发（C-5 已定案为后端反冒充设计约束），审计经协同任务记录 `source_principal_type`/`source_principal_id` 追溯，执行会话消息级归属回落执行方主体。
 
 ## 任务执行与可靠性
 
