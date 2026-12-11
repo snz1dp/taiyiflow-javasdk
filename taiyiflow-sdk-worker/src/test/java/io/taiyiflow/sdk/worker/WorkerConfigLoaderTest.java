@@ -357,6 +357,40 @@ class WorkerConfigLoaderTest {
     }
 
     @Test
+    void deviceNameParsedFromIdentitySection(@TempDir Path directory) throws Exception {
+        Path configured = directory.resolve("device-name.yml");
+        Files.writeString(configured, """
+                base-url: http://gw/taiyi/composer
+                auth:
+                  type: API_KEY
+                  token-secret: TAIYIFLOW_API_KEY
+                identity:
+                  worker-id: worker-1
+                  device-name: backend-worker-1
+                """);
+
+        WorkerConfig loaded = new WorkerConfigLoader().load(configured);
+
+        assertEquals("backend-worker-1", loaded.identity().deviceName());
+    }
+
+    @Test
+    void omittedDeviceNameDefaultsToNull(@TempDir Path directory) throws Exception {
+        Path omitted = directory.resolve("no-device-name.yml");
+        Files.writeString(omitted, """
+                auth:
+                  type: API_KEY
+                  token-secret: TAIYIFLOW_API_KEY
+                identity:
+                  worker-id: worker-1
+                """);
+
+        WorkerConfig loaded = new WorkerConfigLoader().load(omitted);
+
+        assertNull(loaded.identity().deviceName());
+    }
+
+    @Test
     void inlinePrincipalCredentialValueIsRejected(@TempDir Path directory) throws Exception {
         // D1=A 反证：worker.yml 不允许内联凭证值——未知字段直接报错，绝不静默忽略。
         Path inline = directory.resolve("inline.yml");

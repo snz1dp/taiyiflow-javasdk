@@ -8,6 +8,7 @@ import java.lang.reflect.Proxy;
 import java.net.http.WebSocket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.time.Duration;
 import java.lang.reflect.Field;
@@ -222,6 +223,85 @@ class CollaborationPluginTest {
             long maximum = CollaborationPlugin.reconnectDelayMillis(20);
             assertTrue(initial >= 2_500 && initial <= 5_000);
             assertTrue(maximum >= 30_000 && maximum <= 60_000);
+        }
+    }
+
+    @Test
+    void connectionErrorSummaryCarriesStatusWithoutRawMessage() {
+        // OBS-XD-2: JDK WebSocket handshake rejection carries the HTTP status in the message
+        // ("Unexpected HTTP response status code 401"); the sanitized summary must surface the
+        // status but never the raw message (which may embed response headers / credential material).
+        Exception rejection = new Exception("Unexpected HTTP response status code 401");
+        String summary = CollaborationPlugin.connectionErrorSummary(rejection);
+
+        assertEquals("Exception (HTTP 401)", summary);
+        assertFalse(summary.contains("Unexpected"));
+    }
+
+    @Test
+    void connectionErrorSummaryFallsBackToClassNameWithoutStatus() {
+        String summary = CollaborationPlugin.connectionErrorSummary(
+                new java.io.IOException("connection reset"));
+
+        assertEquals("IOException", summary);
+        assertFalse(summary.contains("reset"));
+    }
+
+    @Test
+    void connectionErrorSummaryIgnoresNonNumericTail() {
+        // A message whose tail is not a 3-digit code must not be misread as a status.
+        String summary = CollaborationPlugin.connectionErrorSummary(
+                new Exception("handshake failed: timeout"));
+
+        assertEquals("Exception", summary);
+    }
+
+    @Test
+    void connectionErrorHandlerReceivesSanitizedSummaryOnHandshakeRejection() throws Exception {
+        // OBS-XD-2 end-to-end: a server that rejects the WS handshake with 401 must surface a
+        // sanitized summary (class + HTTP status) to the onConnectionError observer, and the
+        // summary must never contain the credential or the raw exception message.
+        MockCollaborationServer server = new MockCollaborationServer();
+        server.setHandshakeRejectStatus(401);
+        server.start();
+        List<String> summaries = new CopyOnWriteArrayList<>();
+        CollaborationPlugin plugin = new CollaborationPlugin(server.baseUrl(), "secret-key")
+                .onConnectionError(summaries::add);
+        try {
+            plugin.start();
+
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (summaries.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertFalse(summaries.isEmpty(), "connection-error observer must fire on handshake rejection");
+            String summary = summaries.get(0);
+            assertTrue(summary.contains("401"), "summary must carry the HTTP status: " + summary);
+            assertFalse(summary.contains("secret-key"), "summary must never leak the credential");
+            assertFalse(summary.contains("Unexpected"), "summary must never carry the raw message");
+        } finally {
+            plugin.stop();
+            server.stop();
+        }
+    }
+
+    @Test
+    void connectionErrorHandlerFailureDoesNotBreakPlugin() throws Exception {
+        // A throwing observer must not break the plugin (diagnostics are best-effort).
+        CollaborationPlugin plugin = new CollaborationPlugin("http://127.0.0.1:1", "key")
+                .onConnectionError(summary -> {
+                    throw new RuntimeException("observer exploded");
+                });
+        try {
+            plugin.start();
+            // Drive the handshake-failure path directly: an unreachable port fails fast.
+            long deadline = System.currentTimeMillis() + 5_000;
+            while (!plugin.isRunning() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            assertTrue(plugin.isRunning(), "plugin must stay running despite observer failure");
+        } finally {
+            plugin.stop();
         }
     }
 

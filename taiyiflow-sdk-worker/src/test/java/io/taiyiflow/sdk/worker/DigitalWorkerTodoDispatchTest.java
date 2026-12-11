@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DigitalWorkerTodoDispatchTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String TODOS_PATH = "/api/v1/agents/client/principals/todos";
+    private static final String NOTICES_PATH = "/api/v1/agents/client/principals/notices";
 
     private HttpServer server;
     private String baseUrl;
@@ -49,6 +50,11 @@ class DigitalWorkerTodoDispatchTest {
                 status = 201;
                 response = "{\"id\":\"todo-task-1\",\"task_kind\":\"todo\",\"status\":\"pending\","
                         + "\"principal_id\":\"p-target\",\"version\":1}";
+            } else if ("POST".equals(method) && NOTICES_PATH.equals(path)) {
+                status = 201;
+                response = "{\"notification_id\":\"n-1\",\"sender_principal_id\":\"p-source\","
+                        + "\"target_principal_id\":\"p-target\",\"intent\":\"info\","
+                        + "\"delivery_policy\":\"deliver_until_expired\",\"deliveries\":[]}";
             } else if ("GET".equals(method) && path.startsWith("/api/v1/agents/client/collaborations/")) {
                 response = "{\"id\":\"todo-task-1\",\"status\":\"success\",\"version\":5}";
             } else {
@@ -121,8 +127,34 @@ class DigitalWorkerTodoDispatchTest {
             IllegalStateException dispatchError = assertThrows(IllegalStateException.class,
                     () -> worker.dispatchTodo(PrincipalClient.TodoCreate.of("p-target", "p")));
             assertTrue(dispatchError.getMessage().contains("tyac-"));
+            // PN-D2: notice sending shares the same C-2 boundary — local rejection, zero HTTP.
+            IllegalStateException noticeError = assertThrows(IllegalStateException.class,
+                    () -> worker.sendNotice(PrincipalClient.NoticeCreate.of("p-target", "t")));
+            assertTrue(noticeError.getMessage().contains("tyac-"));
             // Counter-proof: nothing reached the platform — no bypass, no alternate channel.
             assertTrue(requests.isEmpty());
+        } finally {
+            worker.stop();
+        }
+    }
+
+    @Test
+    void sendNoticeGoesThroughAccountCredentialWithNoLocalRegistration(@TempDir Path workspace)
+            throws Exception {
+        DigitalWorker worker = worker(workspace, WorkerAuth.apiKey("key"));
+        try {
+            JsonNode notice = worker.sendNotice(PrincipalClient.NoticeCreate.of("p-target", "记得整理周报"));
+            assertEquals("n-1", notice.path("notification_id").asText());
+            assertEquals("p-source", notice.path("sender_principal_id").asText());
+            assertEquals(1, requests.size());
+            assertEquals("POST", requests.get(0).method);
+            assertEquals(NOTICES_PATH, requests.get(0).path);
+            JsonNode sent = MAPPER.readTree(requests.get(0).body);
+            assertEquals("p-target", sent.path("target_principal_id").asText());
+            assertEquals("记得整理周报", sent.path("text").asText());
+            // A notice has no task lifecycle: nothing enters the todo dispatch registry and
+            // no reconciliation state is created (contrast dispatchTodo).
+            assertNull(worker.dispatchedTodoStatus("n-1"));
         } finally {
             worker.stop();
         }

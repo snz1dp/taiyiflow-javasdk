@@ -195,7 +195,9 @@ class ShellPluginTest {
     }
 
     @Test
-    void scanEditRequiresSessionSnapshotAttribution() throws Exception {
+    void foregroundScanReportsEditsWithoutSessionAttribution() throws Exception {
+        // XD-A / N-1a: foreground commands report every scan-discovered change, including
+        // edits to files this session never wrote or declared (Electron f96ad1e7).
         ShellPlugin plugin = new ShellPlugin(tempDir, List.of("echo"), 10);
         Path external = tempDir.resolve("external.txt");
         Files.writeString(external, "v1");
@@ -204,16 +206,10 @@ class ShellPluginTest {
         Files.writeString(external, "v2-external-change");
         ToolResult unattributed = plugin.execute(scanCall("echo check", null, true));
         assertTrue(unattributed.isSuccess(), unattributed::getError);
-        assertEquals(0, unattributed.getResult().get("workspace_audit").get("scan_changes").asInt());
-        assertFalse(unattributed.getResult().has("file_operations"));
-
-        assertTrue(plugin.execute(scanCall("echo declare", "external.txt", false)).isSuccess());
-        Files.writeString(external, "v3-external-change-again");
-        ToolResult attributed = plugin.execute(scanCall("echo recheck", null, true));
-        assertTrue(attributed.isSuccess(), attributed::getError);
-        assertEquals(1, attributed.getResult().get("file_operations").size());
-        JsonNode change = attributed.getResult().get("file_operations").get(0);
+        assertEquals(1, unattributed.getResult().get("workspace_audit").get("scan_changes").asInt());
+        JsonNode change = unattributed.getResult().get("file_operations").get(0);
         assertEquals("edit", change.get("type").asText());
+        assertEquals(external.toRealPath().toString(), change.get("path").asText());
         assertEquals("workspace_scan", change.get("source").asText());
 
         Files.delete(external);
@@ -223,7 +219,7 @@ class ShellPluginTest {
     }
 
     @Test
-    void fileToolWritesAttributeLaterScanEdits() throws Exception {
+    void fileToolWritesAndForeignEditsBothReportedInForeground() throws Exception {
         PluginManager pm = new PluginManager();
         io.taiyiflow.sdk.plugins.BuiltinPlugins.registerAll(pm, tempDir, List.of("echo"));
         try {
@@ -240,9 +236,10 @@ class ShellPluginTest {
             ToolResult result = pm.execute(scanCall("echo check", null, true));
             assertTrue(result.isSuccess(), result::getError);
             JsonNode ops = result.getResult().get("file_operations");
-            assertEquals(1, ops.size());
-            assertEquals("edit", ops.get(0).get("type").asText());
-            assertEquals(owned.toRealPath().toString(), ops.get(0).get("path").asText());
+            assertEquals(2, ops.size());
+            for (JsonNode op : ops) {
+                assertEquals("edit", op.get("type").asText());
+            }
         } finally {
             pm.close();
         }
@@ -406,6 +403,278 @@ class ShellPluginTest {
         pm.notifySessionClose("session-2");
         assertFalse(audit.hasSnapshot("session-2", file),
                 "close must release audit state of sessions that never reached a terminal finish");
+    }
+
+    // ---- XD-A: directory declarations, background declarations, third_party, schema ----
+
+    private ToolCall directoryCall(String command, String directoryPath, String type, boolean artifact) {
+        ObjectNode args = mapper.createObjectNode();
+        args.put("command", command);
+        args.put("scan_workspace", true);
+        ObjectNode declaration = args.putArray("fileOperations").addObject();
+        declaration.put("type", type);
+        declaration.put("path", directoryPath);
+        declaration.put("is_artifact", artifact);
+        ToolCall call = new ToolCall("tc-dir", "shell", args);
+        call.setSessionId("session-1");
+        call.setRunId("run-1");
+        return call;
+    }
+
+    @Test
+    void directoryDeclarationExpandsFilesCreatedByCommand() throws Exception {
+        // N-1b: dist/ does not exist before the command; trailing-slash declaration expands
+        // post-execution into per-file creates, and the ignored directory is still tracked.
+        ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10);
+        ToolResult result = plugin.execute(directoryCall(
+                "sh -c 'mkdir -p dist; printf a > dist/a.txt; printf b > dist/b.txt; printf c > dist/c.txt'",
+                "dist/", "create", true));
+
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode ops = result.getResult().get("file_operations");
+        assertEquals(3, ops.size());
+        assertEquals(3, result.getResult().get("workspace_audit").get("declared_operations").asInt());
+        assertEquals(0, result.getResult().get("workspace_audit").get("scan_changes").asInt());
+        for (JsonNode op : ops) {
+            assertEquals("create", op.get("type").asText());
+            assertTrue(op.get("path").asText().contains("dist"));
+            assertFalse(op.has("source"), "expanded declarations are not scan-sourced");
+        }
+    }
+
+    @Test
+    void directoryExpansionTypesFollowSessionSnapshots() throws Exception {
+        // Existing directory: file with a session snapshot becomes edit, others create.
+        Path out = tempDir.resolve("out");
+        Files.createDirectory(out);
+        Files.writeString(out.resolve("known.txt"), "k1");
+        Files.writeString(out.resolve("fresh.txt"), "f1");
+        ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10);
+        ToolResult warm = plugin.execute(directoryCall("sh -c 'echo warmup'", "out/known.txt", "edit", true));
+        assertTrue(warm.isSuccess(), () -> "warmup failed: " + warm.getError() + " " + warm.getResult());
+
+        ToolResult result = plugin.execute(directoryCall(
+                "sh -c 'printf k2 > out/known.txt; printf f2 > out/fresh.txt'", "out", "edit", true));
+
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode ops = result.getResult().get("file_operations");
+        assertEquals(2, ops.size());
+        for (JsonNode op : ops) {
+            String expected = op.get("path").asText().endsWith("known.txt") ? "edit" : "create";
+            assertEquals(expected, op.get("type").asText());
+        }
+    }
+
+    @Test
+    void directoryExpansionTruncatesAtCapWithExplicitDegradation() throws Exception {
+        Path bulk = tempDir.resolve("bulk");
+        Files.createDirectory(bulk);
+        for (int i = 0; i < 1005; i++) {
+            Files.writeString(bulk.resolve(String.format("f%04d.txt", i)), "x");
+        }
+        ShellPlugin plugin = new ShellPlugin(tempDir, List.of("echo"), 10);
+
+        ToolResult result = plugin.execute(directoryCall("echo done", "bulk", "create", true));
+
+        assertTrue(result.isSuccess(), result::getError);
+        assertEquals(1000, result.getResult().get("file_operations").size());
+        JsonNode audit = result.getResult().get("workspace_audit");
+        assertFalse(audit.get("complete").asBoolean());
+        boolean truncated = false;
+        for (JsonNode reason : audit.get("degradation_reasons")) {
+            truncated |= "DIRECTORY_OPS_TRUNCATED".equals(reason.asText());
+        }
+        assertTrue(truncated, "truncation must be explicit: " + audit);
+        // Files beyond the cap must not leak back through the scan channel.
+        assertEquals(0, audit.get("scan_changes").asInt());
+    }
+
+    @Test
+    void nonArtifactDirectoryDeclarationStaysOutOfChangeList() throws Exception {
+        ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10);
+        ToolResult result = plugin.execute(directoryCall(
+                "sh -c 'mkdir -p tmpwork; printf a > tmpwork/a.txt'", "tmpwork/", "create", false));
+
+        assertTrue(result.isSuccess(), result::getError);
+        assertFalse(result.getResult().has("file_operations"));
+        assertTrue(result.getResult().get("workspace_audit").get("complete").asBoolean());
+    }
+
+    @Test
+    void renameAndDeleteDirectoryDeclarationsAreNotExpanded() throws Exception {
+        Path data = tempDir.resolve("data");
+        Files.createDirectory(data);
+        Files.writeString(data.resolve("a.txt"), "a");
+        Files.writeString(data.resolve("b.txt"), "b");
+        ShellPlugin plugin = new ShellPlugin(tempDir, List.of("echo"), 10);
+
+        ToolResult result = plugin.execute(directoryCall("echo done", "data", "delete", true));
+
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode ops = result.getResult().get("file_operations");
+        assertEquals(1, ops.size());
+        assertEquals("delete", ops.get(0).get("type").asText());
+        assertEquals(data.toRealPath().toString(), ops.get(0).get("path").asText());
+    }
+
+    @Test
+    void directoryDeclarationOutsideSandboxIsRejected() throws Exception {
+        Path outside = Files.createTempDirectory("xd-outside");
+        try {
+            Files.writeString(outside.resolve("secret.txt"), "s");
+            ShellPlugin plugin = new ShellPlugin(tempDir, List.of("echo"), 10);
+            ToolResult result = plugin.execute(directoryCall(
+                    "echo done", outside.toAbsolutePath() + "/", "create", true));
+
+            assertTrue(result.isSuccess(), result::getError);
+            // Unsafe path resolves to null: no declaration output, no expansion of foreign files.
+            assertFalse(result.getResult().has("file_operations"));
+        } finally {
+            Files.deleteIfExists(outside.resolve("secret.txt"));
+            Files.deleteIfExists(outside);
+        }
+    }
+
+    @Test
+    void backgroundTaskConsumesFileOperationsDeclarations() throws Exception {
+        // N-1b background: declarations survive into task_output; scan excludes declared paths.
+        try (ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10)) {
+            ToolExecutionContext context = context("session-bg-declare",
+                    new ToolExecutionContext.CancellationSource());
+            ObjectNode args = mapper.createObjectNode();
+            args.put("command", "sh -c 'printf built > declared-bg.txt'");
+            args.put("background", true);
+            args.put("scan_workspace", true);
+            ObjectNode declaration = args.putArray("fileOperations").addObject();
+            declaration.put("type", "create");
+            declaration.put("path", "declared-bg.txt");
+            ToolResult started = plugin.execute(context, new ToolCall("bg-declare", "shell", args));
+            assertTrue(started.isSuccess(), started::getError);
+            String handle = started.getResult().get("process_handle").asText();
+
+            JsonNode finished = awaitTerminal(plugin, context, handle);
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (!finished.has("workspace_audit") && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+                finished = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+            }
+            assertEquals(1, finished.path("file_operations").size());
+            JsonNode op = finished.get("file_operations").get(0);
+            assertEquals("create", op.get("type").asText());
+            assertEquals(tempDir.resolve("declared-bg.txt").toRealPath().toString(), op.get("path").asText());
+            assertFalse(op.has("source"), "declaration channel, not scan");
+            assertEquals(1, finished.get("workspace_audit").get("declared_operations").asInt());
+            assertEquals(0, finished.get("workspace_audit").get("scan_changes").asInt());
+        }
+    }
+
+    @Test
+    void backgroundDirectoryDeclarationExpandsInTaskOutput() throws Exception {
+        try (ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10)) {
+            ToolExecutionContext context = context("session-bg-dir",
+                    new ToolExecutionContext.CancellationSource());
+            ObjectNode args = mapper.createObjectNode();
+            args.put("command", "sh -c 'mkdir -p build; printf x > build/x.js; printf y > build/y.js'");
+            args.put("background", true);
+            args.put("scan_workspace", true);
+            ObjectNode declaration = args.putArray("fileOperations").addObject();
+            declaration.put("type", "create");
+            declaration.put("path", "build/");
+            ToolResult started = plugin.execute(context, new ToolCall("bg-dir", "shell", args));
+            assertTrue(started.isSuccess(), started::getError);
+            String handle = started.getResult().get("process_handle").asText();
+
+            JsonNode finished = awaitTerminal(plugin, context, handle);
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (!finished.has("workspace_audit") && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+                finished = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+            }
+            assertEquals(2, finished.path("file_operations").size());
+            assertEquals(2, finished.get("workspace_audit").get("declared_operations").asInt());
+            assertEquals(0, finished.get("workspace_audit").get("scan_changes").asInt());
+        }
+    }
+
+    @Test
+    void backgroundScanKeepsAttributionFilterForUnattributedEdits() throws Exception {
+        // Counter-proof for N-1a: the foreground relaxation must NOT leak into background tasks.
+        try (ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10)) {
+            Path external = tempDir.resolve("bg-external.txt");
+            Files.writeString(external, "v1");
+            ToolExecutionContext context = context("session-bg-filter",
+                    new ToolExecutionContext.CancellationSource());
+            // Warm the baseline so the later edit is a diff, not a create.
+            ToolResult warm = plugin.execute(context, backgroundCall("sh -c 'true'", true));
+            String warmHandle = warm.getResult().get("process_handle").asText();
+            JsonNode warmDone = awaitTerminal(plugin, context, warmHandle);
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (!warmDone.has("workspace_audit") && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+                warmDone = plugin.processOutput(context, processCall("process_output", warmHandle)).getResult();
+            }
+
+            Files.writeString(external, "v2-external");
+            ToolResult started = plugin.execute(context, backgroundCall("sh -c 'true'", true));
+            String handle = started.getResult().get("process_handle").asText();
+            JsonNode finished = awaitTerminal(plugin, context, handle);
+            deadline = System.nanoTime() + 5_000_000_000L;
+            while (!finished.has("workspace_audit") && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+                finished = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+            }
+            assertTrue(finished.get("workspace_audit").get("complete").asBoolean());
+            assertFalse(finished.has("file_operations"),
+                    "background edit without session attribution must stay filtered: " + finished);
+        }
+    }
+
+    @Test
+    void thirdPartyDirectoryIsIgnoredByWorkspaceScan() throws Exception {
+        // N-1c: third_party trees must not enter the baseline (nor blow the entry budget).
+        Path thirdParty = tempDir.resolve("third_party");
+        Files.createDirectory(thirdParty);
+        Files.writeString(thirdParty.resolve("vendored.txt"), "v1");
+        ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10,
+                new WorkspaceAudit.Limits(12, 2, 5_000, 4, 1024));
+
+        ToolResult warm = plugin.execute(scanCall("sh -c 'true'", null, true));
+        assertTrue(warm.isSuccess(), warm::getError);
+        assertTrue(warm.getResult().get("workspace_audit").get("complete").asBoolean(),
+                "third_party files must not consume the entry budget");
+
+        Files.writeString(thirdParty.resolve("vendored.txt"), "v2");
+        Files.writeString(tempDir.resolve("real.txt"), "r1");
+        ToolResult result = plugin.execute(scanCall("sh -c 'true'", null, true));
+        assertTrue(result.isSuccess(), result::getError);
+        JsonNode ops = result.getResult().get("file_operations");
+        assertEquals(1, ops.size());
+        assertEquals(tempDir.resolve("real.txt").toRealPath().toString(), ops.get(0).get("path").asText());
+        assertTrue(WorkspaceAudit.isIgnoredDirectory("third_party"));
+    }
+
+    @Test
+    void shellExecSchemaExposesScanAndFileOperationParameters() {
+        // XD-D5: implemented parameters must be visible to the model (regression guard).
+        PluginManager pm = new PluginManager();
+        try {
+            ShellPlugin.register(pm, tempDir, List.of("echo"));
+            var definition = pm.getDefinition("shell_exec");
+            JsonNode properties = definition.getInputSchema().get("properties");
+            assertTrue(properties.has("command"));
+            assertTrue(properties.has("cwd"));
+            assertTrue(properties.has("background"));
+            assertTrue(properties.has("scan_workspace"));
+            assertTrue(properties.has("fileOperations"));
+            assertTrue(properties.get("scan_workspace").get("description").asText()
+                    .contains("third_party"));
+            assertTrue(properties.get("fileOperations").get("description").asText()
+                    .contains("目录"));
+            assertTrue(definition.getDescription().contains("fileOperations"));
+            assertTrue(definition.getDescription().contains("dist/"));
+        } finally {
+            pm.close();
+        }
     }
 
     @Test

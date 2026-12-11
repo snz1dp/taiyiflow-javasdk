@@ -321,15 +321,22 @@ public record WorkerConfig(
             String displayName,
             WorkerRole role,
             List<String> abilities,
-            String principalId) {
+            String principalId,
+            String deviceName) {
         public Identity {
             role = role == null ? WorkerRole.COLLABORATION_WORKER : role;
             abilities = abilities == null ? List.of() : List.copyOf(abilities);
         }
 
+        /** Source-compatible constructor for callers predating identity.device-name. */
+        public Identity(String workerId, String displayName, WorkerRole role, List<String> abilities,
+                        String principalId) {
+            this(workerId, displayName, role, abilities, principalId, null);
+        }
+
         /** Source-compatible constructor for callers predating identity.principal-id. */
         public Identity(String workerId, String displayName, WorkerRole role, List<String> abilities) {
-            this(workerId, displayName, role, abilities, null);
+            this(workerId, displayName, role, abilities, null, null);
         }
     }
 

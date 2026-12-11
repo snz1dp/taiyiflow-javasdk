@@ -14,6 +14,9 @@ identity:
   worker-id: backend-worker-1
   display-name: Backend Digital Worker
   role: COLLABORATION_WORKER
+  # N-3: handshake device-name self-report (host name, backend truncates to 64 chars).
+  # Defaults to the host name when unset; set explicitly for custom terminal labels.
+  # device-name: backend-worker-1
   # Declare only abilities implemented by the configured task handler or extensions.
   abilities: []
   # Optional explicit session-ownership principal; default follows the auth form

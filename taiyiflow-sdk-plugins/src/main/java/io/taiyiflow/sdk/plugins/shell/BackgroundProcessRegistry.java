@@ -30,7 +30,8 @@ final class BackgroundProcessRegistry implements AutoCloseable {
     }
 
     Entry start(Process process, List<String> command, Path cwd, ToolExecutionContext context,
-                WorkspaceAudit audit, WorkspaceAudit.Scan baseline) {
+                WorkspaceAudit audit, WorkspaceAudit.Scan baseline,
+                List<ShellPlugin.DeclaredOperation> declared) {
         synchronized (capacityLock) {
             evictTerminal();
             if (processes.size() >= maxProcesses) {
@@ -38,7 +39,7 @@ final class BackgroundProcessRegistry implements AutoCloseable {
                 throw new IllegalStateException("Background process registry is full");
             }
             String handle = "proc_" + UUID.randomUUID();
-            Entry entry = new Entry(handle, command, cwd, context, audit, baseline);
+            Entry entry = new Entry(handle, command, cwd, context, audit, baseline, declared);
             entry.process = new ManagedProcess(process, outputLimitChars, ignored -> onExit(entry));
             entry.cancellationRegistration = context.getCancellation().onCancel(() -> stopEntry(entry));
             if (!process.isAlive()) {
@@ -112,8 +113,26 @@ final class BackgroundProcessRegistry implements AutoCloseable {
     private void onExit(Entry entry) {
         try {
             if (entry.baseline != null) {
+                // Declared paths are excluded from scan-generated changes; the declaration
+                // channel reports them instead. Directory declarations exclude their whole
+                // subtree so files beyond the expansion cap are not re-reported by the scan.
+                java.util.Set<Path> declaredPaths = new java.util.HashSet<>();
+                for (ShellPlugin.DeclaredOperation operation : entry.declared) {
+                    if (operation.path() != null) {
+                        declaredPaths.add(operation.path());
+                        if (operation.directory()) {
+                            List<Path> files = ShellPlugin.listDeclaredDirectoryFiles(operation.path());
+                            if (files != null) {
+                                declaredPaths.addAll(files);
+                            }
+                        }
+                    }
+                    if (operation.newPath() != null) {
+                        declaredPaths.add(operation.newPath());
+                    }
+                }
                 entry.auditResult = entry.audit.diffAndRefresh(
-                        entry.sessionId, entry.runId, entry.baseline, java.util.Set.of());
+                        entry.sessionId, entry.runId, entry.baseline, declaredPaths);
             }
         } finally {
             ToolExecutionContext.CancellationRegistration registration = entry.cancellationRegistration;
@@ -148,12 +167,14 @@ final class BackgroundProcessRegistry implements AutoCloseable {
         private final Instant createdAt = Instant.now();
         private final WorkspaceAudit audit;
         private final WorkspaceAudit.Scan baseline;
+        private final List<ShellPlugin.DeclaredOperation> declared;
         private volatile ManagedProcess process;
         private volatile WorkspaceAudit.AuditResult auditResult;
         private volatile ToolExecutionContext.CancellationRegistration cancellationRegistration;
 
         private Entry(String handle, List<String> command, Path cwd, ToolExecutionContext context,
-                      WorkspaceAudit audit, WorkspaceAudit.Scan baseline) {
+                      WorkspaceAudit audit, WorkspaceAudit.Scan baseline,
+                      List<ShellPlugin.DeclaredOperation> declared) {
             this.handle = handle;
             this.command = List.copyOf(command);
             this.cwd = cwd;
@@ -162,6 +183,7 @@ final class BackgroundProcessRegistry implements AutoCloseable {
             this.taskId = context.getTaskId();
             this.audit = audit;
             this.baseline = baseline;
+            this.declared = declared == null ? List.of() : List.copyOf(declared);
         }
 
         String handle() {
@@ -198,6 +220,14 @@ final class BackgroundProcessRegistry implements AutoCloseable {
 
         WorkspaceAudit.AuditResult auditResult() {
             return auditResult;
+        }
+
+        WorkspaceAudit audit() {
+            return audit;
+        }
+
+        List<ShellPlugin.DeclaredOperation> declared() {
+            return declared;
         }
 
         boolean hasFileSnapshot(Path path) {

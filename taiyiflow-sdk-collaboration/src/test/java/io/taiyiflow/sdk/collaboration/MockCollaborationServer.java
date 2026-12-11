@@ -47,6 +47,8 @@ final class MockCollaborationServer {
     // ── 边界场景模拟开关 ──
     /** accept 后延迟多少毫秒才完成 101 握手升级（模拟高延迟/慢网络握手）。 */
     private volatile long handshakeDelayMs = 0;
+    /** 握手拒绝状态码：置位后对升级请求回 401（模拟凭证无效），不做 WS 升级。 */
+    private volatile int handshakeRejectStatus = 0;
     /** 完成握手后保持静默：不发 ready、不回任何帧（模拟服务端假死/网络黑洞）。 */
     private volatile boolean silentAfterHandshake = false;
     /** 半开连接标志：置位后帧读取循环停止消费，socket 保持 ESTABLISHED（真半开）。 */
@@ -94,6 +96,11 @@ final class MockCollaborationServer {
     /** 设置握手延迟（毫秒）：accept 后延迟此时长才完成 101 升级。须在 start() 前配置。 */
     void setHandshakeDelayMs(long delayMs) {
         this.handshakeDelayMs = Math.max(0, delayMs);
+    }
+
+    /** 设置握手拒绝状态码（如 401）：对升级请求回该状态码并关闭连接，不做 WS 升级。须在 start() 前配置。 */
+    void setHandshakeRejectStatus(int status) {
+        this.handshakeRejectStatus = Math.max(0, status);
     }
 
     /** 设置静默模式：完成握手后不发 ready、不回任何帧。须在 start() 前配置。 */
@@ -247,6 +254,20 @@ final class MockCollaborationServer {
                 // 读取 HTTP 升级请求头。
                 String key = readUpgradeRequest(in);
                 if (key == null) {
+                    socket.close();
+                    return;
+                }
+
+                // 边界场景：握手拒绝（模拟凭证无效 401）——回状态码并关闭，不做 WS 升级。
+                int rejectStatus = handshakeRejectStatus;
+                if (rejectStatus > 0) {
+                    String reason = rejectStatus == 401 ? "Unauthorized"
+                            : rejectStatus == 403 ? "Forbidden" : "Error";
+                    String response = "HTTP/1.1 " + rejectStatus + " " + reason + "\r\n"
+                            + "Content-Length: 0\r\n"
+                            + "Connection: close\r\n\r\n";
+                    out.write(response.getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
                     socket.close();
                     return;
                 }

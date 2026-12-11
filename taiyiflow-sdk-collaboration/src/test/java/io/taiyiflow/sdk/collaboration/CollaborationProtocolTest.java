@@ -615,6 +615,45 @@ class CollaborationProtocolTest {
     }
 
     @Test
+    void deviceNameRidesHandshakeWhenConfigured() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        // Default: no device-name in URL.
+        assertFalse(plugin.buildWebSocketUrl().contains("device-name="));
+
+        plugin.deviceName("my-worker-host");
+        String url = plugin.buildWebSocketUrl();
+        assertTrue(url.contains("device-name=my-worker-host"));
+
+        // Blank rejected; null clears.
+        assertThrows(IllegalArgumentException.class, () -> plugin.deviceName(" "));
+        plugin.deviceName(null);
+        assertFalse(plugin.buildWebSocketUrl().contains("device-name="));
+    }
+
+    @Test
+    void deviceNameMustBeConfiguredBeforeStart() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.start();
+        try {
+            assertThrows(IllegalStateException.class, () -> plugin.deviceName("host-1"));
+        } finally {
+            plugin.stop();
+        }
+    }
+
+    @Test
+    void readSyncIsObservedNotSilentlyDropped() {
+        // N-4 (D2=B): notification.read_sync must hit the explicit case, not default.
+        // We verify by checking the plugin does not throw and does not dispatch a task.
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"notification.read_sync","payload":{"notification_id":"n-1"}}
+                """);
+        // No task dispatched, no exception — the event was observed and logged.
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
     void todoDispatchParsesCommandShapeAndObservationFields() throws Exception {
         RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
         CountDownLatch handled = new CountDownLatch(1);

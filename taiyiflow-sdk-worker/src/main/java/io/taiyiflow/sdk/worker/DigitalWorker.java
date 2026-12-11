@@ -87,6 +87,9 @@ public final class DigitalWorker {
     private final WorkerIdentityValidator identityValidator;
     private final String configuredClientId;
     private final String configuredDeviceId;
+    // N-3: handshake device-name self-report (host name). Configured via worker.yml
+    // identity.device-name or Builder.deviceName(); defaults to the host name when unset.
+    private final String configuredDeviceName;
     private final Duration connectTimeout;
     private final Duration drainTimeout;
     private final Duration requestTimeout;
@@ -112,9 +115,15 @@ public final class DigitalWorker {
     private volatile CollaborationPlugin collaboration;
     private volatile SubtaskOrchestrator subtaskOrchestrator;
     private volatile CountDownLatch readyLatch;
+    // OBS-XD-2: sanitized collaboration connection-error summary observed during start();
+    // attached to the readyLatch timeout message so operators see credential semantics
+    // without digging into logs. Reset on every start() attempt.
+    private volatile String startupConnectionError;
     private volatile String instanceId;
     private volatile String clientId;
     private volatile String deviceId;
+    // N-3: resolved device-name (configured or host name default), set in start().
+    private volatile String deviceName;
     private boolean started;
 
     private DigitalWorker(Builder builder) {
@@ -294,6 +303,7 @@ public final class DigitalWorker {
         this.identityValidator = builder.identityValidator;
         this.configuredClientId = builder.clientId;
         this.configuredDeviceId = builder.deviceId;
+        this.configuredDeviceName = builder.deviceName;
         this.connectTimeout = builder.connectTimeout;
         this.drainTimeout = builder.drainTimeout;
         this.requestTimeout = builder.requestTimeout;
@@ -345,6 +355,8 @@ public final class DigitalWorker {
             instanceId = role == WorkerRole.PRIMARY_CLI ? InstanceIdStore.loadOrCreate(workspace) : null;
             clientId = configuredClientId != null ? configuredClientId : UUID.randomUUID().toString();
             deviceId = configuredDeviceId != null ? configuredDeviceId : auth.deviceId();
+            // N-3: device-name defaults to the host name; backend truncates to 64 chars.
+            deviceName = configuredDeviceName != null ? configuredDeviceName : defaultDeviceName();
             ServiceConfig serviceConfig = null;
             try {
                 serviceConfig = new ConfigClient(restClient).getServiceConfig();
@@ -362,10 +374,12 @@ public final class DigitalWorker {
                                 "平台授权已到期或尚未生效（/config.license.expired），对话与任务执行将被拒绝，请联系厂商核对授权")));
             }
             readyLatch = new CountDownLatch(1);
+            startupConnectionError = null;
             collaboration = new CollaborationPlugin(
                     baseUrl, auth::accessToken, role.protocolName(), clientId, deviceId, instanceId,
                     auth.principalCredentialHeaders())
                     .clientType(resolveCollaborationClientType())
+                    .deviceName(deviceName)
                     .onTaskDispatch(this::dispatch)
                     .onTaskSnapshot(snapshot -> {
                         taskExecutor.reconcile(snapshot);
@@ -402,9 +416,19 @@ public final class DigitalWorker {
                         }
                     })
                     .onNotification(this::onNotification)
-                    .onKicked(this::onKicked);
+                    .onKicked(this::onKicked)
+                    // OBS-XD-2: record the sanitized connection-error summary so the
+                    // readyLatch timeout message can carry credential semantics.
+                    .onConnectionError(summary -> startupConnectionError = summary);
             collaboration.start();
             if (!readyLatch.await(connectTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                String connectionError = startupConnectionError;
+                if (connectionError != null) {
+                    throw new IllegalStateException(
+                            "Collaboration connection was not ready before timeout"
+                                    + " (last connection error: " + connectionError
+                                    + "; check worker credentials)");
+                }
                 throw new IllegalStateException("Collaboration connection was not ready before timeout");
             }
             notifyHooks(hook -> hook.onReady(this));
@@ -497,6 +521,9 @@ public final class DigitalWorker {
             if (current != null) {
                 current.stop();
             }
+            // OBS-XD-2: clear the startup diagnostic so a later start() never inherits a
+            // stale connection-error summary from a previous attempt.
+            startupConnectionError = null;
             // Local-only detach BEFORE draining (constraint 8): stopping/restarting the single
             // container instance must NOT cancel platform tasks, and frozen (WAITING/PAUSED)
             // runs would never finish on their own — waiting for them to drain would deadlock.
@@ -581,13 +608,30 @@ public final class DigitalWorker {
         return entry == null ? null : entry.terminalStatus;
     }
 
+    /**
+     * PN-D2 (C-1 resolved): send a notice to another principal through the account-credential
+     * REST surface ({@code POST /agents/client/principals/notices}). The sender is fixed by
+     * the backend to the caller's human default principal; cross-account approval, quiet
+     * hours, rate limits and dedup idempotency stay with the platform notice service.
+     * Unlike {@link #dispatchTodo}, a notice has no task lifecycle — nothing is registered
+     * locally and no task_result reconciliation applies. Error semantics pass the backend
+     * detail through (403 approval/admission, 400 validation/rate limit, 404 missing target).
+     * tyac- principal-credential form is rejected locally with zero HTTP requests (C-2).
+     */
+    public com.fasterxml.jackson.databind.JsonNode sendNotice(
+            io.taiyiflow.sdk.transport.rest.PrincipalClient.NoticeCreate request) throws Exception {
+        return principals().createNotice(request);
+    }
+
     private void requireAccountCredentialForPrincipals() {
         if (auth.principalCredential() != null) {
             throw new IllegalStateException(
                     "Principal-credential (tyac-) auth cannot call /agents/client/principals/*: "
                             + "the path is outside the backend principal-credential REST whitelist. "
-                            + "Use an account credential (apiKey/jwt/persistentToken) for todo dispatch "
-                            + "and notification-policy, or wait for the backend to open the whitelist");
+                            + "Use an account credential (apiKey/jwt/persistentToken) for todo dispatch, "
+                            + "notice sending and notification-policy. The backend treats this as a design "
+                            + "principle (authorization acts use account credentials; principal credentials "
+                            + "only execute), not a temporary whitelist gap.");
         }
     }
 
@@ -639,6 +683,22 @@ public final class DigitalWorker {
                             + "; use a tyac- principal credential for assistant/agentbot principals");
         }
         return collaborationClientType;
+    }
+
+    /**
+     * N-3: default device-name is the host name (truncated to 64 chars to mirror the backend
+     * cap). Falls back to "java-worker" if the host name cannot be determined.
+     */
+    private static String defaultDeviceName() {
+        try {
+            String host = java.net.InetAddress.getLocalHost().getHostName();
+            if (host != null && !host.isBlank()) {
+                return host.length() > 64 ? host.substring(0, 64) : host;
+            }
+        } catch (Exception ignored) {
+            // Hostname resolution may fail in restricted containers; fall through.
+        }
+        return "java-worker";
     }
 
     /**
@@ -980,6 +1040,7 @@ public final class DigitalWorker {
         private WorkerIdentityValidator identityValidator;
         private String clientId;
         private String deviceId;
+        private String deviceName;
         private Duration connectTimeout = Duration.ofSeconds(15);
         private Duration drainTimeout = Duration.ofSeconds(30);
         private Duration requestTimeout = Duration.ofSeconds(30);
@@ -1177,6 +1238,12 @@ public final class DigitalWorker {
 
         public Builder deviceId(String value) {
             this.deviceId = value;
+            return this;
+        }
+
+        /** N-3: handshake device-name self-report; defaults to the host name when unset. */
+        public Builder deviceName(String value) {
+            this.deviceName = value;
             return this;
         }
 

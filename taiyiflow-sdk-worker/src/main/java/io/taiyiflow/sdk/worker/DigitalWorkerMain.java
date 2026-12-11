@@ -78,6 +78,10 @@ public final class DigitalWorkerMain {
         if (identity.principalId() != null && !identity.principalId().isBlank()) {
             builder.principalId(identity.principalId());
         }
+        // N-3: device-name from worker.yml identity.device-name; defaults to host name when unset.
+        if (identity.deviceName() != null && !identity.deviceName().isBlank()) {
+            builder.deviceName(identity.deviceName());
+        }
         if (extensions.workerRegistrar() != null && !extensions.workerRegistrar().isBlank()) {
             builder.workerRegistrar(instantiate(extensions.workerRegistrar(), WorkerRegistrar.class));
         }

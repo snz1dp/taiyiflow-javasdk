@@ -42,6 +42,7 @@ public final class WorkspaceAudit {
 
     private static final Set<String> IGNORED_DIRECTORIES = Set.of(
             ".git", ".hg", ".svn", "node_modules", "dist", "build", "out", "target",
+            "third_party",
             "__pycache__", ".venv", "venv", ".cache", ".snz1dp", "coverage", ".idea",
             ".vscode", ".next", ".nuxt", ".gradle", "state", "state-dir", ".state",
             ".taiyiflow", "credentials", ".credentials", "credential-store",

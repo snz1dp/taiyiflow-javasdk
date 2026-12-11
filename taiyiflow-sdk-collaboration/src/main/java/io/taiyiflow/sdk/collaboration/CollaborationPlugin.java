@@ -75,6 +75,10 @@ public class CollaborationPlugin {
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     private final Map<String, Long> dispatchedTaskVersions = new ConcurrentHashMap<>();
     private final Set<String> observedCliTunnelEvents = ConcurrentHashMap.newKeySet();
+    // N-4 (D2=B): notification.read_sync is observed but not acted on (Java workers do not
+    // implement multi-terminal read-sync consumption). Deduplicated "first info, then debug"
+    // logging mirrors the CLI-tunnel event family so the drop is never silent.
+    private final Set<String> observedReadSyncEvents = ConcurrentHashMap.newKeySet();
 
     private volatile WebSocket webSocket;
     // JDK WebSocket forbids overlapping sendText calls; serialize all outbound frames so a
@@ -88,6 +92,9 @@ public class CollaborationPlugin {
     private volatile Consumer<ReleasePush> releaseHandler;
     private volatile Consumer<JsonNode> connectionReadyHandler;
     private volatile Consumer<String> kickedHandler;
+    // OBS-XD-2: connection-error observer (handshake/connect failures). Consumers use the
+    // sanitized summary for startup diagnostics; the raw Throwable is never exposed.
+    private volatile Consumer<String> connectionErrorHandler;
     private volatile Consumer<JsonNode> notificationHandler;
     private final Set<String> seenNotificationDeliveries = Collections.newSetFromMap(
             Collections.synchronizedMap(new LinkedHashMap<>(128, 0.75f, false) {
@@ -120,6 +127,10 @@ public class CollaborationPlugin {
     // PN-B: handshake client-type self-report. Default "text" keeps the standalone-plugin
     // behavior unchanged; DigitalWorker overrides per auth form (D4).
     private volatile String clientType = CLIENT_TYPE_TEXT;
+    // N-3: handshake device-name self-report (host name, truncated to 64 by the backend).
+    // Optional; DigitalWorker defaults it to the host name. Consumed by the backend for
+    // device online records and schedule list target_device_name.
+    private volatile String deviceName;
     // PN-B: principal_id from connection.ready; null until the platform confirms the principal.
     private volatile String principalId;
     private volatile long lastInboundNanos = System.nanoTime();
@@ -225,6 +236,17 @@ public class CollaborationPlugin {
     }
 
     /**
+     * OBS-XD-2: observer for collaboration WS connection errors (handshake failures such as
+     * HTTP 401/403, connect resets). The handler receives a sanitized summary that never
+     * contains credential material; consumers use it for startup diagnostics. Registration
+     * is optional — without a handler the plugin behavior is unchanged.
+     */
+    public CollaborationPlugin onConnectionError(Consumer<String> handler) {
+        this.connectionErrorHandler = handler;
+        return this;
+    }
+
+    /**
      * Set handler for notification.v1 deliveries. Each delivery is acknowledged automatically;
      * the handler sees the full platform delivery payload once per delivery_id.
      */
@@ -270,6 +292,23 @@ public class CollaborationPlugin {
             throw new IllegalStateException("clientType must be configured before start");
         }
         this.clientType = value;
+        return this;
+    }
+
+    /**
+     * N-3: handshake device-name self-report (host name). Must be configured before start.
+     * The backend truncates to 64 characters and stores it in the device online record;
+     * the schedule list exposes it as target_device_name. Optional — when unset the
+     * handshake simply omits device-name.
+     */
+    public CollaborationPlugin deviceName(String value) {
+        if (value != null && value.isBlank()) {
+            throw new IllegalArgumentException("deviceName must not be blank when provided");
+        }
+        if (running.get()) {
+            throw new IllegalStateException("deviceName must be configured before start");
+        }
+        this.deviceName = value;
         return this;
     }
 
@@ -389,6 +428,7 @@ public class CollaborationPlugin {
                 .thenAccept(this::onConnected)
                 .exceptionally(ex -> {
                     log.error("Collaboration WS connection failed", ex);
+                    notifyConnectionError(ex);
                     scheduleReconnect();
                     return null;
                 });
@@ -426,6 +466,84 @@ public class CollaborationPlugin {
                 reconnectScheduled.set(false);
             }
         }
+    }
+
+    /**
+     * OBS-XD-2: notify the optional connection-error observer with a sanitized summary.
+     * The raw Throwable is never handed to consumers — JDK WebSocket handshake failures
+     * (CheckFailedException) may embed response headers in their message, so only the
+     * exception class name and an optional HTTP status code are surfaced. Handler failures
+     * are swallowed: diagnostics must never break the reconnect loop.
+     */
+    private void notifyConnectionError(Throwable error) {
+        Consumer<String> handler = connectionErrorHandler;
+        if (handler == null || error == null) {
+            return;
+        }
+        try {
+            handler.accept(connectionErrorSummary(error));
+        } catch (RuntimeException ignored) {
+            log.debug("Collaboration connection-error handler failed", ignored);
+        }
+    }
+
+    /**
+     * Sanitized connection-error summary: exception class name plus an HTTP status code when
+     * the failure chain carries one (JDK WebSocket 401/403 handshake rejections). Never
+     * contains credential material — the raw exception message is intentionally not used.
+     */
+    static String connectionErrorSummary(Throwable error) {
+        StringBuilder summary = new StringBuilder(error.getClass().getSimpleName());
+        Integer status = httpStatusIn(error);
+        if (status != null) {
+            summary.append(" (HTTP ").append(status).append(')');
+        }
+        return summary.toString();
+    }
+
+    /**
+     * Walk the cause chain looking for a JDK WebSocket handshake rejection whose message
+     * carries an HTTP status (CheckFailedException: "Unexpected HTTP response status code 401").
+     * ExecutionException/CompletionException wrappers are unwrapped first. Returns null when no
+     * status is found; the message itself is never surfaced.
+     */
+    private static Integer httpStatusIn(Throwable error) {
+        Throwable current = unwrap(error);
+        int depth = 0;
+        while (current != null && depth < 10) {
+            String message = current.getMessage();
+            if (message != null) {
+                // JDK CheckFailedException: "Unexpected HTTP response status code 401".
+                // Extract the trailing 3-digit status; never surface the raw message.
+                java.util.regex.Matcher matcher =
+                        HTTP_STATUS_PATTERN.matcher(message);
+                if (matcher.find()) {
+                    return Integer.parseInt(matcher.group(1));
+                }
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return null;
+    }
+
+    private static final java.util.regex.Pattern HTTP_STATUS_PATTERN =
+            java.util.regex.Pattern.compile("(?:status code|response code|HTTP/)\\s*(\\d{3})");
+
+    /** Unwrap CompletionException/ExecutionException wrappers so the real cause is visible. */
+    private static Throwable unwrap(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while ((current instanceof java.util.concurrent.CompletionException
+                || current instanceof java.util.concurrent.ExecutionException)
+                && current.getCause() != null && depth < 5) {
+            current = current.getCause();
+            depth++;
+        }
+        return current;
     }
 
     static long reconnectDelayMillis(int attempt) {
@@ -661,6 +779,10 @@ public class CollaborationPlugin {
         if (!isBlank(instanceId)) {
             query.put("instance-id", instanceId);
         }
+        // N-3: device-name self-report (host name); backend truncates to 64 chars.
+        if (!isBlank(deviceName)) {
+            query.put("device-name", deviceName);
+        }
         if (ROLE_COLLABORATION_WORKER.equals(role)) {
             query.put("capabilities", WORKER_CAPABILITIES);
         }
@@ -724,6 +846,7 @@ public class CollaborationPlugin {
             log.error("Collaboration WS error", error);
             if (webSocket == CollaborationPlugin.this.webSocket) {
                 CollaborationPlugin.this.webSocket = null;
+                notifyConnectionError(error);
                 scheduleReconnect();
             }
         }
@@ -755,6 +878,17 @@ public class CollaborationPlugin {
                 case "release.push" -> handleReleasePush(payload);
                 case "notification.deliver" -> handleNotificationDeliver(payload);
                 case "notification.recent" -> handleNotificationRecent(payload);
+                // N-4 (D2=B): read_sync is a multi-terminal read-sync broadcast. Java workers
+                // declare notification.v1 but do not consume it (no snooze/read-sync UX need);
+                // observe-and-log instead of silently dropping. First occurrence INFO, rest DEBUG.
+                case "notification.read_sync" -> {
+                    if (observedReadSyncEvents.add("read_sync")) {
+                        log.info("Ignoring notification.read_sync for role={}, clientId={}, deviceId={}; " +
+                                "Java workers do not implement multi-terminal read-sync consumption", role, clientId, deviceId);
+                    } else {
+                        log.debug("Ignoring notification.read_sync (role={}, clientId={}, deviceId={})", role, clientId, deviceId);
+                    }
+                }
                 case "agent_loop.resume_requested" -> handleResumeRequested(payload);
                 case "agent_loop.checkpoint_state" -> handleCheckpointState(payload);
                 case "agent_loop.origin_available" -> {

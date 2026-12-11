@@ -282,6 +282,58 @@ class DigitalWorkerTest {
         }
     }
 
+    @Test
+    void startTimeoutMessageCarriesCredentialSemanticsWhenConnectionErrorObserved(@TempDir Path workspace) throws Exception {
+        // OBS-XD-2: when the collaboration WS handshake fails (e.g. invalid apiKey → 401),
+        // the readyLatch timeout message must carry the sanitized connection-error summary
+        // so operators see credential semantics without digging into logs.
+        TestHandshakeServers.RejectingHandshakeServer server =
+                new TestHandshakeServers.RejectingHandshakeServer(401);
+        server.start();
+        DigitalWorker worker = baseBuilder(workspace)
+                .baseUrl(server.baseUrl())
+                .connectTimeout(Duration.ofMillis(800))
+                .identityValidator((identity, role, abilities) -> { })
+                .build();
+        try {
+            IllegalStateException error = assertThrows(IllegalStateException.class, worker::start);
+
+            assertTrue(error.getMessage().contains("not ready before timeout"),
+                    "base message must be preserved: " + error.getMessage());
+            assertTrue(error.getMessage().contains("last connection error"),
+                    "timeout message must carry the connection-error summary: " + error.getMessage());
+            assertTrue(error.getMessage().contains("401"),
+                    "summary must carry the HTTP status: " + error.getMessage());
+            assertTrue(error.getMessage().contains("check worker credentials"),
+                    "message must point at credentials: " + error.getMessage());
+        } finally {
+            worker.stop();
+            server.stop();
+        }
+    }
+
+    @Test
+    void startTimeoutMessageStaysGenericWithoutConnectionError(@TempDir Path workspace) throws Exception {
+        // Counter-proof: when no connection error is observed (e.g. handshake succeeds but
+        // connection.ready never arrives), the timeout message must stay the original generic
+        // text — the credential hint is only attached when a connection error was seen.
+        TestHandshakeServers.SilentHandshakeServer server = new TestHandshakeServers.SilentHandshakeServer();
+        server.start();
+        DigitalWorker worker = baseBuilder(workspace)
+                .baseUrl(server.baseUrl())
+                .connectTimeout(Duration.ofMillis(800))
+                .identityValidator((identity, role, abilities) -> { })
+                .build();
+        try {
+            IllegalStateException error = assertThrows(IllegalStateException.class, worker::start);
+
+            assertEquals("Collaboration connection was not ready before timeout", error.getMessage());
+        } finally {
+            worker.stop();
+            server.stop();
+        }
+    }
+
     private static DigitalWorker.Builder baseBuilder(Path workspace) {
         return DigitalWorker.builder()
                 .baseUrl("http://127.0.0.1:1")

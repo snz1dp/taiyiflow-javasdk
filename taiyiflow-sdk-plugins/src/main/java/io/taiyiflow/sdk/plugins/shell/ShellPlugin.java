@@ -16,12 +16,17 @@ import static io.taiyiflow.sdk.plugins.ToolDefinitions.tool;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +42,8 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
     private static final ObjectMapper mapper = new ObjectMapper();
     private static final long DEFAULT_TIMEOUT_SECONDS = 30;
     private static final int MAX_OUTPUT_CHARS = 1_000_000;
+    /** Per-directory expansion cap for directory-level create/edit declarations (mirrors Electron). */
+    private static final int DIRECTORY_OPS_MAX_FILES = 1000;
     private static final Set<String> INTERPRETERS = Set.of(
             "python", "python3", "node", "deno", "bun", "bash", "sh", "zsh");
     private static final Set<String> BUILD_COMMANDS = Set.of(
@@ -119,7 +126,7 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
             Process process = pb.start();
             try {
                 BackgroundProcessRegistry.Entry entry = backgroundProcesses.start(
-                        process, arguments, commandDirectory, context, workspaceAudit, baseline);
+                        process, arguments, commandDirectory, context, workspaceAudit, baseline, declared);
                 ObjectNode result = processResult(entry);
                 result.put("started", true);
                 return ToolResult.success(toolCall.getId(), result);
@@ -314,16 +321,69 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
     /** Merge declared and discovered artifacts into the existing file_operations result channel. */
     private void appendArtifacts(ToolExecutionContext context, List<DeclaredOperation> declared,
                                  WorkspaceAudit.Scan baseline, ObjectNode result) {
+        List<String> extraReasons = new ArrayList<>();
+        Set<Path> scanExclusions = new HashSet<>();
+        List<DeclaredOperation> effective = expandDirectoryDeclarations(
+                context.getSessionId(), declared, extraReasons, scanExclusions);
         Map<String, ObjectNode> operations = new LinkedHashMap<>();
-        Set<Path> declaredPaths = new HashSet<>();
+        int declaredCount = mergeDeclaredOperations(effective, operations);
+
+        if (baseline != null) {
+            WorkspaceAudit.AuditResult audit;
+            try {
+                scanExclusions.addAll(declaredPaths(effective));
+                audit = workspaceAudit.diffAndRefresh(context.getSessionId(), context.getRunId(),
+                        baseline, scanExclusions);
+            } catch (RuntimeException error) {
+                audit = new WorkspaceAudit.AuditResult(false, List.of("SCAN_IO_ERROR"), List.of(), 0);
+            }
+            // Foreground commands report every scan-discovered change, including edits to
+            // files this session never wrote (Electron f96ad1e7). The attribution filter is
+            // kept for background tasks only, where external process changes are common.
+            int scannedChanges = mergeScanChanges(audit.changes(), operations, null);
+            appendAuditNode(result, audit, scannedChanges, declaredCount, extraReasons);
+        }
+        if (!operations.isEmpty()) {
+            ArrayNode fileOperations = result.putArray("file_operations");
+            operations.values().forEach(fileOperations::add);
+        }
+    }
+
+    private void appendBackgroundAudit(BackgroundProcessRegistry.Entry entry, ObjectNode result) {
+        List<String> extraReasons = new ArrayList<>();
+        List<DeclaredOperation> effective = expandDirectoryDeclarations(
+                entry.sessionId(), entry.declared(), extraReasons, new HashSet<>());
+        Map<String, ObjectNode> operations = new LinkedHashMap<>();
+        int declaredCount = mergeDeclaredOperations(effective, operations);
+        WorkspaceAudit.AuditResult audit = entry.auditResult();
+        if (audit != null) {
+            // Background attribution filter stays: edits to files this session never
+            // wrote/declared are external process changes and are not reported.
+            int scannedChanges = mergeScanChanges(audit.changes(), operations, entry::hasFileSnapshot);
+            appendAuditNode(result, audit, scannedChanges, declaredCount, extraReasons);
+        } else if (declaredCount > 0 || !extraReasons.isEmpty()) {
+            // Declarations are consumable even without a scan baseline.
+            ObjectNode auditNode = result.putObject("workspace_audit");
+            auditNode.put("enabled", false);
+            auditNode.put("complete", extraReasons.isEmpty());
+            ArrayNode reasons = auditNode.putArray("degradation_reasons");
+            extraReasons.forEach(reasons::add);
+            auditNode.put("scanned_entries", 0);
+            auditNode.put("scan_changes", 0);
+            auditNode.put("declared_operations", declaredCount);
+            auditNode.put("note", WorkspaceAudit.AUDIT_NOTE);
+        }
+        if (!operations.isEmpty()) {
+            ArrayNode fileOperations = result.putArray("file_operations");
+            operations.values().forEach(fileOperations::add);
+        }
+    }
+
+    /** Merge artifact declarations; returns the number of artifact-bearing declarations. */
+    private static int mergeDeclaredOperations(List<DeclaredOperation> declared,
+                                               Map<String, ObjectNode> operations) {
         int declaredCount = 0;
         for (DeclaredOperation operation : declared) {
-            if (operation.path() != null) {
-                declaredPaths.add(operation.path());
-            }
-            if (operation.newPath() != null) {
-                declaredPaths.add(operation.newPath());
-            }
             if (!operation.artifact() || operation.path() == null) {
                 continue;
             }
@@ -339,66 +399,27 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
             operations.putIfAbsent(operation.type() + '|' + operation.path() + '|'
                     + operation.newPath(), output);
         }
-
-        if (baseline != null) {
-            WorkspaceAudit.AuditResult audit;
-            try {
-                audit = workspaceAudit.diffAndRefresh(context.getSessionId(), context.getRunId(),
-                        baseline, declaredPaths);
-            } catch (RuntimeException error) {
-                audit = new WorkspaceAudit.AuditResult(false, List.of("SCAN_IO_ERROR"), List.of(), 0);
-            }
-            int scannedChanges = 0;
-            for (WorkspaceAudit.Change change : audit.changes()) {
-                // Attribution filter: edits to files this session never wrote/declared are
-                // external process changes and are not reported (create/delete still are).
-                if ("edit".equals(change.type())
-                        && !workspaceAudit.hasSnapshot(context.getSessionId(), change.path())) {
-                    continue;
-                }
-                String key = change.type() + '|' + change.path() + "|null";
-                if (operations.containsKey(key)) {
-                    continue;
-                }
-                ObjectNode output = mapper.createObjectNode();
-                output.put("type", change.type());
-                output.put("path", change.path().toString());
-                putNullable(output, "size", change.size());
-                putNullable(output, "mtime", change.mtime());
-                if (change.sha256() != null) {
-                    output.put("sha256", change.sha256());
-                }
-                output.put("source", "workspace_scan");
-                operations.put(key, output);
-                scannedChanges++;
-            }
-            ObjectNode auditNode = result.putObject("workspace_audit");
-            auditNode.put("enabled", true);
-            auditNode.put("complete", audit.complete());
-            ArrayNode reasons = auditNode.putArray("degradation_reasons");
-            audit.degradationReasons().forEach(reasons::add);
-            auditNode.put("scanned_entries", audit.scannedEntries());
-            auditNode.put("scan_changes", scannedChanges);
-            auditNode.put("declared_operations", declaredCount);
-            auditNode.put("note", WorkspaceAudit.AUDIT_NOTE);
-        }
-        if (!operations.isEmpty()) {
-            ArrayNode fileOperations = result.putArray("file_operations");
-            operations.values().forEach(fileOperations::add);
-        }
+        return declaredCount;
     }
 
-    private static void appendBackgroundAudit(BackgroundProcessRegistry.Entry entry, ObjectNode result) {
-        WorkspaceAudit.AuditResult audit = entry.auditResult();
-        if (audit == null) {
-            return;
-        }
-        ArrayNode operations = mapper.createArrayNode();
-        for (WorkspaceAudit.Change change : audit.changes()) {
-            if ("edit".equals(change.type()) && !entry.hasFileSnapshot(change.path())) {
+    /**
+     * Merge scan-discovered changes, deduplicating against declarations. When an attribution
+     * probe is given (background tasks), edits without a session snapshot are skipped.
+     */
+    private static int mergeScanChanges(List<WorkspaceAudit.Change> changes,
+                                        Map<String, ObjectNode> operations,
+                                        java.util.function.Predicate<Path> attribution) {
+        int scannedChanges = 0;
+        for (WorkspaceAudit.Change change : changes) {
+            if (attribution != null && "edit".equals(change.type())
+                    && !attribution.test(change.path())) {
                 continue;
             }
-            ObjectNode output = operations.addObject();
+            String key = change.type() + '|' + change.path() + "|null";
+            if (operations.containsKey(key)) {
+                continue;
+            }
+            ObjectNode output = mapper.createObjectNode();
             output.put("type", change.type());
             output.put("path", change.path().toString());
             putNullable(output, "size", change.size());
@@ -407,19 +428,117 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
                 output.put("sha256", change.sha256());
             }
             output.put("source", "workspace_scan");
+            operations.put(key, output);
+            scannedChanges++;
         }
-        if (!operations.isEmpty()) {
-            result.set("file_operations", operations);
-        }
+        return scannedChanges;
+    }
+
+    private static void appendAuditNode(ObjectNode result, WorkspaceAudit.AuditResult audit,
+                                        int scannedChanges, int declaredCount, List<String> extraReasons) {
         ObjectNode auditNode = result.putObject("workspace_audit");
         auditNode.put("enabled", true);
-        auditNode.put("complete", audit.complete());
+        auditNode.put("complete", audit.complete() && extraReasons.isEmpty());
         ArrayNode reasons = auditNode.putArray("degradation_reasons");
         audit.degradationReasons().forEach(reasons::add);
+        extraReasons.forEach(reasons::add);
         auditNode.put("scanned_entries", audit.scannedEntries());
-        auditNode.put("scan_changes", operations.size());
-        auditNode.put("declared_operations", 0);
+        auditNode.put("scan_changes", scannedChanges);
+        auditNode.put("declared_operations", declaredCount);
         auditNode.put("note", WorkspaceAudit.AUDIT_NOTE);
+    }
+
+    private static Set<Path> declaredPaths(List<DeclaredOperation> declared) {
+        Set<Path> paths = new HashSet<>();
+        for (DeclaredOperation operation : declared) {
+            if (operation.path() != null) {
+                paths.add(operation.path());
+            }
+            if (operation.newPath() != null) {
+                paths.add(operation.newPath());
+            }
+        }
+        return paths;
+    }
+
+    /**
+     * Expand directory-level create/edit declarations into per-file operations after the
+     * command ran (XD-D2: post-execution expansion covers directories the command created;
+     * files deleted by the command are still reported by the scan's delete channel).
+     * Files with a session snapshot become edits, others creates; the directory's
+     * is_artifact flag is inherited. rename/delete/read declarations are never expanded.
+     */
+    private List<DeclaredOperation> expandDirectoryDeclarations(String sessionId,
+                                                                List<DeclaredOperation> declared,
+                                                                List<String> extraReasons,
+                                                                Set<Path> scanExclusions) {
+        List<DeclaredOperation> expanded = new ArrayList<>();
+        for (DeclaredOperation operation : declared) {
+            boolean expandable = "create".equals(operation.type()) || "edit".equals(operation.type());
+            if (!expandable || operation.path() == null || !operation.directory()) {
+                expanded.add(operation);
+                continue;
+            }
+            List<Path> files = listDeclaredDirectoryFiles(operation.path());
+            if (files == null) {
+                // Directory no longer exists (or unreadable): retain the declaration itself.
+                expanded.add(operation);
+                continue;
+            }
+            // The whole directory is excluded from the scan channel, including files beyond
+            // the expansion cap — otherwise truncation would be undone by scan re-reporting.
+            scanExclusions.addAll(files);
+            if (files.size() > DIRECTORY_OPS_MAX_FILES) {
+                if (!extraReasons.contains("DIRECTORY_OPS_TRUNCATED")) {
+                    extraReasons.add("DIRECTORY_OPS_TRUNCATED");
+                }
+                files = files.subList(0, DIRECTORY_OPS_MAX_FILES);
+            }
+            for (Path file : files) {
+                String type = workspaceAudit.hasSnapshot(sessionId, file) ? "edit" : "create";
+                expanded.add(new DeclaredOperation(type, file, null, operation.artifact(), false));
+                workspaceAudit.markSnapshot(sessionId, file);
+            }
+        }
+        return expanded;
+    }
+
+    /** Regular files under a declared directory; symlinks and ignored directories skipped. */
+    static List<Path> listDeclaredDirectoryFiles(Path directory) {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        List<Path> files = new ArrayList<>();
+        try {
+            Files.walkFileTree(directory, EnumSet.noneOf(FileVisitOption.class), 12,
+                    new SimpleFileVisitor<>() {
+                        @Override
+                        public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                            if (!dir.equals(directory)
+                                    && WorkspaceAudit.isIgnoredDirectory(dir.getFileName().toString())) {
+                                return FileVisitResult.SKIP_SUBTREE;
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                            if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
+                                files.add(file.toAbsolutePath().normalize());
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+        } catch (IOException | SecurityException error) {
+            return files.isEmpty() ? null : files;
+        }
+        files.sort(Comparator.comparing(Path::toString));
+        return files;
     }
 
     private static void putNullable(ObjectNode node, String field, Long value) {
@@ -457,10 +576,16 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
             String newPathText = declaration.hasNonNull("newPath")
                     ? declaration.get("newPath").asText()
                     : declaration.path("new_path").asText(null);
+            String pathText = declaration.get("path").asText();
+            Path resolved = safeDeclaredPath(pathText);
+            // Directory declaration: trailing slash (may not exist yet) or an existing directory.
+            boolean directory = resolved != null && (pathText.endsWith("/")
+                    || Files.isDirectory(resolved, LinkOption.NOFOLLOW_LINKS));
             result.add(new DeclaredOperation(declaration.get("type").asText(),
-                    safeDeclaredPath(declaration.get("path").asText()),
+                    resolved,
                     newPathText == null ? null : safeDeclaredPath(newPathText),
-                    declaration.path("is_artifact").asBoolean(true)));
+                    declaration.path("is_artifact").asBoolean(true),
+                    directory));
         }
         return result;
     }
@@ -602,14 +727,45 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
     public static void register(PluginManager pm, Path workDir, List<String> allowedCommands, long timeoutSeconds,
                                 WorkspaceAudit workspaceAudit) {
         ShellPlugin plugin = new ShellPlugin(workDir, allowedCommands, timeoutSeconds, workspaceAudit);
-        String commandSchema = "{\"command\":{\"type\":\"string\"},\"cwd\":{\"type\":\"string\"},"
-                + "\"background\":{\"type\":\"boolean\"}}";
-        pm.register(tool("shell", "Execute a whitelisted command in the sandbox", commandSchema, "command"), plugin);
-        pm.register(tool("bash", "Execute a whitelisted command in the sandbox", commandSchema, "command"), plugin);
-        pm.register(tool("execute_command", "Execute a whitelisted command in the sandbox", commandSchema,
-                "command"), plugin);
-        pm.register(tool("shell_exec", "Execute a whitelisted command in the sandbox", commandSchema,
-                "command"), plugin);
+        String commandDescription = "执行白名单内的沙盒命令。命令经自定义分词器解析（不经系统 shell），"
+                + "第一个词元必须精确命中白名单。当命令可能写出或修改文件时，必须通过 fileOperations 声明目标文件"
+                + "（即使保存路径写在代码变量里也要声明），并按需开启 scan_workspace 补报未声明的变更。"
+                + "示例：{\"command\":\"python3\",\"scan_workspace\":true,"
+                + "\"fileOperations\":[{\"type\":\"edit\",\"path\":\"报告.xlsx\"}]}；"
+                + "构建或批量输出落在某个目录时声明目录路径（不存在的目录以 / 结尾）："
+                + "{\"command\":\"npm run build\",\"fileOperations\":[{\"type\":\"create\",\"path\":\"dist/\"}]}。";
+        String commandSchema = "{\"command\":{\"type\":\"string\","
+                + "\"description\":\"可执行文件与参数组成的命令字符串；经分词器解析引号与转义，不经系统 shell，"
+                + "管道/重定向等 shell 语法不生效\"},"
+                + "\"cwd\":{\"type\":\"string\","
+                + "\"description\":\"命令工作目录，相对路径基于沙盒工作目录解析，不得逃逸沙盒\"},"
+                + "\"background\":{\"type\":\"boolean\","
+                + "\"description\":\"为 true 时转为后台任务并立即返回 process_handle；"
+                + "输出与产物经 process_output/task_output 增量读取，fileOperations 声明同样生效\"},"
+                + "\"scan_workspace\":{\"type\":\"boolean\","
+                + "\"description\":\"是否在命令执行前后对比工作区文件变更，补报未在 fileOperations 中声明的产物。"
+                + "当命令可能产生未声明的文件或修改时设为 true，典型场景：执行脚本（python/node/shell）、"
+                + "构建（npm run build/mvn）、代码生成器、批量数据处理。纯查询类命令（ls/cat/grep/git status）无需开启。"
+                + "已在 fileOperations 中声明的路径无需扫描即可追踪；扫描不覆盖 dist、build、out、target、"
+                + "third_party、node_modules 等目录，这些目录下的产物需通过 fileOperations 声明目录路径。"
+                + "缺省时解释器与构建类命令自动开启。后台任务（background=true）下同样支持：任务结束时自动补报\"},"
+                + "\"fileOperations\":{\"type\":\"array\","
+                + "\"description\":\"声明本次命令涉及的目标产物与文件操作列表（可选）。每个条目包含 type(操作类型)、"
+                + "path(目标路径)、newPath(仅 rename 新路径)、is_artifact(是否为项目产物，默认 true)。"
+                + "type 为 create/edit/rename 的条目即本次命令的目标产物，无需开启 scan_workspace 即会被追踪"
+                + "并出现在结果的 file_operations 中。type 为 create/edit 时可以填目录，表示追踪该目录下的产出文件"
+                + "（每目录最多展开 1000 个文件）；目录尚不存在时以 / 结尾（如 dist/）。"
+                + "非产物文件（如临时脚本、中间文件）应设 is_artifact 为 false，使其不出现在变更列表中。"
+                + "后台任务（background=true）下同样生效，结果在任务结束后通过 task_output 返回\","
+                + "\"items\":{\"type\":\"object\","
+                + "\"properties\":{\"type\":{\"type\":\"string\","
+                + "\"enum\":[\"read\",\"create\",\"edit\",\"delete\",\"rename\"]},"
+                + "\"path\":{\"type\":\"string\"},\"newPath\":{\"type\":\"string\"},"
+                + "\"is_artifact\":{\"type\":\"boolean\"}},\"required\":[\"type\",\"path\"]}}}";
+        pm.register(tool("shell", commandDescription, commandSchema, "command"), plugin);
+        pm.register(tool("bash", commandDescription, commandSchema, "command"), plugin);
+        pm.register(tool("execute_command", commandDescription, commandSchema, "command"), plugin);
+        pm.register(tool("shell_exec", commandDescription, commandSchema, "command"), plugin);
         pm.register(tool("process_list", "List local background processes for this session", "{}"),
                 (PluginManager.ContextualToolHandler) plugin::processList);
         String outputSchema = "{\"process_handle\":{\"type\":\"string\"},\"handle\":{\"type\":\"string\"},"
@@ -654,6 +810,9 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
         pm.registerCloseable(plugin);
     }
 
-    private record DeclaredOperation(String type, Path path, Path newPath, boolean artifact) {
+    record DeclaredOperation(String type, Path path, Path newPath, boolean artifact, boolean directory) {
+        DeclaredOperation(String type, Path path, Path newPath, boolean artifact) {
+            this(type, path, newPath, artifact, false);
+        }
     }
 }
