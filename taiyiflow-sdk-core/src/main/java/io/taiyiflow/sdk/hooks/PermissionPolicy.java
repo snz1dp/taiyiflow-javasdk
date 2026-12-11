@@ -15,7 +15,12 @@ public enum PermissionPolicy implements PermissionHook {
             "task_stop", "task_delete", "task_cleanup", "todo_write", "file_edit",
             "document_unstructured", "write_file", "schedule_create", "schedule_update",
             "skill_create", "skill_upload", "skill_delete",
-            "schedule_delete", "schedule_toggle", "run_subtask");
+            "schedule_delete", "schedule_toggle", "run_subtask",
+            // AT-D4: request_user_action is an interaction that requires confirmation under
+            // the default CONFIRM tier (it suspends the run awaiting a human receipt); it is
+            // deliberately NOT in the READONLY whitelist — an explicit allow rule is the
+            // escape hatch, same posture as other side-effecting tools.
+            "request_user_action");
 
     /**
      * Read-only whitelist for the READONLY policy (cross-SDK proposal H1, decision D1-A).

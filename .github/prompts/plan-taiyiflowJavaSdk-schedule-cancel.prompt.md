@@ -152,6 +152,7 @@
 - **O-4 cancel_request_id 与 duration_ms 的 WS 封套兼容【🟢 可自证，无需确认】**：`_record_schedule_task_feedback` 为白名单式消费（S-7 验收 duration_ms 同模式），旧后端对未知字段静默忽略，新后端显式消费——向后兼容，无破坏。SC-C/SC-D 单测补一条"旧封套（无 cancel_request_id）仍正常处理"反证即闭环。
 - **C-1 外部确认项【✅ 全部闭环（2026-12-08 后端答复，确认文档 §六）】**：C-1a=A（随 SC 系列补建）、C-1b=A（独立事件对 `schedule_runs.fetch_recent` / `schedule_runs.recent`，契约草案见确认文档 §六）、C-1c=A（本期只补投取消，派发重放另行立项）、C-1d=worker 主动 fetch + 端侧幂等 + offset/limit/total 偏移量分页（默认 20、上限 100，按 `cancel_requested_at` + `run_record_id` 从新到旧排序）、C-1e=已定案否（tyac- 白名单外，人类账号专用）。**附带变更**：`tasks.fetch_recent` / `tasks.recent` 同步改偏移量分页（`cursor`/`next_cursor` 取消），SDK 侧 `CollaborationPlugin` 续拉逻辑已同步完成（SC-C 批次内落地）。
 - **确认优先级汇总（2026-12-08 取证定案 → 同日全部闭环）**：~~O-3/C-1 🔴 必须先确认~~ ✅ 已闭环（SC-B 离线补投子批次解锁）＞ O-1 🟡 SC-E 验收取证（不阻塞开工）＞ O-2/O-4 🟢 已定案/可自证（零阻塞）。SC-A、SC-C、SC-D 不受 O-3 阻塞，可先行。
+- **N-5 口径备注（2026-12-10 post-r8-drift-gap 审查 D3=B 定案，2026-12-11 AT-C L-3d 回填）**：Electron 在 schedule 派发后回发 ack 帧、Java 不回发——经后端取证为**冗余帧差异而非时点语义不一致**：后端 WS 下发成功瞬间即置 running，不依赖客户端 ack。Java 保留现状零代码改动，不跟随补 ack；本备注为唯一口径登记处。
 - **新增登记：后端答复暴露的 G1–G3 缺口（2026-12-08，属后端改动范围，SDK 侧知悉）**：G1 `_record_schedule_task_feedback` 状态映射无 `cancelled`（worker 回报取消会落为 running）；G2 `cancelled` 状态值已定义但无写入方；G3 `CLIENT_EVENT_REGISTRY` 未登记 schedule 事件（客户端发起的 `schedule_runs.fetch_recent` 若不登记会被 `unsupported_event` 拒绝）。三项均由后端随 `feature/schedule-cancel` 分支实施，SDK 侧无对应改动。
 
 ## 7. 完成定义

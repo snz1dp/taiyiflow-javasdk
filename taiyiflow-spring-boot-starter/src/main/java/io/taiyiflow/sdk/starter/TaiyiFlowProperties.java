@@ -338,6 +338,10 @@ public class TaiyiFlowProperties {
         private java.util.Set<String> allowedCidrs = java.util.Set.of();
         private String remoteEndpoint;
         private java.util.Map<String, String> remoteHeaders = java.util.Map.of();
+        // AT-B (AT-D7): read-only login-gate probe on navigate/tabs_create/click; defaults on.
+        private boolean loginGateDetection = true;
+        private List<String> loginPathPatterns = List.of();
+        private String ssoLoginUrl;
         public String getMode() { return mode; }
         public void setMode(String value) { mode = value; }
         public String getExecutablePath() { return executablePath; }
@@ -364,6 +368,12 @@ public class TaiyiFlowProperties {
         public void setRemoteEndpoint(String value) { remoteEndpoint = value; }
         public java.util.Map<String, String> getRemoteHeaders() { return remoteHeaders; }
         public void setRemoteHeaders(java.util.Map<String, String> value) { remoteHeaders = value; }
+        public boolean isLoginGateDetection() { return loginGateDetection; }
+        public void setLoginGateDetection(boolean value) { loginGateDetection = value; }
+        public List<String> getLoginPathPatterns() { return loginPathPatterns; }
+        public void setLoginPathPatterns(List<String> value) { loginPathPatterns = value; }
+        public String getSsoLoginUrl() { return ssoLoginUrl; }
+        public void setSsoLoginUrl(String value) { ssoLoginUrl = value; }
     }
 
     // Getters and Setters

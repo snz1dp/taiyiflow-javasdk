@@ -28,6 +28,9 @@ public final class BrowserSettings {
     private final Set<String> allowedCidrs;
     private final String remoteEndpoint;
     private final Map<String, String> remoteHeaders;
+    private final boolean loginGateDetection;
+    private final List<String> loginPathPatterns;
+    private final String ssoLoginUrl;
 
     private BrowserSettings(Builder builder) {
         this.mode = builder.mode;
@@ -43,6 +46,9 @@ public final class BrowserSettings {
         this.allowedCidrs = Set.copyOf(builder.allowedCidrs);
         this.remoteEndpoint = builder.remoteEndpoint;
         this.remoteHeaders = Map.copyOf(builder.remoteHeaders);
+        this.loginGateDetection = builder.loginGateDetection;
+        this.loginPathPatterns = List.copyOf(builder.loginPathPatterns);
+        this.ssoLoginUrl = builder.ssoLoginUrl;
         if (actionTimeout.isZero() || actionTimeout.isNegative() || actionTimeout.compareTo(Duration.ofMinutes(2)) > 0) {
             throw new IllegalArgumentException("Browser action timeout must be between 1ms and 2 minutes");
         }
@@ -79,6 +85,9 @@ public final class BrowserSettings {
     public Set<String> getAllowedCidrs() { return allowedCidrs; }
     String remoteEndpoint() { return remoteEndpoint; }
     Map<String, String> remoteHeaders() { return remoteHeaders; }
+    public boolean isLoginGateDetection() { return loginGateDetection; }
+    public List<String> getLoginPathPatterns() { return loginPathPatterns; }
+    public String getSsoLoginUrl() { return ssoLoginUrl; }
 
     public String redactedRemoteHost() {
         if (remoteEndpoint == null) return "";
@@ -113,6 +122,11 @@ public final class BrowserSettings {
         private final Set<String> allowedCidrs = new LinkedHashSet<>();
         private String remoteEndpoint;
         private final Map<String, String> remoteHeaders = new LinkedHashMap<>();
+        // AT-B (AT-D7): login-gate probe defaults on with the browser runtime; declared
+        // patterns disable the fallback heuristics (Electron /login-records false-positive fix).
+        private boolean loginGateDetection = true;
+        private final List<String> loginPathPatterns = new ArrayList<>();
+        private String ssoLoginUrl;
 
         public Builder mode(Mode value) {
             this.mode = java.util.Objects.requireNonNull(value);
@@ -174,6 +188,36 @@ public final class BrowserSettings {
 
         public Builder remoteHeaderSecret(String header, String name, SecretProvider provider) {
             return remoteHeader(header, provider.resolve(name));
+        }
+
+        /** AT-B (AT-D7): toggle the read-only login-gate probe on navigate/tabs_create/click. */
+        public Builder loginGateDetection(boolean value) {
+            this.loginGateDetection = value;
+            return this;
+        }
+
+        /**
+         * AT-B (AT-D7): declared login path fragments (matched against pathname+hash).
+         * Declaring any pattern disables the fallback heuristics — mirrors Electron
+         * auth.loginPathPatterns (prevents false positives like /login-records).
+         */
+        public Builder loginPathPatterns(List<String> values) {
+            this.loginPathPatterns.clear();
+            if (values != null) {
+                values.stream().filter(value -> value != null && !value.isBlank())
+                        .forEach(this.loginPathPatterns::add);
+            }
+            return this;
+        }
+
+        /**
+         * AT-B (AT-D7): explicit SSO login URL (full URL or server-relative path).
+         * When unset the runtime lazily reads /config xeai_sso_login_url; if that is
+         * unavailable only the fallback heuristics apply.
+         */
+        public Builder ssoLoginUrl(String value) {
+            this.ssoLoginUrl = value == null || value.isBlank() ? null : value.trim();
+            return this;
         }
 
         public BrowserSettings build() {

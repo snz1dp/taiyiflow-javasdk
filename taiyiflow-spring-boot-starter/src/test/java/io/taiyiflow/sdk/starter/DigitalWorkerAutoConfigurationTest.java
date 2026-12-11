@@ -249,6 +249,42 @@ class DigitalWorkerAutoConfigurationTest {
     }
 
     @Test
+    void requestUserActionPropertyPropagatesToWorker(@TempDir Path workspace) {
+        // AT-A (AT-D6): explicit opt-in reaches the worker builder.
+        runner(workspace)
+                .withPropertyValues("taiyiflow.worker.request-user-action=true")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals(true, field(context.getBean(DigitalWorker.class), "requestUserActionEnabled"));
+                });
+        // Counter-proof: default stays off.
+        runner(workspace)
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals(false, field(context.getBean(DigitalWorker.class), "requestUserActionEnabled"));
+                });
+    }
+
+    @Test
+    void requestUserActionOnPrimaryCliStartsFine(@TempDir Path workspace) {
+        // AT-D6: unlike schedule tools, no collaboration route is required.
+        runner(workspace)
+                .withPropertyValues(
+                        "taiyiflow.worker.request-user-action=true",
+                        "taiyiflow.worker.role=PRIMARY_CLI")
+                .withBean(WorkerAuth.class, () -> WorkerAuth.apiKey("api-key"))
+                .withBean(WorkerIdentityValidator.class, () -> (identity, role, abilities) -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertEquals(true, field(context.getBean(DigitalWorker.class), "requestUserActionEnabled"));
+                });
+    }
+
+    @Test
     void scheduleToolsOnPrimaryCliFailsContextStartup(@TempDir Path workspace) {
         runner(workspace)
                 .withPropertyValues(

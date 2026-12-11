@@ -78,6 +78,29 @@ public final class ServiceConfig {
     }
 
     /**
+     * AT-B (decision AT-D7): SSO redirect login URL from /config
+     * ({@code xeai_sso_login_url}); may be a full http(s) URL or a server-relative
+     * path. Null when absent/blank — the browser login-gate probe then falls back
+     * to the pathname heuristics only.
+     */
+    public String xeaiSsoLoginUrl() {
+        String value = text("xeai_sso_login_url");
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * AT-A (decision AT-D2): server suspend/resume capability flag
+     * ({@code feature_flags.support_suspend}, backend FeatureFlags default false).
+     * Missing/invalid values conservatively report false so request_user_action
+     * degrades instead of leaving a frozen session the platform cannot resume.
+     */
+    public boolean supportSuspend() {
+        JsonNode flags = raw.get("feature_flags");
+        return flags != null && flags.path("support_suspend").isBoolean()
+                && flags.path("support_suspend").booleanValue();
+    }
+
+    /**
      * Server license summary from /config ({@code start_time/end_time/user_limit/user_count/
      * terminal_limit/expired/licensed}); display and pre-warning only. Expiry is enforced at the
      * run/chat entries with HTTP 403, not here. Null when the server omits the license object.

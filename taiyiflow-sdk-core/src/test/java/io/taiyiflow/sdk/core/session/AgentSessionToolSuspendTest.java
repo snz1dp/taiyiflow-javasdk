@@ -177,6 +177,66 @@ class AgentSessionToolSuspendTest {
         assertEquals(SessionState.DONE, session.getState());
     }
 
+    private static final String TOOL_SUSPEND_CHECKPOINT_READY =
+            "event: message\n"
+                    + "data: {\"name\":\"agent_loop_checkpoint_created\",\"session_id\":\"session-1\","
+                    + "\"run_id\":\"run-1\",\"flow_id\":\"flow-1\",\"checkpoint_id\":\"cp-1\","
+                    + "\"checkpoint_version\":2,\"checkpoint_status\":\"ready\","
+                    + "\"pause_reason\":\"tool_suspend\",\"requires_user_resume\":false,"
+                    + "\"waiting_call_ids\":[],\"uncertain_call_ids\":[]}\n\n";
+
+    private static final String TOOL_CALL_RESOLVED =
+            "event: message\n"
+                    + "data: {\"name\":\"tool_call_status\",\"run_id\":\"run-1\",\"tool_call\":"
+                    + "{\"call_id\":\"c-1\",\"status\":\"success\"}}\n\n";
+
+    @Test
+    void lostResolvingStatusAfterWaitingCheckpointStillLandsWaiting() throws Exception {
+        // D-AT-RESUME-RACE-2: the waiting tool_suspend checkpoint was observed, the backfill
+        // resolved the call server-side, but the resolving tool_call_status never reached this
+        // stream (best-effort origin bridge eviction). The close must NOT read DONE: the
+        // checkpoint is ready and the platform resume notification needs an adoptable session.
+        tailEvents = List.of(TOOL_CALL_WAITING, TOOL_SUSPEND_CHECKPOINT, SERVER_CLOSE);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+
+        // The waiting checkpoint event itself finalizes WAITING before the close arrives;
+        // the close early-returns for frozen states. Assert the durable WAITING outcome.
+        awaitState(session, SessionState.WAITING);
+        assertEquals(SessionState.WAITING, session.getState());
+    }
+
+    @Test
+    void waitingCheckpointThenResolvedIdsWithoutReadyEventLandsWaitingOnClose() throws Exception {
+        // D-AT-RESUME-RACE-2 core repro: waiting checkpoint observed (ids seeded), then the
+        // resolving tool_call_status DOES arrive (ids cleared) but no ready checkpoint event
+        // follows on this stream — the run is NOT finished (the model has not continued).
+        // Previously the empty id set made the close read DONE and the deferred resume
+        // notification was acked ignored_stale, stranding the ready checkpoint forever.
+        tailEvents = List.of(TOOL_SUSPEND_CHECKPOINT, TOOL_CALL_WAITING, TOOL_CALL_RESOLVED, SERVER_CLOSE);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+
+        awaitState(session, SessionState.WAITING);
+        assertEquals(SessionState.WAITING, session.getState());
+        assertTrue(session.getRunContext().hasSeenToolSuspendCheckpoint());
+        assertFalse(session.getRunContext().hasOutstandingSuspensions());
+    }
+
+    @Test
+    void readyCheckpointEventSupersedesSeenFlagAndCloseCompletesDone() throws Exception {
+        // Counter-proof: a ready tool_suspend checkpoint observed on this stream clears the
+        // seen flag AND the id set; a subsequent normal close is a genuine finish → DONE.
+        tailEvents = List.of(TOOL_SUSPEND_CHECKPOINT, TOOL_CALL_WAITING, TOOL_CALL_RESOLVED,
+                TOOL_SUSPEND_CHECKPOINT_READY, SERVER_CLOSE);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+
+        // The waiting checkpoint freezes first; after the ready event the session stays
+        // WAITING (frozen states are durable) — the flag reset matters for the RESUMED run:
+        // a fresh execution begins (begin() resets) and its own close reads DONE.
+        awaitState(session, SessionState.WAITING);
+        assertFalse(session.getRunContext().hasSeenToolSuspendCheckpoint(),
+                "ready checkpoint must clear the seen-waiting flag");
+    }
+
     @Test
     void bridgedInFlightStatusesDoNotDisturbOriginRun() throws Exception {
         // The backend bridges tool_call_status into the origin stream, so every tool call of

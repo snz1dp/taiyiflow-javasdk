@@ -33,7 +33,11 @@ public class TaiyiFlowBrowserAutoConfiguration {
                 .executeJsEnabled(browser.isExecuteJsEnabled())
                 .allowedHosts(browser.getAllowedHosts())
                 .allowedCidrs(browser.getAllowedCidrs())
-                .remoteEndpoint(browser.getRemoteEndpoint());
+                .remoteEndpoint(browser.getRemoteEndpoint())
+                // AT-B (AT-D7): read-only login-gate probe settings.
+                .loginGateDetection(browser.isLoginGateDetection())
+                .loginPathPatterns(browser.getLoginPathPatterns())
+                .ssoLoginUrl(browser.getSsoLoginUrl());
         if (browser.getExecutablePath() != null) settings.executablePath(Path.of(browser.getExecutablePath()));
         browser.getRemoteHeaders().forEach(settings::remoteHeader);
         return BrowserToolProvider.register(agent.getPluginManager(), agent.getRestClient(), settings.build());

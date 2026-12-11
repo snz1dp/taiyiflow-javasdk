@@ -30,6 +30,8 @@ public final class SuspendMetadata {
     public static final String DEADLINE_KEY = "deadline";
     public static final String APPROVAL_KEY = "approval";
     public static final String NOTIFY_KEY = "notify";
+    /** AT-A: attention request descriptor inside result (backend tool_results.py:867-873). */
+    public static final String ATTENTION_KEY = "attention";
 
     public static final int MAX_CORRELATION_ID_LENGTH = 128;
     public static final int MAX_SUSPEND_APPROVERS = 64;
@@ -166,6 +168,30 @@ public final class SuspendMetadata {
         return this;
     }
 
+    /**
+     * AT-A (decision AT-D3/D5): typed attention request descriptor for request_user_action.
+     * Mirrors Electron buildRequestUserActionSuspend: {@code attention={kind, url?}} inside
+     * result; the backend attaches it to the approval notification payload. kind is required
+     * (e.g. "login"); url is optional and kept in full (the user needs to open the exact page,
+     * query may carry the login redirect target). Null kind removes the key.
+     */
+    public SuspendMetadata attention(String kind, String url) {
+        if (kind == null) {
+            result.remove(ATTENTION_KEY);
+            return this;
+        }
+        String trimmedKind = kind.strip();
+        if (trimmedKind.isEmpty()) {
+            throw new IllegalArgumentException("attention kind must not be blank");
+        }
+        ObjectNode attention = result.putObject(ATTENTION_KEY);
+        attention.put("kind", trimmedKind);
+        if (url != null && !url.isBlank()) {
+            attention.put("url", url.strip());
+        }
+        return this;
+    }
+
     /** Arbitrary business summary fields; metadata keys are reserved for the typed setters. */
     public SuspendMetadata put(String key, JsonNode value) {
         if (isMetadataKey(key)) {
@@ -182,7 +208,8 @@ public final class SuspendMetadata {
     private static boolean isMetadataKey(String key) {
         return CORRELATION_ID_KEY.equals(key) || RESULT_TOKEN_KEY.equals(key)
                 || APPROVERS_KEY.equals(key) || APPROVAL_KEY.equals(key)
-                || NOTIFY_KEY.equals(key) || DEADLINE_KEY.equals(key);
+                || NOTIFY_KEY.equals(key) || DEADLINE_KEY.equals(key)
+                || ATTENTION_KEY.equals(key);
     }
 
     /** The result object to place into {@link ToolSuspendPayload#setResult(JsonNode)}. */

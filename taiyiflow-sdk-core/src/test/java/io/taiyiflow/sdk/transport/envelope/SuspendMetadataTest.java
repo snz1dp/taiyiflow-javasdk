@@ -156,6 +156,50 @@ class SuspendMetadataTest {
         assertEquals("2026-12-02T00:00:00Z", payload.getDeadline());
     }
 
+    // ---- AT-A: typed attention descriptor (mirrors Electron buildRequestUserActionSuspend) ----
+
+    @Test
+    void attentionBuildsKindAndOptionalUrlInsideResult() {
+        JsonNode result = SuspendMetadata.create()
+                .attention("login", "https://portal.example/login?redirect=%2Fhome")
+                .build();
+        assertEquals("login", result.get("attention").get("kind").asText());
+        assertEquals("https://portal.example/login?redirect=%2Fhome",
+                result.get("attention").get("url").asText());
+
+        // url omitted when null/blank (Electron: only set when non-empty).
+        JsonNode noUrl = SuspendMetadata.create().attention("login", null).build();
+        assertEquals("login", noUrl.get("attention").get("kind").asText());
+        assertFalse(noUrl.get("attention").has("url"));
+        assertFalse(SuspendMetadata.create().attention("login", "  ").build()
+                .get("attention").has("url"));
+    }
+
+    @Test
+    void attentionKindRequiredAndNullRemovesKey() {
+        assertThrows(IllegalArgumentException.class,
+                () -> SuspendMetadata.create().attention("  ", null));
+        SuspendMetadata metadata = SuspendMetadata.create().attention("login", null);
+        metadata.attention(null, null);
+        assertFalse(metadata.build().has("attention"));
+    }
+
+    @Test
+    void attentionIsReservedAgainstGenericPut() {
+        // Counter-proof: the generic business-key setter must not overwrite attention.
+        assertThrows(IllegalArgumentException.class,
+                () -> SuspendMetadata.create().put("attention", "x"));
+    }
+
+    @Test
+    void attentionToStringStaysRedacted() {
+        SuspendMetadata metadata = SuspendMetadata.create()
+                .attention("login", "https://portal.example/login?token=secret-query");
+        String text = metadata.toString();
+        assertFalse(text.contains("secret-query"));
+        assertTrue(text.contains("attention"));
+    }
+
     @Test
     void nullSettersRemoveKeys() {
         SuspendMetadata metadata = SuspendMetadata.create()

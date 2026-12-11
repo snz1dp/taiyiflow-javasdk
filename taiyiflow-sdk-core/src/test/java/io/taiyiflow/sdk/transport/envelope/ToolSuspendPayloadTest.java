@@ -120,6 +120,28 @@ class ToolSuspendPayloadTest {
     }
 
     @Test
+    void attentionInsideResultRoundTripsWithoutChangingTheThreeKeyContract() throws Exception {
+        // AT-A protocol lock: attention is a business key inside result; the backend
+        // extra="forbid" contract (result/response/deadline only) stays untouched.
+        ToolSuspendPayload payload = SuspendMetadata.create()
+                .attention("login", "https://portal.example/login?redirect=%2Fhome")
+                .toPayload("登录某某平台\n需要用户本人完成登录",
+                        OffsetDateTime.of(2026, 12, 11, 12, 0, 0, 0, ZoneOffset.UTC));
+
+        JsonNode json = mapper.readTree(mapper.writeValueAsString(payload));
+        assertEquals(3, json.size());
+        assertEquals("login", json.get("result").get("attention").get("kind").asText());
+        assertEquals("https://portal.example/login?redirect=%2Fhome",
+                json.get("result").get("attention").get("url").asText());
+        assertEquals("登录某某平台\n需要用户本人完成登录", json.get("response").asText());
+        assertEquals("2026-12-11T12:00:00Z", json.get("deadline").asText());
+
+        ToolSuspendPayload parsed = mapper.readValue(mapper.writeValueAsString(payload),
+                ToolSuspendPayload.class);
+        assertEquals("login", parsed.getResult().get("attention").get("kind").asText());
+    }
+
+    @Test
     void nonSuspendResultToStringUnchanged() {
         ToolResult result = ToolResult.error("call-2", "denied");
         assertNull(result.getSuspend());

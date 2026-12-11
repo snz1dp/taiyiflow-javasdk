@@ -203,6 +203,14 @@ BuiltinPlugins.registerTodo(agent.getPluginManager());
 - `ask_user`：通过业务实现的 `UserInteractionHandler` 发起结构化问题，支持选项、多选、图片、超时和取消；未注入 handler 时记录 WARN 且不注册，不属于开箱能力。examples 的 `ConsoleUserInteractionHandler` 提供控制台参考实现，生产使用方可替换为回调自有可信交互通道。
 - `todo_write`：整体替换当前会话的瞬态 TODO 列表，最多 100 项；仅存进程内存，真实 `SessionHook.onClose` 或 agent shutdown 时清理，不作为平台长期任务历史。
 
+### request_user_action（AT-A，介入申请）
+
+```java
+BuiltinPlugins.registerRequestUserAction(agent.getPluginManager(), agent::getSupportSuspend);
+```
+
+请用户本人完成登录/授权/扫码等只有本人能做的事：工具声明挂起（`ToolResult.suspend` + `SuspendMetadata.attention("login", url)`），完全复用 TS 挂起链路——平台冻结、审批通知发往人的桌面助理、人工回执后恢复执行；SDK 不填写、不猜测账号密码验证码，也不自动重试。参数：`title`（≤40 字必填）、`reason`（必填）、`url`（可选，http/https）、`timeout_seconds`（1–86400，缺省 1800）。执行时按 `/config feature_flags.support_suspend` 门控：未开启（或 config 未解析）返回降级文案错误、零挂起（保守降级，镜像 Electron）。DigitalWorker 侧**显式 opt-in 默认关**：Builder `enableRequestUserAction()`、worker.yml `tools.request-user-action.enabled: true` 或 starter `taiyiflow.worker.request-user-action=true`；任何 worker 角色（含 PRIMARY_CLI）均可启用，不需要协同路由。介入事项形态边界见[数字人运行时](digital-worker.md)。
+
 ## 平台定时工具：ScheduleTools
 
 ```java
@@ -256,6 +264,18 @@ BrowserRuntime browser = BrowserToolProvider.register(
 HEADLESS 使用 Playwright Chromium；REMOTE_CDP 连接指定端点，不枚举或接管已有用户标签，也不关闭外部浏览器。所有页面操作在单一驱动线程串行执行，会话只访问自己创建的标签。导航和网络访问受 `allowedHosts/allowedCidrs` 约束；远程 endpoint、header 和 query token 在日志与异常中脱敏。截图写入会话 workspace，`understand=true` 时复用平台图片理解，理解失败仍保留截图路径。
 
 崩溃、断连、超时或取消后，不自动重放 click/type/navigate/upload/JS 等有副作用操作。完整配置见 [Spring Boot 集成](spring-boot.md)、[构建与容器部署](deployment.md)及两个浏览器示例。
+
+**登录/授权页只读探测（AT-B，镜像 Electron detectLoginGate）**：`navigate`/`tabs_create`/`click` 三个工具成功返回前只读检查当前页面 URL，命中登录门时在返回文本末尾追加系统提示（引导模型调用 `request_user_action` 请用户本人登录，不自动挂起、不触发恢复动作，不填写或猜测账号密码）。判定顺序镜像 Electron：①URL 携带一次性 `ticket` 参数 → 跳过（SSO 登录流程本身，恒生效）；②声明 `loginPathPatterns`（pathname+hash 片段匹配）→ 命中即登录门，且**关闭兜底启发式**（防 `/login-records` 业务路径误伤）；③SSO 登录 URL 同 origin+pathname → 登录门（`ssoLoginUrl` 显式配置优先，服务器相对路径按 REST 基址解析；缺省惰性读 `/config xeai_sso_login_url`，失败 30s 负缓存）；④兜底启发式：pathname 小写含 `/login`、`/signin`、`/logout`。探测异常一律按未命中吞掉，不影响工具主结果；读取类工具不探测。配置面（`BrowserSettings.Builder`）：
+
+```java
+BrowserSettings.builder().mode(BrowserSettings.Mode.HEADLESS)
+    .loginGateDetection(true)                    // 默认 true，随 browser 启用即生效；可显式关闭
+    .loginPathPatterns(List.of("/sso/auth"))     // 可选；声明后关闭兜底启发式
+    .ssoLoginUrl("https://sso.example.com/login") // 可选；缺省尝试 /config xeai_sso_login_url
+    .build();
+```
+
+Electron 插件面板专属的 session-expired 错误页与 loginDom DOM 探测不跟随（Java 无插件面板配置面，决策 AT-D7）。
 
 ## WorkspaceAudit（工作区审计）
 

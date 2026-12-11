@@ -320,6 +320,22 @@ class WorkerConfigLoaderTest {
     }
 
     @Test
+    void requestUserActionBindsFromYamlWithConservativeDefault(@TempDir Path directory) throws Exception {
+        // AT-A (AT-D6): omitted tools.request-user-action keeps the interaction tool off.
+        Path omitted = directory.resolve("omitted-rua.yml");
+        Files.writeString(omitted, "base-url: http://localhost:8080\n");
+        assertFalse(new WorkerConfigLoader().load(omitted).tools().requestUserAction().enabled());
+
+        Path configured = directory.resolve("configured-rua.yml");
+        Files.writeString(configured, """
+                tools:
+                  request-user-action:
+                    enabled: true
+                """);
+        assertTrue(new WorkerConfigLoader().load(configured).tools().requestUserAction().enabled());
+    }
+
+    @Test
     void principalCredentialSecretAndPrincipalIdBindFromYaml(@TempDir Path directory) throws Exception {
         Path configured = directory.resolve("configured.yml");
         Files.writeString(configured, """
@@ -420,6 +436,36 @@ class WorkerConfigLoaderTest {
                 () -> new WorkerConfigLoader().load(inline));
         assertTrue(error.getMessage().contains("token"));
         assertFalse(error.getMessage().contains("inline-api-key-value"));
+    }
+
+    @Test
+    void browserLoginGateSettingsLoadWithDefaultsUnset(@TempDir Path directory) throws Exception {
+        // AT-B（AT-D7）：缺省不注入（null → BrowserSettings 默认 loginGateDetection=true）；显式配置逐项透传。
+        Path defaults = directory.resolve("defaults.yml");
+        Files.writeString(defaults, """
+                tools:
+                  browser:
+                    mode: HEADLESS
+                """);
+        WorkerConfig unset = new WorkerConfigLoader().load(defaults);
+        assertNull(unset.tools().browser().loginGateDetection());
+        assertNull(unset.tools().browser().loginPathPatterns());
+        assertNull(unset.tools().browser().ssoLoginUrl());
+
+        Path configured = directory.resolve("login-gate.yml");
+        Files.writeString(configured, """
+                tools:
+                  browser:
+                    mode: HEADLESS
+                    login-gate-detection: false
+                    login-path-patterns:
+                      - /sso/auth
+                    sso-login-url: https://sso.example.com/login
+                """);
+        WorkerConfig loaded = new WorkerConfigLoader().load(configured);
+        assertEquals(Boolean.FALSE, loaded.tools().browser().loginGateDetection());
+        assertEquals(java.util.List.of("/sso/auth"), loaded.tools().browser().loginPathPatterns());
+        assertEquals("https://sso.example.com/login", loaded.tools().browser().ssoLoginUrl());
     }
 
     @Test

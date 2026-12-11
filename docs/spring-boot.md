@@ -106,6 +106,9 @@ taiyiflow:
     # remote-endpoint: ${TAIYIFLOW_CDP_ENDPOINT}
     # remote-headers:
     #   Authorization: ${TAIYIFLOW_CDP_AUTHORIZATION}
+    login-gate-detection: true           # AT-B：navigate/tabs_create/click 后只读登录页探测，命中追加系统提示引导 request_user_action
+    login-path-patterns: []              # 可选；声明登录路径片段，声明后关闭兜底启发式（防 /login-records 误伤）
+    # sso-login-url: https://sso.example.com/login  # 可选；缺省惰性读 /config xeai_sso_login_url
 ```
 
 `request` 只作用于新执行（start）首帧，attach/resume 不重发这些选项；retry/repeat 与执行丢失自动重启复用上一次执行的请求快照。`instructions.directories` 仅扫描显式目录内的 `CLAUDE.md`、`AGENTS.md`、`.github/copilot-instructions.md` 及对应 `.local.md` 变体（project 优先级 20、local 25），单文件 ≤256KB、总量 ≤1MB，超限跳过/截断；路径按配置目录相对披露，首帧不含本机绝对路径。`knowledge-scopes`/`knowledge-docs` 支持三层入口：`RequestDefaults.builder()`、worker.yml `request.knowledge-scopes/knowledge-docs` 与 starter `taiyiflow.request.knowledge-*`。`output_language` 在服务端无消费点，SDK 不设字段（如需透传可走 tweaks）。
@@ -189,6 +192,7 @@ taiyiflow:
     builtin-tools: false           # Shell/File/Search 默认不注册
     allowed-shell-commands: []     # builtin-tools=true 时仍需精确白名单
     schedule-tools: false          # S-7（D1）：平台定时工具显式 opt-in；启用即盖受信协同路由（S-4）；PRIMARY_CLI 启用启动即拒绝
+    request-user-action: false     # AT-A（AT-D6）：介入申请工具显式 opt-in；执行按 support_suspend 门控降级；任何角色可启用
     # shell-command-timeout: 30s   # 内置 shell 命令超时；缺省用插件默认 30s
     # subtask-max-tasks: 16        # run_subtask 本地单批上限
     # subtask-max-parallelism: 4   # 本地上限；服务端 max_parallelism_subtask 只收紧（0 禁用 run_subtask 供应）

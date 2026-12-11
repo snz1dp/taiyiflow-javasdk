@@ -222,7 +222,9 @@ public class PrincipalClient {
      * ({@code id} is the collaboration taskId). Error semantics (backend detail passed through
      * via {@link RestClient.RestException#getDetail()}, never invented):
      * 409 = idempotency conflict (same key, different canonical payload);
-     * 403 = dispatch admission denied (assistant owner-only / cross-account approval);
+     * 403 = dispatch admission denied (contact-list denied / cross-account approval pending;
+     *       backend 40b1ad32e1 replaced the former assistant owner-only hard rule with
+     *       allow_from/deny_from admission plus mandatory target-side human approval);
      * 400 = invalid target, never-connected principal, offline target under fail_if_offline,
      *       or invalid flow.
      */

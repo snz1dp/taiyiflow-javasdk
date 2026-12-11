@@ -599,6 +599,17 @@ public class TaiyiAgent {
         return config != null ? config.agentAutoLoopMaxRounds() : null;
     }
 
+    /**
+     * AT-A (decision AT-D2): whether the platform supports tool suspend/resume
+     * ({@code /config feature_flags.support_suspend}). Reuses the cached serverConfig()
+     * (with its 30s negative cache); an unresolved/unavailable config conservatively
+     * reports false so request_user_action degrades instead of suspending.
+     */
+    public boolean getSupportSuspend() {
+        ServiceConfig config = serverConfig();
+        return config != null && config.supportSuspend();
+    }
+
     private ServiceConfig serverConfig() {
         if (serverConfigResolved) {
             return serverConfig;

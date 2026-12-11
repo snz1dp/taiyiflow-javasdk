@@ -219,6 +219,51 @@ class DigitalWorkerMainTest {
     }
 
     @Test
+    void requestUserActionFlagPropagatesToWorker(@TempDir Path workspace) throws Exception {
+        WorkerConfig base = config(workspace, TestValidator.class.getName());
+        WorkerConfig.Tools tools = new WorkerConfig.Tools(false, List.of(), false, null, null,
+                null, null, null, new WorkerConfig.RequestUserAction(true));
+        WorkerConfig configured = new WorkerConfig(
+                base.baseUrl(), base.auth(), base.identity(), base.workspace(), base.clientId(),
+                base.deviceId(), base.recoveryPolicy(), base.permissionPolicy(), base.approval(),
+                base.execution(), base.extensions(), base.stateDir(), base.outbox(), tools, base.request());
+        DigitalWorker worker = DigitalWorkerMain.build(configured, name -> "secret-value");
+        try {
+            assertEquals(true, field(worker, "requestUserActionEnabled"));
+        } finally {
+            worker.stop();
+        }
+
+        // Counter-proof: omitted tools.request-user-action keeps the conservative default (off).
+        DigitalWorker defaults = DigitalWorkerMain.build(base, name -> "secret-value");
+        try {
+            assertEquals(false, field(defaults, "requestUserActionEnabled"));
+        } finally {
+            defaults.stop();
+        }
+    }
+
+    @Test
+    void requestUserActionOnPrimaryCliBuildsFine(@TempDir Path workspace) throws Exception {
+        // AT-D6: unlike schedule tools, request_user_action needs no collaboration route.
+        WorkerConfig base = config(workspace, TestValidator.class.getName());
+        WorkerConfig.Identity primary = new WorkerConfig.Identity(
+                "worker-1", "Test Worker", WorkerRole.PRIMARY_CLI, List.of("shell"));
+        WorkerConfig.Tools tools = new WorkerConfig.Tools(false, List.of(), false, null, null,
+                null, null, null, new WorkerConfig.RequestUserAction(true));
+        WorkerConfig configured = new WorkerConfig(
+                base.baseUrl(), base.auth(), primary, base.workspace(), base.clientId(),
+                base.deviceId(), base.recoveryPolicy(), base.permissionPolicy(), base.approval(),
+                base.execution(), base.extensions(), base.stateDir(), base.outbox(), tools, base.request());
+        DigitalWorker worker = DigitalWorkerMain.build(configured, name -> "secret-value");
+        try {
+            assertEquals(true, field(worker, "requestUserActionEnabled"));
+        } finally {
+            worker.stop();
+        }
+    }
+
+    @Test
     void scheduleToolsOnPrimaryCliFailsFastFromConfig(@TempDir Path workspace) {
         WorkerConfig base = config(workspace, TestValidator.class.getName());
         WorkerConfig.Identity primary = new WorkerConfig.Identity(

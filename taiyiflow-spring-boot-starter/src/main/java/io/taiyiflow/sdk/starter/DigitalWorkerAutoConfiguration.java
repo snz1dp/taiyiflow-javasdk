@@ -81,6 +81,10 @@ public class DigitalWorkerAutoConfiguration {
         if (properties.isScheduleTools()) {
             builder.enableScheduleTools();
         }
+        // AT-A (AT-D6): opt-in request_user_action; execution-time support_suspend gate.
+        if (properties.isRequestUserAction()) {
+            builder.enableRequestUserAction();
+        }
         if (properties.getShellCommandTimeout() != null) {
             builder.shellCommandTimeout(properties.getShellCommandTimeout());
         }

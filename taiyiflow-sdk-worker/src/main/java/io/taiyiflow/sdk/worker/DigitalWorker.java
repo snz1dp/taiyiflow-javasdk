@@ -64,6 +64,8 @@ public final class DigitalWorker {
     // plugin itself. When enabled, every flow agent gets ScheduleTools stamped with the
     // worker's trusted collaboration route (S-4) — never the platform desktop default.
     private final boolean scheduleToolsEnabled;
+    // AT-A (AT-D6): opt-in request_user_action; default off, any worker role may enable it.
+    private final boolean requestUserActionEnabled;
     private final List<String> allowedShellCommands;
     private final io.taiyiflow.sdk.core.skill.SkillSupplier skillSupplier;
     private final io.taiyiflow.sdk.plugins.skill.SkillManager skillManager;
@@ -143,6 +145,7 @@ public final class DigitalWorker {
         this.workspace = builder.workspace;
         this.builtinToolsEnabled = builder.builtinToolsEnabled;
         this.scheduleToolsEnabled = builder.scheduleToolsEnabled;
+        this.requestUserActionEnabled = builder.requestUserActionEnabled;
         this.allowedShellCommands = List.copyOf(builder.allowedShellCommands);
         this.skillSupplier = builder.skillSupplier;
         this.skillManager = builder.skillManager;
@@ -860,6 +863,11 @@ public final class DigitalWorker {
             BuiltinPlugins.registerSchedules(agent.getPluginManager(), agent.getRestClient(),
                     io.taiyiflow.sdk.plugins.schedule.ScheduleRoute.worker(clientId, deviceId));
         }
+        if (requestUserActionEnabled) {
+            // AT-A (AT-D2): execution-time gate against the cached /config suspend flag;
+            // an unresolved config conservatively degrades instead of suspending.
+            BuiltinPlugins.registerRequestUserAction(agent.getPluginManager(), agent::getSupportSuspend);
+        }
         if (skillSupplier != null && skillManager != null) {
             BuiltinPlugins.registerSkills(agent.getPluginManager(), skillSupplier, skillManager, defaultSkillNames);
         }
@@ -1023,6 +1031,7 @@ public final class DigitalWorker {
         private Path workspace;
         private boolean builtinToolsEnabled;
         private boolean scheduleToolsEnabled;
+        private boolean requestUserActionEnabled;
         private List<String> allowedShellCommands = List.of();
         private Path stateDir;
         private ReportOutbox.Limits outboxLimits = ReportOutbox.Limits.DEFAULT;
@@ -1152,6 +1161,21 @@ public final class DigitalWorker {
          */
         public Builder enableScheduleTools() {
             this.scheduleToolsEnabled = true;
+            return this;
+        }
+
+        /**
+         * AT-A (decision AT-D6): opt-in request_user_action for every flow agent.
+         * Default off — an interaction tool that suspends the run awaiting a human
+         * receipt should not be exposed by unattended headless deployments unless
+         * explicitly enabled. Unlike schedule tools this does NOT require a
+         * collaboration route: any worker role (including PRIMARY_CLI) may enable it.
+         * Execution is gated on the platform suspend capability
+         * ({@code feature_flags.support_suspend}); unsupported platforms degrade with
+         * an explanatory tool error instead of suspending.
+         */
+        public Builder enableRequestUserAction() {
+            this.requestUserActionEnabled = true;
             return this;
         }
 

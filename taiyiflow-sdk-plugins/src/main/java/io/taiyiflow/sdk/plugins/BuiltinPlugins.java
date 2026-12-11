@@ -81,4 +81,14 @@ public final class BuiltinPlugins {
     public static void registerAskUser(PluginManager pm, UserInteractionHandler handler) {
         AskUserPlugin.register(pm, handler);
     }
+
+    /**
+     * AT-A (decision AT-D1/D2): opt-in request_user_action. The supplier is evaluated at
+     * execution time against the platform suspend capability (feature_flags.support_suspend);
+     * false/unavailable degrades with the Electron message instead of suspending.
+     */
+    public static void registerRequestUserAction(PluginManager pm,
+                                                 java.util.function.BooleanSupplier supportSuspend) {
+        io.taiyiflow.sdk.plugins.interaction.RequestUserActionPlugin.register(pm, supportSuspend);
+    }
 }

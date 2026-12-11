@@ -43,6 +43,11 @@ public class RestClient {
         this(baseUrl, () -> apiKey, timeout, credentialHeaders);
     }
 
+    /** The normalized base URL (no trailing slash); used to resolve server-relative config paths. */
+    public String getBaseUrl() {
+        return baseUrl;
+    }
+
     public RestClient(String baseUrl, Supplier<String> accessToken, Duration timeout,
                       Map<String, String> credentialHeaders) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;

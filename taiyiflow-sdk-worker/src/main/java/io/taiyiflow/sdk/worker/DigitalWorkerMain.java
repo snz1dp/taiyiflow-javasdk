@@ -146,6 +146,8 @@ public final class DigitalWorkerMain {
         // S-7 (D1): opt-in platform schedule tools; the worker stamps its trusted
         // collaboration route at registration (never the platform desktop default).
         if (tools.schedule().enabled()) builder.enableScheduleTools();
+        // AT-A (AT-D6): opt-in request_user_action; execution-time support_suspend gate.
+        if (tools.requestUserAction().enabled()) builder.enableRequestUserAction();
         if (tools.shell().commandTimeout() != null) builder.shellCommandTimeout(tools.shell().commandTimeout());
         if (tools.subtask().timeout() != null) builder.subtaskTimeout(tools.subtask().timeout());
         if (tools.subtask().maxParallelism() != null) builder.subtaskMaxParallelism(tools.subtask().maxParallelism());
@@ -195,6 +197,10 @@ public final class DigitalWorkerMain {
         if (config.remoteAuthorizationSecret() != null) {
             settings.remoteHeaderSecret("Authorization", config.remoteAuthorizationSecret(), secrets::get);
         }
+        // AT-B (AT-D7): read-only login-gate probe settings; defaults live in BrowserSettings.
+        if (config.loginGateDetection() != null) settings.loginGateDetection(config.loginGateDetection());
+        if (config.loginPathPatterns() != null) settings.loginPathPatterns(config.loginPathPatterns());
+        if (config.ssoLoginUrl() != null) settings.ssoLoginUrl(config.ssoLoginUrl());
         var browserSettings = settings.build();
         builder.agentCustomizer(agent -> io.taiyiflow.sdk.browser.BrowserToolProvider.register(
                 agent.getPluginManager(), agent.getRestClient(), browserSettings));

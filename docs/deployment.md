@@ -154,6 +154,8 @@ tools:
   allowed-shell-commands: []                  # builtin-tools=true 时仍需精确白名单
   # schedule:
   #   enabled: false                          # S-7（D1）：平台定时工具显式 opt-in；启用即盖受信协同路由（S-4）；PRIMARY_CLI 启用启动即拒绝
+  # request-user-action:
+  #   enabled: false                          # AT-A（AT-D6）：介入申请工具显式 opt-in；执行按 support_suspend 门控降级；任何角色可启用
   # shell:
   #   command-timeout: PT30S                  # 内置 shell 命令超时（插件默认 30s）
   # subtask:
@@ -186,6 +188,9 @@ tools:
     allowed-cidrs: []
     # remote-endpoint-secret: TAIYIFLOW_CDP_ENDPOINT       # Secret 名称，不是 URL
     # remote-authorization-secret: TAIYIFLOW_CDP_AUTHORIZATION
+    login-gate-detection: true                  # AT-B：navigate/tabs_create/click 后只读登录页探测，命中追加系统提示引导 request_user_action
+    login-path-patterns: []                     # 可选；声明登录路径片段（pathname+hash 匹配），声明后关闭兜底启发式（防 /login-records 误伤）
+    # sso-login-url: https://sso.example.com/login  # 可选；缺省惰性读 /config xeai_sso_login_url（服务器相对路径按 base-url 解析）
 extensions:
   identity-validator: your.platform.PlatformWorkerIdentityValidator  # 必填类名
   # worker-registrar: your.platform.PlatformWorkerRegistrar          # 可选

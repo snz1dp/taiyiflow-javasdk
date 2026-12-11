@@ -56,6 +56,12 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
     private final BrowserSettings settings;
     private final BrowserNetworkPolicy networkPolicy;
     private final ImageUnderstandingService imageUnderstanding;
+    private final RestClient restClient;
+    // AT-B (AT-D7): lazily resolved /config xeai_sso_login_url (absolute); null when
+    // unavailable — the probe then falls back to the pathname heuristics only.
+    private volatile String configSsoLoginUrl;
+    private volatile boolean configSsoLoginUrlResolved;
+    private volatile long configSsoLoginUrlRetryAfterNanos;
     private final ExecutorService driver = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "taiyiflow-browser-driver");
         thread.setDaemon(true);
@@ -71,6 +77,7 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
         this.settings = settings;
         this.networkPolicy = new BrowserNetworkPolicy(settings);
         this.imageUnderstanding = new ImageUnderstandingService(restClient);
+        this.restClient = restClient;
     }
 
     void register(PluginManager pluginManager) {
@@ -198,13 +205,13 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
         String url = text(arguments, "url", "about:blank");
         navigate(tab, url);
         if (booleanValue(arguments, "activate", true)) session.activeTab = tab.id;
-        return tabJson(tab, session.activeTab);
+        return withLoginGateHint(tab, tabJson(tab, session.activeTab));
     }
 
     private JsonNode navigate(ToolExecutionContext context, JsonNode arguments) {
         Tab tab = tab(context, arguments, true);
         navigate(tab, text(arguments, "url", ""));
-        return tabJson(tab, tab.session.activeTab);
+        return withLoginGateHint(tab, tabJson(tab, tab.session.activeTab));
     }
 
     private JsonNode setViewSize(ToolExecutionContext context, JsonNode arguments) {
@@ -256,7 +263,7 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
     private JsonNode click(ToolExecutionContext context, JsonNode arguments) {
         Tab tab = tab(context, arguments, false);
         locator(tab, arguments).click(new Locator.ClickOptions().setTimeout(timeoutMillis()));
-        return MAPPER.createObjectNode().put("clicked", true);
+        return withLoginGateHint(tab, MAPPER.createObjectNode().put("clicked", true));
     }
 
     private JsonNode type(ToolExecutionContext context, JsonNode arguments) {
@@ -663,6 +670,77 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
         if (session != null) session.valid = false;
     }
 
+    /**
+     * AT-B (decision AT-D7): read-only login-gate probe appended to navigate/tabs_create/click
+     * results only. Mirrors Electron withLoginGateHint — on a hit the serialized result is
+     * followed by the verbatim system hint (full URL preserved, decision AT-D5); probe failures
+     * are swallowed and never affect the primary tool result. No automatic suspend or recovery.
+     */
+    JsonNode withLoginGateHint(Tab tab, ObjectNode result) {
+        if (!settings.isLoginGateDetection()) {
+            return result;
+        }
+        try {
+            String url = tab.currentUrl();
+            if (!BrowserLoginGate.isLoginGate(url, settings.getLoginPathPatterns(), resolvedSsoLoginUrl())) {
+                return result;
+            }
+            String hint = "[系统提示] 当前页面（" + url + "）看起来是登录或授权页面，需要用户本人完成登录、授权或扫码。"
+                    + "请不要填写或猜测账号、密码、验证码；如果后续操作依赖登录状态，请调用 request_user_action 工具，"
+                    + "说明原因并附上该页面地址，等用户完成后再继续。";
+            return MAPPER.getNodeFactory().textNode(MAPPER.writeValueAsString(result) + "\n\n" + hint);
+        } catch (Exception ignored) {
+            // Read-only probe: any failure counts as no hit (Electron parity).
+            return result;
+        }
+    }
+
+    /**
+     * Explicit builder ssoLoginUrl wins (a server-relative value is resolved against the REST
+     * base URL); otherwise lazily read /config xeai_sso_login_url once, with a 30s negative
+     * cache mirroring TaiyiAgent.serverConfig(). Unavailable → null → heuristics only.
+     */
+    private String resolvedSsoLoginUrl() {
+        String configured = settings.getSsoLoginUrl();
+        if (configured != null) {
+            return absolutize(configured);
+        }
+        if (configSsoLoginUrlResolved) {
+            return configSsoLoginUrl;
+        }
+        synchronized (this) {
+            if (configSsoLoginUrlResolved) {
+                return configSsoLoginUrl;
+            }
+            long now = System.nanoTime();
+            if (now < configSsoLoginUrlRetryAfterNanos) {
+                return null;
+            }
+            try {
+                String value = new io.taiyiflow.sdk.transport.rest.ConfigClient(restClient)
+                        .getServiceConfig().xeaiSsoLoginUrl();
+                configSsoLoginUrl = value == null ? null : absolutize(value);
+                configSsoLoginUrlResolved = true;
+            } catch (Exception ignored) {
+                configSsoLoginUrlRetryAfterNanos = now + Duration.ofSeconds(30).toNanos();
+            }
+        }
+        return configSsoLoginUrl;
+    }
+
+    /** Resolve a server-relative login path against the REST base origin; absolute URLs pass through. */
+    private String absolutize(String value) {
+        try {
+            URI uri = URI.create(value);
+            if (uri.isAbsolute()) {
+                return value;
+            }
+            return URI.create(restClient.getBaseUrl()).resolve(value).toString();
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
+    }
+
     private ObjectNode tabJson(Tab tab, String active) {
         ObjectNode result = MAPPER.createObjectNode();
         result.put("tab_id", tab.id);
@@ -806,29 +884,34 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
         JsonNode execute() throws Exception;
     }
 
-    private static final class SessionPages {
+    static final class SessionPages {
         private final BrowserContext context;
         private final Map<String, Tab> tabs = new LinkedHashMap<>();
         private String activeTab;
         private volatile boolean valid = true;
 
-        private SessionPages(BrowserContext context) {
+        SessionPages(BrowserContext context) {
             this.context = context;
         }
     }
 
-    private static final class Tab {
-        private final SessionPages session;
-        private final String id;
-        private final Page page;
-        private final Map<String, ElementRef> refs = new LinkedHashMap<>();
-        private final Deque<ConsoleEntry> console = new ArrayDeque<>();
-        private boolean consoleOverflow;
+    static class Tab {
+        final SessionPages session;
+        final String id;
+        final Page page;
+        final Map<String, ElementRef> refs = new LinkedHashMap<>();
+        final Deque<ConsoleEntry> console = new ArrayDeque<>();
+        boolean consoleOverflow;
 
-        private Tab(SessionPages session, String id, Page page) {
+        Tab(SessionPages session, String id, Page page) {
             this.session = session;
             this.id = id;
             this.page = page;
+        }
+
+        /** Read-only URL accessor for the login-gate probe; overridable for handwritten test stubs. */
+        String currentUrl() {
+            return page.url();
         }
     }
 

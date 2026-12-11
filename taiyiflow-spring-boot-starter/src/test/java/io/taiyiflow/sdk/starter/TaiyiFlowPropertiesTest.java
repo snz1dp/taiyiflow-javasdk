@@ -60,6 +60,10 @@ class TaiyiFlowPropertiesTest {
             assertEquals(200, properties.getBrowser().getMaxConsoleMessages());
             assertEquals(1048576, properties.getBrowser().getMaxScreenshotBytes());
             assertFalse(properties.getBrowser().isExecuteJsEnabled());
+            // AT-B（AT-D7）：登录门探测默认开、patterns 空、ssoLoginUrl 未配置。
+            assertTrue(properties.getBrowser().isLoginGateDetection());
+            assertTrue(properties.getBrowser().getLoginPathPatterns().isEmpty());
+            assertNull(properties.getBrowser().getSsoLoginUrl());
             assertEquals("chat", properties.getRequest().getInputType());
             assertEquals("chat", properties.getRequest().getOutputType());
             assertEquals("AUTO", properties.getRequest().getImageGeneration());
@@ -111,6 +115,9 @@ class TaiyiFlowPropertiesTest {
                         "taiyiflow.browser.execute-js-enabled=true",
                         "taiyiflow.browser.allowed-hosts=example.com",
                         "taiyiflow.browser.remote-headers.x-test=secret",
+                        "taiyiflow.browser.login-gate-detection=false",
+                        "taiyiflow.browser.login-path-patterns=/sso/auth,/portal/signin",
+                        "taiyiflow.browser.sso-login-url=https://sso.example.com/login",
                         "taiyiflow.request.model=qwen-max",
                         "taiyiflow.request.auto-loop-enabled=true",
                         "taiyiflow.request.client-type=desktop",
@@ -156,6 +163,10 @@ class TaiyiFlowPropertiesTest {
                     assertEquals(Duration.ofSeconds(3), properties.getBrowser().getActionTimeout());
                     assertTrue(properties.getBrowser().isExecuteJsEnabled());
                     assertEquals("secret", properties.getBrowser().getRemoteHeaders().get("x-test"));
+                    assertFalse(properties.getBrowser().isLoginGateDetection());
+                    assertEquals(List.of("/sso/auth", "/portal/signin"),
+                            properties.getBrowser().getLoginPathPatterns());
+                    assertEquals("https://sso.example.com/login", properties.getBrowser().getSsoLoginUrl());
                     assertEquals("qwen-max", properties.getRequest().getModel());
                     assertTrue(properties.getRequest().isAutoLoopEnabled());
                     assertEquals("desktop", properties.getRequest().getClientType());

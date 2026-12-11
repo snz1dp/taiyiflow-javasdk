@@ -1211,6 +1211,20 @@ public class AgentSessionImpl implements AgentSession {
             finalizeToolSuspend();
             return;
         }
+        if (serverCloseReceived && runContext.hasSeenToolSuspendCheckpoint()) {
+            // D-AT-RESUME-RACE-2: the tool_suspend checkpoint was observed on THIS stream, but
+            // the backfill's resolving tool_call_status may never arrive before the terminal
+            // close (the backend bridge is best-effort: a full origin buffer evicts it, and a
+            // fast backfill can settle the checkpoint before the origin loop drains). The
+            // suspension set is then empty and the close would misread DONE — the deferred
+            // platform resume notification is acked ignored_stale and the ready checkpoint
+            // strands forever. A checkpoint seen waiting on this stream is a durable freeze
+            // fact: settle WAITING; the platform resume notification (or the worker's waiting
+            // reconciliation) owns the wake-up. A ready checkpoint observed on this stream
+            // cleared the flag in RunContext, so a genuinely finished run still settles DONE.
+            finalizeToolSuspend();
+            return;
+        }
         if (serverCloseReceived && runContext.isSnapshotResumable()) {
             // Attach to a network-frozen run: the run_snapshot proved run_status=ready with a
             // ready auto-resumable checkpoint, and the attach stream closes with run_finished=true
@@ -1991,7 +2005,8 @@ public class AgentSessionImpl implements AgentSession {
     private void settleAfterStreamClose() {
         if (serverCloseReceived && state.get() == SessionState.PAUSING) {
             finalizeUserPause();
-        } else if (serverCloseReceived && runContext.hasOutstandingSuspensions()) {
+        } else if (serverCloseReceived && (runContext.hasOutstandingSuspensions()
+                || runContext.hasSeenToolSuspendCheckpoint())) {
             finalizeToolSuspend();
         } else {
             handleStreamClose(runContext.getRecoveryGeneration(), "stream-closed-during-tool-execution");

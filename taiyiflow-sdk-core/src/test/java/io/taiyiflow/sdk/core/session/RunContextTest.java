@@ -164,6 +164,56 @@ class RunContextTest {
         assertEquals(List.of(), context.getUncertainCallIds());
     }
 
+    // ---- D-AT-RESUME-RACE: tool_suspend 检查点同步挂起集合 ----
+
+    private StreamEvent toolSuspendCheckpoint(String checkpointStatus, String waitingCallIdsJson) throws Exception {
+        return new StreamEvent("message", mapper.readTree(
+                "{\"name\":\"agent_loop_checkpoint_created\",\"run_id\":\"run-1\",\"checkpoint_id\":\"cp-ts\","
+                        + "\"checkpoint_status\":\"" + checkpointStatus + "\",\"pause_reason\":\"tool_suspend\","
+                        + "\"requires_user_resume\":false,\"waiting_call_ids\":" + waitingCallIdsJson + "}"));
+    }
+
+    @Test
+    void readyToolSuspendCheckpointClearsStaleWaitingCalls() throws Exception {
+        RunContext context = startedContext();
+        // waiting 状态观察播种挂起集合（冻结前）
+        context.update(toolCallStatus("c-1", "waiting"));
+        assertTrue(context.hasOutstandingSuspensions());
+
+        // 外部回填成功后 ready 检查点是权威「已无挂起」：必须清除陈旧集合，
+        // 否则恢复流的终态 close 会被误判为仍在等待外部结果（误落 WAITING 而非 DONE）
+        context.update(toolSuspendCheckpoint("ready", "[\"c-1\"]"));
+        assertFalse(context.hasOutstandingSuspensions());
+        assertEquals(List.of(), context.getWaitingCallIds());
+        assertEquals("cp-ts", context.getCheckpointId());
+    }
+
+    @Test
+    void waitingToolSuspendCheckpointSeedsSuspensions() throws Exception {
+        RunContext context = startedContext();
+        context.update(toolSuspendCheckpoint("waiting", "[\"c-1\",\"c-2\"]"));
+        assertEquals(List.of("c-1", "c-2"), context.getWaitingCallIds());
+        assertTrue(context.hasOutstandingSuspensions());
+    }
+
+    @Test
+    void readyResumableCheckpointClearsStaleWaitingCalls() throws Exception {
+        RunContext context = startedContext();
+        context.update(toolCallStatus("c-1", "waiting"));
+        assertTrue(context.hasOutstandingSuspensions());
+
+        ResumableCheckpoint checkpoint = new ResumableCheckpoint();
+        checkpoint.setRunId("run-1");
+        checkpoint.setId("cp-ready");
+        checkpoint.setVersion(3);
+        checkpoint.setStatus("ready");
+        checkpoint.setWaitingCallIds(List.of());
+        assertTrue(context.update(checkpoint, context.getRecoveryGeneration()));
+
+        assertFalse(context.hasOutstandingSuspensions());
+        assertEquals(List.of(), context.getWaitingCallIds());
+    }
+
     private StreamEvent runSnapshot(String runStatus, String checkpointJson) throws Exception {
         return new StreamEvent("message", mapper.readTree(
                 "{\"name\":\"run_snapshot\",\"run_id\":\"run-1\",\"run_status\":\"" + runStatus

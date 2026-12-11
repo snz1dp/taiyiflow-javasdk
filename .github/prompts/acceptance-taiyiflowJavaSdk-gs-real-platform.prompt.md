@@ -46,3 +46,10 @@ DB 取证（checkpoint 3702618d）：status=completed，resume_notification_atte
 - GS 系列 SDK 侧改动（GS-A–GS-D）+ D-GS-RESUME-REG 修复在真实平台停机场景验证通过：worker MANUAL 恢复轮无假失败、无重放、平台终态 success、checkpoint 闭环 completed。
 - R2-3 曾长期 FAIL 的根因均为环境/夹具（模型上下文超限、TTFT 波动、并发额度、僵尸进程、编排进程存活），SDK 侧零额外缺陷。
 - GS-E R2 收口。R1/R3/R4a/R4b/R5 各 phase 此前已按同一夹具通过（见 smoke_r1/r2 系列日志）；如需全矩阵复跑，使用 `run_r2_inline.sh` 模式并注意上述环境项。
+
+## 收口后复核（2026-12-11）：7865 后端 Redis 连接健康——无告警、环境健康，直接收口
+
+- 复核范围：`/tmp/tyf_gs/backend_r2t.log`（gunicorn stdout）与 `/tmp/tyf_gs/backend-gs/src/backend/logs/taiyiflow.log`（副本 loguru 日志）两份日志。
+- 结果：`建立客户端协同 Redis 命令连接失败` 与 `查询客户端 presence 失败` 均 0 次；唯一 Redis 相关行为启动时 `LLM缓存已设置为RedisCache`。7865 worker 进程（96152）周期任务正常（自动标记超时协同任务、冻结滞留对账），无异常堆栈。日志中唯一 ValueError 为模型侧 `Context size has been exceeded`（即上文环境项 1），与 Redis 无关。
+- 配置面备注（非阻塞，不再展开）：`Settings.redis_url` 缺省 None，进程环境无 `TAIYIFLOW_REDIS_URL`，实际 Redis 配置由启动 env_file 提供（`load_dotenv(override=True)`）；env_file 具体值未逐项核对，经验证据（双日志零告警 + 周期任务正常）已足以支撑健康结论。
+- 定性：无告警、环境健康，本观察项收口，不立项、不追加排查。

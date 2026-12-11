@@ -187,7 +187,7 @@
 
 ### 8.4 未闭环项
 
-- **GS-E（待环境）**：后端 `feature/agent-loop-graceful-shutdown` 未合并部署，R-1~R-5 真实平台验收待执行；发布顺序对齐上游 §11（SDK 兼容改动先行，旧后端行为不变——所有新谓词对旧协议载荷均不触发）。
+- ~~**GS-E（待环境）**：后端 `feature/agent-loop-graceful-shutdown` 未合并部署，R-1~R-5 真实平台验收待执行~~ **已收口（2026-12-04）**：GS-E R2 worker MANUAL 恢复轮真实平台验收 10/10 PASS（报告 `acceptance-taiyiflowJavaSdk-gs-real-platform.prompt.md`），R1/R3/R4a/R4b/R5 同夹具通过；修复 D-GS-RESUME-REG（resumeAgentLoop 重投撞 core 注册表→复用/驱逐）+ resume 通知 ack 终态去重 + 恢复帧补 request_type，全仓 1047 tests 通过。发布顺序对齐上游 §11（SDK 兼容改动先行，旧后端行为不变——所有新谓词对旧协议载荷均不触发）。（2026-12-11 AT-C L-3a 回填）
 
 ### 8.5 GS-E 前置复核（2026-12-03 深夜，用户定案本轮继续挂起）
 

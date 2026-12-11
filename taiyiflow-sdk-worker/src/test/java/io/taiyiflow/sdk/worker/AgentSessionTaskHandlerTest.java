@@ -2533,6 +2533,217 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    // ---- D-AT-RESUME-RACE: resume notification arrives before the frozen origin stream closes ----
+
+    /**
+     * Origin stream: working chunk + tool_call_status(waiting) delivered, then HELD OPEN
+     * (no checkpoint-created, no close) — the local state stays STREAMING with an observed
+     * outstanding suspension, exactly the real-platform race window (backfill → immediate
+     * ready notification while the backend freeze has not settled the origin stream yet).
+     */
+    private void holdSuspendedStream(HttpExchange exchange, CountDownLatch suspensionSeen,
+                                     CountDownLatch streamRelease) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+        exchange.sendResponseHeaders(200, 0);
+        exchange.getResponseBody().write(("event: message\ndata: {\"chunk\":\"working\","
+                + "\"run_id\":\"run-1\",\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                + "event: message\ndata: {\"name\":\"tool_call_status\",\"run_id\":\"run-1\","
+                + "\"execution_attempt_id\":\"attempt-1\",\"tool_call\":{\"call_id\":\"call-1\","
+                + "\"status\":\"waiting\",\"wait_reason\":\"tool_suspend\"}}\n\n")
+                .getBytes(StandardCharsets.UTF_8));
+        exchange.getResponseBody().flush();
+        suspensionSeen.countDown();
+        try {
+            streamRelease.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+        // The origin freeze settles late: checkpoint-created(waiting) + close. The missed-event
+        // fallback (observed suspension + server close) settles the session WAITING.
+        exchange.getResponseBody().write(("event: message\ndata: {\"name\":\"agent_loop_checkpoint_created\","
+                + "\"session_id\":\"client-session\",\"run_id\":\"run-1\",\"checkpoint_id\":\"checkpoint-1\","
+                + "\"checkpoint_status\":\"waiting\",\"pause_reason\":\"tool_suspend\","
+                + "\"requires_user_resume\":false}\n\n"
+                + "event: close\ndata: {\"run_finished\":true}\n\n").getBytes(StandardCharsets.UTF_8));
+        exchange.getResponseBody().flush();
+        exchange.close();
+    }
+
+    @Test
+    void resumeNotificationDuringPreFreezeStreamingDefersUntilWaitingThenResumes() throws Exception {
+        // D-AT-RESUME-RACE (AT-E2/E3/E4 root cause): the ready notification arrives while the
+        // origin stream is still STREAMING with an observed suspension. The old behavior
+        // acked already_running, burning the notification; after the late freeze close no
+        // redelivery ever came and the task stranded in WAITING forever. The fix parks the
+        // request and resumes once the session settles WAITING.
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        CountDownLatch suspensionSeen = new CountDownLatch(1);
+        CountDownLatch streamRelease = new CountDownLatch(1);
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            JsonNode body = mapper.readTree(exchange.getRequestBody());
+            requests.add(body);
+            turn.incrementAndGet();
+            if (requests.size() == 1) {
+                holdSuspendedStream(exchange, suspensionSeen, streamRelease);
+            } else {
+                respond(exchange, 200, "event: message\ndata: {\"chunk\":\"resumed\",\"run_id\":\"run-1\"}\n\n"
+                        + "event: close\ndata: {\"run_finished\":true}\n\n");
+            }
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"ready\",\"version\":3}]"));
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            assertTrue(suspensionSeen.await(5, TimeUnit.SECONDS));
+            awaitValue(() -> handler.countSessionsInState(SessionState.STREAMING) == 1);
+            // The server flush precedes client-side consumption: wait until the waiting
+            // tool_call_status actually landed in the session's RunContext.
+            awaitValue(() -> handler.anySessionHasOutstandingSuspensions());
+
+            // Notification arrives BEFORE the origin stream closes: no immediate ack
+            // (neither already_running nor accepted) — the request is parked.
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            Thread.sleep(300);
+            assertTrue(acks.isEmpty(), "parked resume must not ack before the freeze settles, got: " + acks
+                    + " state=" + handler.countSessionsInState(SessionState.STREAMING) + "/"
+                    + handler.countSessionsInState(SessionState.WAITING) + "/"
+                    + handler.countSessionsInState(SessionState.DISCONNECTED));
+            assertEquals(1, requests.size(), "no resume stream may open while the origin is live");
+            assertFalse(result.isDone());
+
+            // Origin freeze settles late → WAITING → parked request resumes the checkpoint.
+            streamRelease.countDown();
+            awaitValue(() -> requests.size() == 2);
+            awaitValue(() -> !acks.isEmpty());
+            assertEquals(List.of("accepted"), acks);
+            assertEquals("resume", requests.get(1).required("execution_mode").asText());
+            assertEquals("checkpoint-1", requests.get(1).required("checkpoint_id").asText());
+            ObjectNode completed;
+            try {
+                completed = (ObjectNode) result.get(10, TimeUnit.SECONDS);
+            } catch (ExecutionException | java.util.concurrent.TimeoutException failure) {
+                throw new AssertionError("task did not settle; states STREAMING/WAITING/DISCONNECTED/DONE="
+                        + handler.countSessionsInState(SessionState.STREAMING) + "/"
+                        + handler.countSessionsInState(SessionState.WAITING) + "/"
+                        + handler.countSessionsInState(SessionState.DISCONNECTED) + "/"
+                        + handler.countSessionsInState(SessionState.DONE)
+                        + " acks=" + acks + " requests=" + requests.size(), failure);
+            }
+            assertEquals("workingresumed", completed.required("text").asText());
+        } finally {
+            streamRelease.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void resumeNotificationWithoutObservedSuspensionStillAcksAlreadyRunning() throws Exception {
+        // Counter-proof: a plain executing run (no tool_call_status waiting observed) keeps
+        // the already_running semantics — the deferral must not swallow genuine busy acks.
+        CountDownLatch firstRequest = new CountDownLatch(1);
+        CountDownLatch streamRelease = new CountDownLatch(1);
+        AtomicInteger checkpointCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                holdFirstStream(exchange, firstRequest, streamRelease));
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange -> {
+            checkpointCalls.incrementAndGet();
+            respond(exchange, 200, "[]");
+        });
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            assertTrue(firstRequest.await(2, TimeUnit.SECONDS));
+
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+
+            assertEquals(List.of("already_running"), acks);
+            assertEquals(0, checkpointCalls.get());
+            streamRelease.countDown();
+            // holdFirstStream closes without a server close event (transport EOF): under
+            // MANUAL recovery the session settles DISCONNECTED, not DONE — the execute()
+            // loop keeps waiting for a recovery driver, so the future stays pending.
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+            assertFalse(result.isDone());
+        } finally {
+            streamRelease.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void deferredResumeSettlesIgnoredStaleWhenRunEndsWithoutFreeze() throws Exception {
+        // The parked request must not hang forever when the run settles DONE instead of
+        // freezing (e.g. the suspension was resolved server-side before the freeze): the
+        // notification is answered ignored_stale, never left dangling.
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        CountDownLatch suspensionSeen = new CountDownLatch(1);
+        CountDownLatch streamRelease = new CountDownLatch(1);
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write(("event: message\ndata: {\"chunk\":\"working\","
+                    + "\"run_id\":\"run-1\",\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n"
+                    + "event: message\ndata: {\"name\":\"tool_call_status\",\"run_id\":\"run-1\","
+                    + "\"tool_call\":{\"call_id\":\"call-1\",\"status\":\"waiting\"}}\n\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+            suspensionSeen.countDown();
+            try {
+                streamRelease.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+            // The call resolved and the run completed normally: status success clears the
+            // observed suspension, then a plain run_finished close settles DONE.
+            exchange.getResponseBody().write(("event: message\ndata: {\"name\":\"tool_call_status\","
+                    + "\"run_id\":\"run-1\",\"tool_call\":{\"call_id\":\"call-1\",\"status\":\"success\"}}\n\n"
+                    + "event: message\ndata: {\"chunk\":\"done\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n").getBytes(StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+            exchange.close();
+        });
+        AtomicInteger checkpointCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange -> {
+            checkpointCalls.incrementAndGet();
+            respond(exchange, 200, "[]");
+        });
+        server.start();
+        List<String> acks = new CopyOnWriteArrayList<>();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            assertTrue(suspensionSeen.await(5, TimeUnit.SECONDS));
+            awaitValue(() -> handler.anySessionHasOutstandingSuspensions());
+
+            handler.resumeAgentLoop(resumeRequest("checkpoint-1", 3), acks::add);
+            Thread.sleep(200);
+            assertTrue(acks.isEmpty());
+
+            streamRelease.countDown();
+            ObjectNode completed = (ObjectNode) result.get(10, TimeUnit.SECONDS);
+            assertEquals("workingdone", completed.required("text").asText());
+            awaitValue(() -> !acks.isEmpty());
+            // DONE with no resumable checkpoint: the re-entered resumeAgentLoop answers
+            // ignored_stale (checkpoint gone), never accepted, never a second stream.
+            assertEquals(List.of("ignored_stale"), acks);
+            assertEquals(1, requests.size());
+        } finally {
+            streamRelease.countDown();
+            caller.shutdownNow();
+        }
+    }
+
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");

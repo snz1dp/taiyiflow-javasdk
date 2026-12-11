@@ -162,7 +162,7 @@ AES-256-GCM 加密、密钥不存在时 SecureRandom 生成、原子写入、POS
 | 主体 kind | 名称 | 归属 | 要点 |
 |-----------|------|------|------|
 | `desktop` | 桌面终端主体 | 人类账号 | 按 client_type 区分终端；persistentToken 形态的默认归属 |
-| `assistant` | 后台数字助理（个人数字助理） | owner 本人账号 | **每人一个**；汇报对象自动回填为 owner 的 desktop 默认主体；**出站硬约束：只能向同一 owner 的主体发送**，跨 owner 一律拒绝（策略不可放开）；凭证由 owner 本人自助签发 |
+| `assistant` | 后台数字助理（个人数字助理） | owner 本人账号 | **每人一个**；汇报对象自动回填为 owner 的 desktop 默认主体；出站按目标 `allow_from`/`deny_from` 名单准入（黑名单优先，名单不可达按拒绝）；**跨账号投递恒需目标一侧人审批**（send_todo 跨账号挂起本次调用，审批通过后服务端按暂存参数派发并重新校验；notice 名单放行后仍可能 403 审批挂起）——后端 `40b1ad32e1` 起为名单准入+恒需审批语义，原「跨 owner 一律拒绝」硬约束已移除；凭证由 owner 本人自助签发 |
 | `agentbot` | 智能体机器人 | 服务账号 | **按 flow 区分**；两种形态二选一——**代表人形态**（served_user_id 非空，汇报对象=被服务人）/ **独立服务形态**（配部门，汇报对象=派活人回落 report_to，默认拒绝一切外来联系，需管理员显式配名单）；凭证仅管理侧可签发 |
 
 主体由平台登记与治理，SDK 不创建、不改写主体；worker 只能通过持有对应主体的接入凭证（tyac-）以该主体身份上线。
@@ -304,6 +304,14 @@ DigitalWorker 订阅协同 WS 的 `agent_loop.resume_requested`，在虚拟线�
 - **零平台进度（D4 定案）**：WAITING 期间不调用 `TaskProgress.report`，平台侧展示与普通长任务无异；等待事实仅经 `WorkerHook.onTaskWaiting(taskId, waitingCallIds)` 本地观察（每次冻结通知一次，观察者异常不影响任务执行）。
 - **取消**：冻结任务的 cancel 会发起远端 cancel（服务端在取消检查点标记未完成调用），任务以取消结束，绝不回报 success。
 - **重启对账**：对平台快照为 `running` 的 agent-session 任务，只读探查 `GET /run/tool-calls/waiting`；命中本会话则被动采纳为 WAITING 会话（`AgentSession.attachWaiting`，不开流、不重放挂起声明或回填、**收养时不回报任务状态**），等待平台 resume 通知在本实例恢复；探查失败仅告警留待下轮。收养会话被平台驱动到终态后由本实例回报结果（`task.finish` 幂等，绝不重执行）；收养会话被取消时只本地脱离，不重复取消平台任务。本地回填必须走 `TaiyiAgent.suspendedToolCalls()` / `externalToolResults()` 客户端形成平台审计，worker 不内置本地审批决策。
+
+### 介入事项（attention）边界（AT 系列）
+
+SDK 恒后台运行，介入申请与回执/通知的方向是形态不变量：**申请由 worker 发起，回执与审批通知必然发往人的桌面助理（desktop 主体）**，worker 自身服务账号收件箱不会收到自己的审批通知（后端 `approval_targets_for` 全分支落人类 desktop 主体）。当前跟随范围（D1=B，仅申请类）：
+
+- **`request_user_action` 工具（AT-A）**：请用户本人完成登录/授权/扫码等只有本人能做的事，声明挂起完全复用 TS 挂起链路（冻结→平台审批通知→人工回执→恢复），attention 元数据 `{kind:"login",url}` 随 result 透传；`feature_flags.support_suspend != true` 时返回降级文案不挂起。**显式 opt-in 默认关**（`DigitalWorker.Builder.enableRequestUserAction()` / worker.yml `tools.request-user-action.enabled` / starter `taiyiflow.worker.request-user-action`）。不填写、不猜测账号密码验证码。
+- **浏览器登录页只读探测（AT-B）**：`navigate`/`tabs_create`/`click` 后探测登录门，命中在返回文本追加系统提示引导模型调用 `request_user_action`；不自动挂起、不触发恢复动作，配置面见 [plugins.md](plugins.md)。
+- **不跟随（知会类）**：attention REST 上报/结案面（A-1，tyac- 白名单不含且 headless 无前台门控语义）与会话终态 attention 知会（A-4）不实现；任务终态以平台 `task.*` 回报为权威，工具挂起审批通知由平台生成，SDK 不另造用户可见待办。
 
 ### 重连恢复轮
 

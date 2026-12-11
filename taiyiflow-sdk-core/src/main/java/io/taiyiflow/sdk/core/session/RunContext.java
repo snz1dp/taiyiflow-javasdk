@@ -37,6 +37,11 @@ public class RunContext {
     // agent_loop_waiting event; used as the missed-checkpoint-event fallback at stream close.
     private final Set<String> waitingCallIds = new LinkedHashSet<>();
     private final Set<String> uncertainCallIds = new LinkedHashSet<>();
+    // D-AT-RESUME-RACE-2: a tool_suspend checkpoint event observed WAITING on this stream is a
+    // durable freeze fact even when the resolving tool_call_status never arrives before the
+    // terminal close (the backend origin bridge is best-effort). Cleared when a ready
+    // tool_suspend checkpoint is observed on this stream (backfill landed, run may finish).
+    private boolean toolSuspendCheckpointSeen;
     // Authoritative run state from the attach run_snapshot: a run frozen at a resumable
     // checkpoint reports run_status=ready with a ready checkpoint even though the attach
     // stream closes with run_finished=true. The close handler must not misread that as DONE.
@@ -78,6 +83,7 @@ public class RunContext {
         persisted = false;
         waitingCallIds.clear();
         uncertainCallIds.clear();
+        toolSuspendCheckpointSeen = false;
         snapshotRunStatus = null;
         snapshotCheckpointResumable = false;
         snapshotConsumed = false;
@@ -144,6 +150,26 @@ public class RunContext {
         } else if (event.isAgentLoopWaiting()) {
             replaceIds(waitingCallIds, data.get("waiting_call_ids"));
             replaceIds(uncertainCallIds, data.get("uncertain_call_ids"));
+        } else if (event.isToolSuspendCheckpoint()) {
+            // D-AT-RESUME-RACE: a checkpoint-created event is the authoritative suspension
+            // set for this run. A ready tool_suspend checkpoint (backfill landed, empty
+            // waiting/uncertain arrays) clears stale waiting ids observed earlier on the
+            // stream — otherwise the resumed run's terminal close misreads the stale set
+            // as outstanding suspensions and missettles WAITING instead of DONE. A waiting
+            // checkpoint seeds the ids so the missed-event close fallback stays correct
+            // even when no tool_call_status was ever observed. Missing arrays (older
+            // backend) keep the observed set untouched.
+            if ("ready".equals(event.getCheckpointStatus())) {
+                waitingCallIds.clear();
+                uncertainCallIds.clear();
+                toolSuspendCheckpointSeen = false;
+            } else {
+                replaceIds(waitingCallIds, data.get("waiting_call_ids"));
+                replaceIds(uncertainCallIds, data.get("uncertain_call_ids"));
+                if ("waiting".equals(event.getCheckpointStatus())) {
+                    toolSuspendCheckpointSeen = true;
+                }
+            }
         } else if (event.isRunSnapshot()) {
             // D-AI2-CONSUMED: a fresh snapshot is a new attach observation and supersedes any
             // consumed one. Without this reset, a stale consumed=true (set when an earlier
@@ -242,6 +268,17 @@ public class RunContext {
     }
 
     /**
+     * D-AT-RESUME-RACE-2: a waiting tool_suspend checkpoint was observed on this stream and no
+     * ready checkpoint superseded it. The close handler settles WAITING on this fact even when
+     * the suspension id set is already empty (the resolving tool_call_status was lost to the
+     * best-effort origin bridge), so the platform resume notification still finds an adoptable
+     * session instead of a false DONE.
+     */
+    public synchronized boolean hasSeenToolSuspendCheckpoint() {
+        return toolSuspendCheckpointSeen;
+    }
+
+    /**
      * Restart reconciliation of a platform-confirmed waiting freeze: the run identity and the
      * waiting call ids come from a trusted platform query (tool-calls/waiting), not from a
      * replayed local declaration. Only valid while no run identity is known locally.
@@ -295,6 +332,28 @@ public class RunContext {
         checkpointId = checkpoint.getId();
         checkpointVersion = checkpoint.getVersion();
         persisted = true;
+        // D-AT-RESUME-RACE: the platform checkpoint is the authoritative suspension set.
+        // A ready checkpoint (external results backfilled) clears stale waiting ids
+        // observed on the earlier stream — otherwise the resumed run's terminal close
+        // misreads them as outstanding suspensions and missettles WAITING instead of DONE.
+        if ("ready".equals(checkpoint.getStatus())) {
+            waitingCallIds.clear();
+            uncertainCallIds.clear();
+            // D-AT-RESUME-RACE-2: resuming from a ready checkpoint supersedes the earlier
+            // waiting observation — the resumed run's own terminal close is a genuine finish
+            // (DONE), not another freeze. Without this reset the seen-waiting flag would
+            // missettle the resumed run WAITING forever.
+            toolSuspendCheckpointSeen = false;
+        } else {
+            waitingCallIds.clear();
+            if (checkpoint.getWaitingCallIds() != null) {
+                waitingCallIds.addAll(checkpoint.getWaitingCallIds());
+            }
+            uncertainCallIds.clear();
+            if (checkpoint.getUncertainCallIds() != null) {
+                uncertainCallIds.addAll(checkpoint.getUncertainCallIds());
+            }
+        }
         return true;
     }
 

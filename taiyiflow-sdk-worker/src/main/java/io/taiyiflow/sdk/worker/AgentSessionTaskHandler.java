@@ -489,6 +489,11 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 .count();
     }
 
+    /** Test seam: any registered session has observed outstanding suspensions on its run. */
+    boolean anySessionHasOutstandingSuspensions() {
+        return sessions.values().stream().anyMatch(SessionExecution::hasObservedSuspensions);
+    }
+
     /**
      * Restart reconciliation for RUNNING task snapshots (TS-D item 3): after a worker restart
      * the local registry is empty, so a platform-RUNNING task lands as REPORT_UNKNOWN and is
@@ -559,6 +564,18 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         synchronized (resumeGates.computeIfAbsent(key, ignored -> new Object())) {
             SessionExecution existing = sessions.get(key);
             if (existing != null && existing.isExecuting() && !existing.isWaitingForResults()) {
+                // D-AT-RESUME-RACE: the platform resume notification can arrive BEFORE the
+                // frozen origin stream closes (backfill → ready notification is immediate,
+                // the origin close follows only after the backend freeze settles). The local
+                // state is then still STREAMING/CONNECTING/TOOL_CALLING with observed
+                // outstanding suspensions. Answering already_running here acks the
+                // notification away; once the origin stream finally closes to WAITING no
+                // further notification ever comes and the task strands forever. Defer the
+                // resume until the session settles into an adoptable state instead.
+                if (existing.hasObservedSuspensions() && existing.isPreFreezeActive()) {
+                    existing.deferResumeUntilSettled(request, ack);
+                    return;
+                }
                 // WAITING（tool_suspend 冻结）虽属执行中，但平台 resume 通知正是它的唤醒源：
                 // 检查点 ready 后必须走下方 resumeCheckpoint 恢复，而不是回 already_running。
                 ack.accept("already_running");
@@ -654,6 +671,10 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         // S-12: one ladder driver per session; a new connection.ready round while a driver
         // is still running is a no-op (the driver keeps its own bounded retry budget).
         private final AtomicBoolean recoveryLadderActive = new AtomicBoolean();
+        // D-AT-RESUME-RACE: one parked resume waiter per execution (redeliveries while
+        // parked are absorbed without a second driver and without an early ack).
+        private final AtomicBoolean deferredResume = new AtomicBoolean();
+        private static final long DEFERRED_RESUME_WAIT_MS = 120_000;
 
         private SessionExecution(TaiyiAgent agent, String sessionId) {
             this(agent, sessionId == null ? agent.newSession() : agent.newSession(sessionId));
@@ -870,6 +891,67 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         /** tool_suspend 冻结：任务仍在执行（RUNNING），等待平台 ready 后的 resume 通知唤醒。 */
         private boolean isWaitingForResults() {
             return session.getState() == SessionState.WAITING;
+        }
+
+        /**
+         * D-AT-RESUME-RACE: active pre-freeze states where a ready resume notification may
+         * legitimately arrive before the origin stream closes. PAUSING/RESUMING/RESTARTING
+         * are control transitions, not the suspend race; DISCONNECTED keeps its
+         * already_running semantics (the recovery ladder owns it).
+         */
+        private boolean isPreFreezeActive() {
+            SessionState state = session.getState();
+            return state == SessionState.CONNECTING || state == SessionState.STREAMING
+                    || state == SessionState.TOOL_CALLING;
+        }
+
+        /** Suspensions observed on the live stream (tool_call_status waiting / agent_loop_waiting). */
+        private boolean hasObservedSuspensions() {
+            return session.getRunContext().hasOutstandingSuspensions();
+        }
+
+        /**
+         * D-AT-RESUME-RACE: park the resume request until the origin stream settles. The
+         * waiter re-enters resumeAgentLoop (full stale/version/identity re-validation) once
+         * the session reaches WAITING (or another adoptable state); a run that instead ends
+         * DONE/ERROR/CANCELLED/INTERRUPTED settles the notification as ignored_stale —
+         * the checkpoint no longer needs this resume. Bounded wait: on expiry NO ack is
+         * sent so the platform re-delivers (unacknowledged notifications retry).
+         */
+        private void deferResumeUntilSettled(CollaborationPlugin.ResumeRequest request, Consumer<String> ack) {
+            if (!deferredResume.compareAndSet(false, true)) {
+                // One waiter per execution; a redelivery while parked needs no second driver.
+                // No ack: the platform re-delivers until the parked attempt settles it.
+                return;
+            }
+            Thread.ofVirtual().name("deferred-resume-" + session.getSessionId()).start(() -> {
+                try {
+                    long deadline = System.currentTimeMillis() + DEFERRED_RESUME_WAIT_MS;
+                    while (System.currentTimeMillis() < deadline) {
+                        SessionState state = session.getState();
+                        if (state == SessionState.WAITING || canAdopt(state)) {
+                            resumeAgentLoop(request, ack);
+                            return;
+                        }
+                        if (state == SessionState.DONE || state == SessionState.ERROR
+                                || state == SessionState.CANCELLED || state == SessionState.INTERRUPTED) {
+                            // The run settled without needing this checkpoint resume.
+                            ack.accept("ignored_stale");
+                            return;
+                        }
+                        Thread.sleep(200);
+                    }
+                    log.warn("Deferred resume for checkpoint {} timed out; leaving notification "
+                            + "unacknowledged for platform redelivery", request.checkpointId);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (Exception exception) {
+                    // No ack on failure: the platform re-delivers the notification.
+                    log.warn("Deferred resume for checkpoint {} failed", request.checkpointId, exception);
+                } finally {
+                    deferredResume.set(false);
+                }
+            });
         }
 
         private void resumeCheckpoint(ResumableCheckpoint checkpoint, Consumer<String> ack) {

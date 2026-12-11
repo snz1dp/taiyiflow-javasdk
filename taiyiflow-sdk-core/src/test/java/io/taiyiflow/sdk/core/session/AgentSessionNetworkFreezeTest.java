@@ -380,6 +380,69 @@ class AgentSessionNetworkFreezeTest {
         assertFalse(io.taiyiflow.sdk.transport.envelope.CloseCodes.isError(1012));
     }
 
+    // ---- AT-D (N-6, AT-D8): backend freeze-count cap (openai_runtime model_failure_freezes)
+    //      surfaces on the stream only as a deterministic error frame after repeated
+    //      freeze/resume cycles. The count itself never appears in the protocol; these
+    //      tests simulate the stream sequence, never fabricate a count field. ----
+
+    @Test
+    void repeatedFreezeResumeCyclesThenErrorFrameSettlesErrorWithoutStartReplay() throws Exception {
+        // freeze -> resume -> freeze -> resume -> error frame: each freeze drives exactly
+        // one resume (same run_id, execution_mode=resume); the terminal error is ERROR,
+        // never a third resume and never a start replay.
+        streamBehaviors.add(AgentSessionNetworkFreezeTest::freezeCheckpointThenRunFinishedClose);
+        streamBehaviors.add(AgentSessionNetworkFreezeTest::freezeCheckpointThenRunFinishedClose);
+        streamBehaviors.add((exchange, request) -> {
+            openSse(exchange);
+            sendEvent(exchange, "error",
+                    "{\"error\":\"模型连续失败次数已达上限，任务终止\",\"type\":\"model_failure_limit\"}");
+            sendEvent(exchange, "close", "{\"run_finished\":true}");
+            exchange.close();
+        });
+        checkpointResponse = """
+                [{"id":"checkpoint-n1","session_id":"session-1","run_id":"run-1",
+                  "status":"ready","version":2}]
+                """;
+        agent = newAgent(RecoveryPolicy.AUTO, 5);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+
+        assertTrue(session.await(Duration.ofSeconds(10)), () -> "state=" + session.getState());
+        assertEquals(SessionState.ERROR, session.getState(),
+                "the cap-exhaustion error frame is a deterministic failure, not another freeze");
+        assertEquals(3, streamRequests.size(), "start + exactly two resumes, no third attempt");
+        for (int i = 1; i < 3; i++) {
+            JsonNode resume = streamRequests.get(i);
+            assertEquals("resume", resume.required("execution_mode").asText(), "no start replay");
+            assertEquals("run-1", resume.required("run_id").asText());
+            assertEquals("", resume.required("input_value").asText());
+        }
+    }
+
+    @Test
+    void freezeObservationsBeforeErrorFrameDoNotMaskDeterministicFailure() throws Exception {
+        // Counter-proof: freeze observations preceding a deterministic error must not keep
+        // the session on the recovery ladder — ERROR is terminal, the ladder stops (S-12
+        // semantics: no further probing or resume after the error frame).
+        streamBehaviors.add(AgentSessionNetworkFreezeTest::freezeThenLicenseErrorClose);
+        checkpointResponse = """
+                [{"id":"checkpoint-n1","session_id":"session-1","run_id":"run-1",
+                  "status":"ready","version":2}]
+                """;
+        agent = newAgent(RecoveryPolicy.AUTO, 5);
+        AgentSession session = agent.newSession("session-1").chat("hello");
+
+        assertTrue(session.await(Duration.ofSeconds(5)), () -> "state=" + session.getState());
+        assertEquals(SessionState.ERROR, session.getState());
+        int requestsAtError = streamRequests.size();
+        int probesAtError = checkpointCalls.get();
+        Thread.sleep(500);
+        assertEquals(requestsAtError, streamRequests.size(),
+                "recovery ladder must stop after the deterministic error, no late resume");
+        assertEquals(probesAtError, checkpointCalls.get(),
+                "no checkpoint probing after the terminal error");
+        assertEquals(1, requestsAtError, "the freeze observation must not trigger a resume");
+    }
+
     // ---- fixtures ----
 
     private static final String FREEZE_EVENT_JSON = """

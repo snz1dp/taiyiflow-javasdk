@@ -177,7 +177,8 @@ public record WorkerConfig(
     }
 
     public record Tools(boolean builtinTools, List<String> allowedShellCommands, boolean media,
-                        Browser browser, Skills skills, Shell shell, Subtask subtask, Schedule schedule) {
+                        Browser browser, Skills skills, Shell shell, Subtask subtask, Schedule schedule,
+                        RequestUserAction requestUserAction) {
         public Tools {
             allowedShellCommands = allowedShellCommands == null ? List.of() : List.copyOf(allowedShellCommands);
             browser = browser == null ? new Browser(null, null, null, null, null, null, null, null, null,
@@ -187,6 +188,13 @@ public record WorkerConfig(
             shell = shell == null ? new Shell(null) : shell;
             subtask = subtask == null ? new Subtask(null, null, null) : subtask;
             schedule = schedule == null ? new Schedule(false) : schedule;
+            requestUserAction = requestUserAction == null ? new RequestUserAction(false) : requestUserAction;
+        }
+
+        /** Source-compatible constructor for callers predating tools.request-user-action. */
+        public Tools(boolean builtinTools, List<String> allowedShellCommands, boolean media,
+                     Browser browser, Skills skills, Shell shell, Subtask subtask, Schedule schedule) {
+            this(builtinTools, allowedShellCommands, media, browser, skills, shell, subtask, schedule, null);
         }
 
         /** Source-compatible constructor for callers predating tools.schedule. */
@@ -209,6 +217,16 @@ public record WorkerConfig(
      * the worker's trusted collaboration route (S-4); PRIMARY_CLI is rejected at build time.
      */
     public record Schedule(boolean enabled) {
+    }
+
+    /**
+     * request_user_action interaction tool (worker.yml {@code tools.request-user-action:},
+     * AT-A decision AT-D6). Default off: an interaction that suspends the run awaiting a
+     * human receipt is opted in explicitly. Unlike schedule tools, any worker role may
+     * enable it (no collaboration dispatch route is required). Execution is gated on the
+     * platform suspend capability (feature_flags.support_suspend).
+     */
+    public record RequestUserAction(boolean enabled) {
     }
 
     /** Built-in shell tool settings (worker.yml {@code tools.shell:}). */
@@ -239,7 +257,19 @@ public record WorkerConfig(
                           Duration actionTimeout, Integer maxPagesPerSession, Integer maxReadTextCharacters,
                           Integer maxConsoleMessages, Integer maxScreenshotBytes, Boolean executeJsEnabled,
                           java.util.Set<String> allowedHosts, java.util.Set<String> allowedCidrs,
-                          String remoteEndpointSecret, String remoteAuthorizationSecret, String permissionMode) {
+                          String remoteEndpointSecret, String remoteAuthorizationSecret, String permissionMode,
+                          Boolean loginGateDetection, List<String> loginPathPatterns, String ssoLoginUrl) {
+
+        /** Source-compatible constructor for callers predating AT-B login-gate settings. */
+        public Browser(String mode, Path executablePath, List<String> launchArguments,
+                       Duration actionTimeout, Integer maxPagesPerSession, Integer maxReadTextCharacters,
+                       Integer maxConsoleMessages, Integer maxScreenshotBytes, Boolean executeJsEnabled,
+                       java.util.Set<String> allowedHosts, java.util.Set<String> allowedCidrs,
+                       String remoteEndpointSecret, String remoteAuthorizationSecret, String permissionMode) {
+            this(mode, executablePath, launchArguments, actionTimeout, maxPagesPerSession, maxReadTextCharacters,
+                    maxConsoleMessages, maxScreenshotBytes, executeJsEnabled, allowedHosts, allowedCidrs,
+                    remoteEndpointSecret, remoteAuthorizationSecret, permissionMode, null, null, null);
+        }
 
         /** Source-compatible constructor for callers predating browser permission-mode. */
         public Browser(String mode, Path executablePath, List<String> launchArguments,
@@ -249,7 +279,7 @@ public record WorkerConfig(
                        String remoteEndpointSecret, String remoteAuthorizationSecret) {
             this(mode, executablePath, launchArguments, actionTimeout, maxPagesPerSession, maxReadTextCharacters,
                     maxConsoleMessages, maxScreenshotBytes, executeJsEnabled, allowedHosts, allowedCidrs,
-                    remoteEndpointSecret, remoteAuthorizationSecret, null);
+                    remoteEndpointSecret, remoteAuthorizationSecret, null, null, null, null);
         }
     }
 
