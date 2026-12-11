@@ -29,11 +29,19 @@ public class RestClient {
 
     private static final ObjectMapper mapper = new ObjectMapper();
 
+    /**
+     * Built-in login path fragments used when the caller declares none. {@code /sso/login}
+     * and {@code /login.html} are subsumed by {@code /login} under substring matching, so a
+     * single fragment reproduces the original hardcoded behaviour exactly.
+     */
+    static final List<String> DEFAULT_LOGIN_PATH_PATTERNS = List.of("/login");
+
     private final String baseUrl;
     private final Supplier<String> accessToken;
     private final Map<String, String> credentialHeaders;
     private final Duration requestTimeout;
     private final HttpClient httpClient;
+    private final List<String> loginPathPatterns;
 
     public RestClient(String baseUrl, String apiKey, Duration timeout) {
         this(baseUrl, apiKey, timeout, Map.of());
@@ -50,9 +58,23 @@ public class RestClient {
 
     public RestClient(String baseUrl, Supplier<String> accessToken, Duration timeout,
                       Map<String, String> credentialHeaders) {
+        this(baseUrl, accessToken, timeout, credentialHeaders, null);
+    }
+
+    /**
+     * @param loginPathPatterns declared gateway login path fragments matched against the
+     *     redirect target's pathname (case-insensitive substring). Declaring any pattern
+     *     <b>replaces</b> the built-in defaults, mirroring {@code BrowserSettings.loginPathPatterns}
+     *     (AT-D7) — so a gateway whose login page does not contain {@code /login} (e.g.
+     *     {@code /sso/auth}, {@code /portal/signin}) can be covered without a false-negative.
+     *     Null/empty keeps {@link #DEFAULT_LOGIN_PATH_PATTERNS}; blank entries are dropped.
+     */
+    public RestClient(String baseUrl, Supplier<String> accessToken, Duration timeout,
+                      Map<String, String> credentialHeaders, List<String> loginPathPatterns) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.accessToken = accessToken;
         this.credentialHeaders = Map.copyOf(credentialHeaders);
+        this.loginPathPatterns = normalizeLoginPathPatterns(loginPathPatterns);
         this.requestTimeout = timeout;
         // Backend (uvicorn) only speaks HTTP/1.1; JDK HttpClient defaults to an h2c
         // upgrade which uvicorn rejects with "Invalid HTTP request received." (400).
@@ -70,10 +92,15 @@ public class RestClient {
     public JsonNode getUnauthenticated(String path) throws Exception {
         HttpResponse<String> response = send(path, "GET", HttpRequest.BodyPublishers.noBody(), null,
                 HttpResponse.BodyHandlers.ofString(), requestTimeout, false);
+        if (isLoginRedirect(response.statusCode(),
+                response.headers().firstValue("Location").orElse(null), baseUrl, loginPathPatterns)) {
+            throw loginPageException("网关重定向至登录页");
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RestException(response.statusCode(), response.body());
         }
-        if (isLoginHtml(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null))) {
+        if (isNonJsonSuccess(response.statusCode(),
+                response.headers().firstValue("Content-Type").orElse(null), response.body())) {
             // Probe endpoints expect JSON too; a login page here means the gateway is
             // fronting the path with auth. Keep the 401 semantics but no refresh is
             // attempted by callers of this unauthenticated path.
@@ -172,6 +199,12 @@ public class RestClient {
     public void delete(String path) throws Exception {
         HttpResponse<String> response = send(path, "DELETE", HttpRequest.BodyPublishers.noBody(), null,
                 HttpResponse.BodyHandlers.ofString());
+        if (isLoginRedirect(response.statusCode(),
+                response.headers().firstValue("Location").orElse(null), baseUrl, loginPathPatterns)) {
+            // Same credential semantics as sendJson: WorkerRestClient.delete runs inside
+            // executeWithRetry, so a raw 302 here would skip the persistentToken exchange.
+            throw loginPageException("网关重定向至登录页");
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RestException(response.statusCode(), response.body(), response.headers().map());
         }
@@ -213,10 +246,16 @@ public class RestClient {
                               Map<String, String> extraHeaders) throws Exception {
         HttpResponse<String> response = send(path, method, body, contentType, HttpResponse.BodyHandlers.ofString(),
                 requestTimeout, true, extraHeaders);
+        if (isLoginRedirect(response.statusCode(),
+                response.headers().firstValue("Location").orElse(null), baseUrl, loginPathPatterns)) {
+            // 401 semantics so WorkerAuth.executeWithRetry refreshes persistentToken once.
+            throw loginPageException("网关重定向至登录页");
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RestException(response.statusCode(), response.body(), response.headers().map());
         }
-        if (isLoginHtml(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null))) {
+        if (isNonJsonSuccess(response.statusCode(),
+                response.headers().firstValue("Content-Type").orElse(null), response.body())) {
             throw loginPageException();
         }
         if (response.body() == null || response.body().isBlank()) {
@@ -229,26 +268,138 @@ public class RestClient {
      * XD-B2 (direction A, XD-B1 evidence 2026-12-10): the fusion gateway negotiates the
      * unauthenticated response by Accept — {@code application/json} yields 401 JSON (already
      * covered by WorkerAuth's 401 refresh), while HTML/{@code *}{@code /*} yields a 200 login
-     * page served directly (no 302, no Location). A 2xx HTML response on an authenticated
-     * JSON call can only be that login page; surface it as a 401-semantics credential error
-     * instead of letting it escape as a Jackson parse failure. No 302+Location detection is
-     * implemented: that shape was not observed on the local gateway (see plan §7.2).
+     * page served directly. A 2xx non-JSON response on an authenticated JSON call can only be
+     * such a page; surface it as a 401-semantics credential error instead of letting it escape
+     * as a Jackson parse failure.
+     *
+     * <p>Scope widened per review directive: <em>any</em> non-JSON 2xx is abnormal here, not
+     * just {@code text/html} (a login page may be served as text/plain or with no Content-Type
+     * at all). An empty body stays tolerated so 204/empty-200 endpoints keep working.
      */
-    static boolean isLoginHtml(int statusCode, String contentType) {
-        return statusCode >= 200 && statusCode < 300
-                && contentType != null
-                && contentType.toLowerCase(java.util.Locale.ROOT).contains("text/html");
+    static boolean isNonJsonSuccess(int statusCode, String contentType, String body) {
+        if (statusCode < 200 || statusCode >= 300) {
+            return false;
+        }
+        // Empty 2xx (204 / empty 200) is legitimate — several control endpoints return no body.
+        if (body == null || body.isBlank()) {
+            return false;
+        }
+        // Judge the payload, not the header: a mislabeled Content-Type must not turn a valid
+        // JSON answer into a credential error. Anything that is not a JSON document here is
+        // the gateway's login page (HTML, plain text, …).
+        return !isJsonPayload(body);
+    }
+
+    /** Whether the body is a JSON document; a login page never is. */
+    private static boolean isJsonPayload(String body) {
+        String trimmed = body.strip();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        char first = trimmed.charAt(0);
+        if (first == '{' || first == '[') {
+            // Shape is necessary but not sufficient — confirm it actually parses.
+            try {
+                return mapper.readTree(trimmed) != null;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A redirect to the gateway's <em>login page</em> means the credential was rejected. The
+     * JDK HttpClient default redirect policy is NEVER, so these arrive as raw 3xx and would
+     * otherwise surface as RestException(302) — which WorkerAuth does not treat as a credential
+     * failure, leaving persistentToken workers stuck without a token exchange (N-2).
+     *
+     * <p><b>Not every 3xx is a login bounce.</b> Real-gateway evidence (2026-12-11) shows the
+     * backend also emits legitimate 307 trailing-slash canonicalization redirects on valid
+     * credentials (e.g. {@code /client/principals/} → {@code /client/principals},
+     * {@code /download/x.txt} → {@code /download/x.txt/}). Treating those as credential errors
+     * would break working calls and trigger pointless token exchanges, so the Location target
+     * must actually leave the API surface for a login page.
+     *
+     * <p>The login surface is <b>configurable</b> (worker.yml {@code login-path-patterns}):
+     * the built-in {@code /login} fragment only reflects the gateway shape observed locally,
+     * and a production gateway may serve its login page at e.g. {@code /sso/auth} or
+     * {@code /portal/signin}. Declaring patterns replaces the defaults rather than extending
+     * them, so operators can also narrow matching to avoid false positives.
+     */
+    static boolean isLoginRedirect(int statusCode, String location, String baseUrl) {
+        return isLoginRedirect(statusCode, location, baseUrl, DEFAULT_LOGIN_PATH_PATTERNS);
+    }
+
+    /**
+     * Same classification with caller-declared login path fragments. An empty pattern list
+     * falls back to the defaults so a misconfigured empty value cannot silently disable
+     * credential detection.
+     */
+    static boolean isLoginRedirect(int statusCode, String location, String baseUrl,
+                                   List<String> loginPathPatterns) {
+        if (statusCode != 301 && statusCode != 302 && statusCode != 303
+                && statusCode != 307 && statusCode != 308) {
+            return false;
+        }
+        if (location == null || location.isBlank()) {
+            // A redirect with no target cannot be proven to be a login bounce; keep the raw
+            // status rather than inventing a credential failure.
+            return false;
+        }
+        String path;
+        try {
+            String resolved = baseUrl == null || baseUrl.isBlank()
+                    ? location
+                    : URI.create(baseUrl).resolve(location).toString();
+            path = URI.create(resolved).getPath();
+        } catch (IllegalArgumentException malformed) {
+            return false;
+        }
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        String normalized = path.toLowerCase(java.util.Locale.ROOT);
+        for (String pattern : normalizeLoginPathPatterns(loginPathPatterns)) {
+            if (normalized.contains(pattern)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Lowercased, trimmed, blank-filtered fragments; empty input falls back to the defaults. */
+    private static List<String> normalizeLoginPathPatterns(List<String> patterns) {
+        if (patterns == null || patterns.isEmpty()) {
+            return DEFAULT_LOGIN_PATH_PATTERNS;
+        }
+        List<String> normalized = patterns.stream()
+                .filter(value -> value != null && !value.isBlank())
+                .map(value -> value.strip().toLowerCase(java.util.Locale.ROOT))
+                .toList();
+        return normalized.isEmpty() ? DEFAULT_LOGIN_PATH_PATTERNS : normalized;
     }
 
     /** Sanitized 401-semantics error for the gateway login-page shape; never carries tokens or page content. */
     static RestException loginPageException() {
+        return loginPageException("网关返回登录页");
+    }
+
+    static RestException loginPageException(String shape) {
         return new RestException(401,
-                "{\"detail\":\"凭证已失效（网关返回登录页），请更新凭证或检查 persistentToken 换牌配置\"}");
+                "{\"detail\":\"凭证已失效（" + shape + "），请更新凭证或检查 persistentToken 换牌配置\"}");
     }
 
     private byte[] sendBytes(String path) throws Exception {
         HttpResponse<byte[]> response = send(path, "GET", HttpRequest.BodyPublishers.noBody(), null,
                 HttpResponse.BodyHandlers.ofByteArray());
+        if (isLoginRedirect(response.statusCode(),
+                response.headers().firstValue("Location").orElse(null), baseUrl, loginPathPatterns)) {
+            // Download/artifact GETs hit the same gateway auth front as JSON GETs (evidence
+            // 2026-12-11: /agents/download/... + Accept */* -> 302 login). Surface 401 so the
+            // worker's executeWithRetry exchanges the persistentToken instead of failing raw.
+            throw loginPageException("网关重定向至登录页");
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RestException(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8),
                     response.headers().map());

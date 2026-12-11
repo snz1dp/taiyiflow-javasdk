@@ -5,13 +5,19 @@ import io.taiyiflow.sdk.transport.rest.RestClient;
 import io.taiyiflow.sdk.worker.auth.WorkerAuth;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 final class WorkerRestClient extends RestClient {
     private final WorkerAuth auth;
 
     WorkerRestClient(String baseUrl, WorkerAuth auth, Duration timeout, Map<String, String> credentialHeaders) {
-        super(baseUrl, auth::accessToken, timeout, credentialHeaders);
+        this(baseUrl, auth, timeout, credentialHeaders, null);
+    }
+
+    WorkerRestClient(String baseUrl, WorkerAuth auth, Duration timeout, Map<String, String> credentialHeaders,
+                     List<String> loginPathPatterns) {
+        super(baseUrl, auth::accessToken, timeout, credentialHeaders, loginPathPatterns);
         this.auth = auth;
     }
 

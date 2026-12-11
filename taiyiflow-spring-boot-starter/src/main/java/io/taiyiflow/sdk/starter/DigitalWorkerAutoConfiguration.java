@@ -47,6 +47,7 @@ public class DigitalWorkerAutoConfiguration {
                 .baseUrl(platform.getBaseUrl())
                 .serviceBaseUrl(platform.getServiceBaseUrl())
                 .authBaseUrl(platform.getAuthBaseUrl())
+                .loginPathPatterns(platform.getLoginPathPatterns())
                 .auth(auth)
                 .displayName(properties.getDisplayName())
                 .role(properties.getRole())

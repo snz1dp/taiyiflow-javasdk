@@ -196,10 +196,12 @@ public final class DigitalWorker {
         // PN-B (D5): tyac- principal credential travels in an independent header alongside the
         // gateway Bearer credential; injected at every worker-owned REST construction point.
         Map<String, String> principalHeaders = auth.principalCredentialHeaders();
-        this.restClient = new WorkerRestClient(baseUrl, auth, builder.requestTimeout, principalHeaders);
+        this.restClient = new WorkerRestClient(baseUrl, auth, builder.requestTimeout, principalHeaders,
+                builder.loginPathPatterns);
         TaskReporter reporter = builder.taskReporter != null ? builder.taskReporter
                 : new PlatformTaskReporter(auth,
-                new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, principalHeaders));
+                new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, principalHeaders,
+                        builder.loginPathPatterns));
         if (reporter instanceof PlatformTaskReporter platformReporter) {
             // D-AI4-CANCEL：取消终态确认走协同 WS task.status（REST PATCH 拒绝 cancelled）。
             platformReporter.cancelledStatusSender((taskId, cancelRequestId, expectedVersion) -> {
@@ -1022,6 +1024,7 @@ public final class DigitalWorker {
         private String baseUrl;
         private String serviceBaseUrl;
         private String authBaseUrl;
+        private java.util.List<String> loginPathPatterns;
         private WorkerAuth auth;
         private WorkerIdentity identity;
         private WorkerRegistrar workerRegistrar;
@@ -1100,6 +1103,20 @@ public final class DigitalWorker {
          */
         public Builder authBaseUrl(String value) {
             this.authBaseUrl = value;
+            return this;
+        }
+
+        /**
+         * Gateway login path fragments (worker.yml {@code login-path-patterns}) used to
+         * classify a redirect as a credential failure. The built-in default only matches
+         * {@code /login}, which reflects the locally observed gateway; production gateways
+         * serving the login page elsewhere (e.g. {@code /sso/auth}, {@code /portal/signin})
+         * must declare their own patterns or the bounce escapes as a raw 3xx and the
+         * persistentToken exchange never triggers (N-2). Declaring patterns <b>replaces</b>
+         * the defaults; unset keeps them.
+         */
+        public Builder loginPathPatterns(java.util.List<String> values) {
+            this.loginPathPatterns = values == null ? null : java.util.List.copyOf(values);
             return this;
         }
 

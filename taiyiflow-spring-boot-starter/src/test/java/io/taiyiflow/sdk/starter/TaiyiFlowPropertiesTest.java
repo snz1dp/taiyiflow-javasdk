@@ -64,6 +64,7 @@ class TaiyiFlowPropertiesTest {
             assertTrue(properties.getBrowser().isLoginGateDetection());
             assertTrue(properties.getBrowser().getLoginPathPatterns().isEmpty());
             assertNull(properties.getBrowser().getSsoLoginUrl());
+            assertNull(properties.getLoginPathPatterns(), "unset keeps RestClient built-in defaults");
             assertEquals("chat", properties.getRequest().getInputType());
             assertEquals("chat", properties.getRequest().getOutputType());
             assertEquals("AUTO", properties.getRequest().getImageGeneration());
@@ -118,6 +119,7 @@ class TaiyiFlowPropertiesTest {
                         "taiyiflow.browser.login-gate-detection=false",
                         "taiyiflow.browser.login-path-patterns=/sso/auth,/portal/signin",
                         "taiyiflow.browser.sso-login-url=https://sso.example.com/login",
+                        "taiyiflow.login-path-patterns=/sso/auth,/portal/signin",
                         "taiyiflow.request.model=qwen-max",
                         "taiyiflow.request.auto-loop-enabled=true",
                         "taiyiflow.request.client-type=desktop",
@@ -167,6 +169,8 @@ class TaiyiFlowPropertiesTest {
                     assertEquals(List.of("/sso/auth", "/portal/signin"),
                             properties.getBrowser().getLoginPathPatterns());
                     assertEquals("https://sso.example.com/login", properties.getBrowser().getSsoLoginUrl());
+                    assertEquals(java.util.List.of("/sso/auth", "/portal/signin"),
+                            properties.getLoginPathPatterns());
                     assertEquals("qwen-max", properties.getRequest().getModel());
                     assertTrue(properties.getRequest().isAutoLoopEnabled());
                     assertEquals("desktop", properties.getRequest().getClientType());

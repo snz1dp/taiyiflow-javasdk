@@ -469,6 +469,25 @@ class WorkerConfigLoaderTest {
     }
 
     @Test
+    void topLevelLoginPathPatternsLoadWithDefaultUnset(@TempDir Path directory) throws Exception {
+        // 顶层 login-path-patterns（REST 凭证判定），与 tools.browser 的同名项互不影响。
+        Path defaults = directory.resolve("defaults.yml");
+        Files.writeString(defaults, "base-url: http://localhost\n");
+        assertNull(new WorkerConfigLoader().load(defaults).loginPathPatterns(),
+                "unset keeps the RestClient built-in defaults");
+
+        Path configured = directory.resolve("login-paths.yml");
+        Files.writeString(configured, """
+                base-url: http://localhost
+                login-path-patterns:
+                  - /sso/auth
+                  - /portal/signin
+                """);
+        assertEquals(java.util.List.of("/sso/auth", "/portal/signin"),
+                new WorkerConfigLoader().load(configured).loginPathPatterns());
+    }
+
+    @Test
     void unknownBrowserPermissionModeFallsBackToAsk(@TempDir Path directory) throws Exception {
         Path configured = directory.resolve("configured.yml");
         Files.writeString(configured, """

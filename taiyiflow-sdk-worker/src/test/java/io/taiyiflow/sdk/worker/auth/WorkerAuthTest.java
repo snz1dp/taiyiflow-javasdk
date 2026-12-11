@@ -153,6 +153,156 @@ class WorkerAuthTest {
     }
 
     @Test
+    void gatewayLoginPageAndRedirectDriveExactlyOneExchangeAndRetry() throws Exception {
+        // N-2 端到端：网关以 200 登录页 / 302 重定向表达凭证失效时，RestClient 改写为 401，
+        // executeWithRetry 必须恰好换牌一次并重试成功——否则 persistentToken worker 卡死。
+        for (String shape : List.of("html200", "redirect302")) {
+            ssoCalls.set(0);
+            rotate.set(true);
+            MemoryCredentialStore shapeStore = new MemoryCredentialStore();
+            WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", shapeStore);
+            auth.authenticate(baseUrl);
+            assertEquals("access-1", auth.accessToken());
+
+            AtomicInteger attempts = new AtomicInteger();
+            RestClient client = new RestClient(baseUrl, auth::accessToken,
+                    java.time.Duration.ofSeconds(5), Map.of());
+            HttpServer gateway = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            RestClient shapeClient = new RestClient(
+                    "http://127.0.0.1:" + gateway.getAddress().getPort(),
+                    auth::accessToken, java.time.Duration.ofSeconds(5), Map.of());
+            gateway.createContext("/api/v1/probe", exchange -> {
+                if ("redirect302".equals(shape)) {
+                    exchange.getResponseHeaders().set("Location", "/xeai/login");
+                    exchange.sendResponseHeaders(302, -1);
+                } else {
+                    byte[] page = "<html>系统登录</html>".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "text/html;charset=UTF-8");
+                    exchange.sendResponseHeaders(200, page.length);
+                    exchange.getResponseBody().write(page);
+                }
+                exchange.close();
+            });
+            gateway.start();
+            try {
+                String token = auth.executeWithRetry(() -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        // 首次：真实网关形态，必须被识别为凭证失效。
+                        return shapeClient.get("/api/v1/probe").toString();
+                    }
+                    // 重试：换牌后的新令牌应被服务端接受。
+                    return client.get("/xeai/sso/salt?persistent_token=x").path("code").asText();
+                });
+                assertEquals("0", token, "retry after refresh must succeed");
+                assertEquals(2, attempts.get(), "exactly one retry");
+                assertEquals("access-2", auth.accessToken(), "token was exchanged");
+                assertEquals(2, ssoCalls.get(), "initial authenticate plus exactly one refresh");
+            } finally {
+                gateway.stop(0);
+            }
+        }
+    }
+
+    @Test
+    void redirectOnDeleteAndByteDownloadAlsoDrivesExactlyOneExchange() throws Exception {
+        // 真实网关取证（2026-12-11）：GET 类路径（含 /agents/download/）在 Accept */* 下返回
+        // 302 登录跳转。delete/getBytes 同样经 executeWithRetry，若底层不改写为 401 就不换牌。
+        for (String op : List.of("delete", "getBytes")) {
+            ssoCalls.set(0);
+            rotate.set(true);
+            WorkerAuth auth = WorkerAuth.persistentToken(
+                    INITIAL_PERSISTENT_TOKEN, "device-1", new MemoryCredentialStore());
+            auth.authenticate(baseUrl);
+            assertEquals("access-1", auth.accessToken());
+
+            AtomicInteger attempts = new AtomicInteger();
+            HttpServer gateway = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            RestClient shapeClient = new RestClient(
+                    "http://127.0.0.1:" + gateway.getAddress().getPort(),
+                    auth::accessToken, java.time.Duration.ofSeconds(5), Map.of());
+            RestClient okClient = new RestClient(baseUrl, auth::accessToken,
+                    java.time.Duration.ofSeconds(5), Map.of());
+            gateway.createContext("/api/v1/probe", exchange -> {
+                exchange.getResponseHeaders().set("Location",
+                        "/login/index.html?redirect_url=x&token=deadbeefcafe0123456789abcdef");
+                exchange.sendResponseHeaders(302, -1);
+                exchange.close();
+            });
+            gateway.start();
+            try {
+                String token = auth.executeWithRetry(() -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        if ("delete".equals(op)) {
+                            shapeClient.delete("/api/v1/probe");
+                        } else {
+                            shapeClient.getBytes("/api/v1/probe");
+                        }
+                        return "unreachable";
+                    }
+                    return okClient.get("/xeai/sso/salt?persistent_token=x").path("code").asText();
+                });
+                assertEquals("0", token, op + ": retry after refresh must succeed");
+                assertEquals(2, attempts.get(), op + ": exactly one retry");
+                assertEquals("access-2", auth.accessToken(), op + ": token was exchanged");
+                assertEquals(2, ssoCalls.get(), op + ": initial authenticate plus one refresh");
+            } finally {
+                gateway.stop(0);
+            }
+        }
+    }
+
+    @Test
+    void customLoginPathPatternsRestoreExchangeOnNonLoginGatewaySurface() throws Exception {
+        // 生产网关登录页不含 /login（如 /sso/auth）：默认片段漏判 → 裸 302 逃逸、零换牌；
+        // 声明 login-path-patterns 后必须恢复「恰好一次换牌 + 重试成功」。
+        for (boolean declared : new boolean[] {false, true}) {
+            ssoCalls.set(0);
+            rotate.set(true);
+            WorkerAuth auth = WorkerAuth.persistentToken(
+                    INITIAL_PERSISTENT_TOKEN, "device-1", new MemoryCredentialStore());
+            auth.authenticate(baseUrl);
+            assertEquals("access-1", auth.accessToken());
+
+            AtomicInteger attempts = new AtomicInteger();
+            HttpServer gateway = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            RestClient shapeClient = new RestClient(
+                    "http://127.0.0.1:" + gateway.getAddress().getPort(),
+                    auth::accessToken, java.time.Duration.ofSeconds(5), Map.of(),
+                    declared ? List.of("/sso/auth") : null);
+            RestClient okClient = new RestClient(baseUrl, auth::accessToken,
+                    java.time.Duration.ofSeconds(5), Map.of());
+            gateway.createContext("/api/v1/probe", exchange -> {
+                exchange.getResponseHeaders().set("Location", "/sso/auth?token=deadbeefcafe0123456789abcdef");
+                exchange.sendResponseHeaders(302, -1);
+                exchange.close();
+            });
+            gateway.start();
+            try {
+                if (!declared) {
+                    // 反证：未声明时该形态确实漏判（本次配置项要解决的缺口）。
+                    RestClient.RestException escaped = assertThrows(RestClient.RestException.class,
+                            () -> shapeClient.get("/api/v1/probe"));
+                    assertEquals(302, escaped.getStatusCode(), "raw 3xx escapes without declaration");
+                    assertEquals(1, ssoCalls.get(), "no exchange happened");
+                    continue;
+                }
+                String token = auth.executeWithRetry(() -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        return shapeClient.get("/api/v1/probe").toString();
+                    }
+                    return okClient.get("/xeai/sso/salt?persistent_token=x").path("code").asText();
+                });
+                assertEquals("0", token, "retry after refresh must succeed");
+                assertEquals(2, attempts.get(), "exactly one retry");
+                assertEquals("access-2", auth.accessToken(), "token was exchanged");
+                assertEquals(2, ssoCalls.get(), "initial authenticate plus exactly one refresh");
+            } finally {
+                gateway.stop(0);
+            }
+        }
+    }
+
+    @Test
     void serverAndNetworkFailuresPreserveCredentialsButRejectionClearsThem() throws Exception {
         WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store);
         auth.authenticate(baseUrl);

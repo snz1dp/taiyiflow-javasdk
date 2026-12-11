@@ -25,7 +25,19 @@ public record WorkerConfig(
         Request request,
         Permission permission,
         String serviceBaseUrl,
-        String authBaseUrl) {
+        String authBaseUrl,
+        List<String> loginPathPatterns) {
+
+    /** Source-compatible constructor for callers predating login-path-patterns. */
+    public WorkerConfig(String baseUrl, Auth auth, Identity identity, Path workspace, String clientId,
+                        String deviceId, RecoveryPolicy recoveryPolicy, PermissionPolicy permissionPolicy,
+                        Approval approval, Execution execution, Extensions extensions, Path stateDir, Outbox outbox,
+                        Tools tools, Request request, Permission permission, String serviceBaseUrl,
+                        String authBaseUrl) {
+        this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
+                approval, execution, extensions, stateDir, outbox, tools, request, permission,
+                serviceBaseUrl, authBaseUrl, null);
+    }
 
     public WorkerConfig {
         recoveryPolicy = recoveryPolicy == null ? RecoveryPolicy.AUTO : recoveryPolicy;
@@ -37,6 +49,8 @@ public record WorkerConfig(
         tools = tools == null ? new Tools(false, List.of(), false, null, null, null, null, null) : tools;
         request = request == null ? Request.defaults() : request;
         permission = permission == null ? new Permission(null, null, null) : permission;
+        // Null keeps the RestClient built-in defaults; blank entries are dropped there.
+        loginPathPatterns = loginPathPatterns == null ? null : List.copyOf(loginPathPatterns);
     }
 
     /** Source-compatible constructor for callers predating the fine-grained permission section. */

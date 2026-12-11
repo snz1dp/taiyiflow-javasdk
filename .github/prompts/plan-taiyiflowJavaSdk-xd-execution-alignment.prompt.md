@@ -25,7 +25,8 @@
 - 不改声明路径的沙盒边界：`safeDeclaredPath` 不跟随末级 symlink、不出审计沙盒；目录展开同样受此约束。
 - 不改 `is_artifact=false` 语义（临时文件不出现在变更列表）。
 - XD-B 不改 401 既有换牌链路（`refreshAfterUnauthorized` 世代去重原样复用）；不新增第二种换牌通道；不改 `auth-base-url`（D-AUTH-BASE 修复保持）。
-- XD-B 判定只认「302 且 Location 跳出 API 前缀」；API 前缀内的正常重定向不算失效（镜像 Electron 注释口径）。**不跟随重定向**（HttpClient 保持默认 NEVER，避免拿到 200 HTML 后无法区分登录页与正常响应）。
+- XD-B 判定只认「302 且 Location 跳出 API 前缀」；API 前缀内的正常重定向不算失效（镜像 Electron 注释口径）。**不跟随重定向**（HttpClient 保持默认 NEVER，正是靠此拿到原始 3xx 才能判定）。
+  - ~~口径补强（2026-12-11，§7.6）：任何 3xx 重定向均判凭证异常，不再按 Location 前缀区分——API 端点不存在「正常重定向」语义。~~ **该推论已被真实取证推翻（2026-12-12，§7.7 / D-XD302-CANON）**：后端对**有效凭证**也发 307 斜杠规范化重定向（`/client/principals/` → `/client/principals`、`/download/x.txt` → `/download/x.txt/`），API 面内确实存在正常重定向。最终口径回到 Location 判别——**仅重定向目标指向登录面才判凭证失效**，API 面内重定向 / 无 Location / 畸形 Location 一律保持原状态码；304 不在此列。
 - 换牌重试仅一次；重试后仍失效按原 HTTP 错误处理，不无限循环。
 - 凭证与日志脱敏不变（约束 11）：302 判定与错误文案不得携带令牌或完整 Location URL 中的敏感 query。
 
@@ -204,7 +205,7 @@
 
 1. **N-2 在本机网关形态下不可复现**：`RestClient.send`（RestClient.java:246）对**所有请求（含认证请求）固定携带 `Accept: application/json`** → 网关走 B/F/G 分支返回 401 JSON → `WorkerAuth.executeWithRetry` 既有 401 换牌路径**已经正确覆盖** persistentToken 失效场景。原 N-2「302 不识别」的前提（网关返回 302）在本机环境不成立。
 2. **真实存在的边界形态是「200 HTML 登录页直出」**（A/C/E/I）：仅当客户端 Accept 协商为 HTML/`*/*` 时出现。SDK 主链路固定 Accept json 不会命中；但 `getUnauthenticated` 探针与任何未来去掉 Accept 头的改动会命中——200 HTML 会被 `sendJson` 当 JSON 解析抛 Jackson 异常，以「解析错误」而非「凭证失效」逃逸。
-3. **302 + Location 形态未在本机网关观察到**（`redirect_url` 恒空）。Electron 的 302 判定对应的是生产网关/其他部署形态，本机无法取证证实或证伪。
+3. ~~**302 + Location 形态未在本机网关观察到**（`redirect_url` 恒空）。Electron 的 302 判定对应的是生产网关/其他部署形态，本机无法取证证实或证伪。~~ **已失效（2026-12-12）**：网关形态变更后 302 真实存在（Accept `*/*`/`text/html`/空 Bearer → 302 `/login/index.html`，Location 携带 `token=` 参数），重新取证与真实验收见 §7.7 与 acceptance-taiyiflowJavaSdk-xd302-real-platform.prompt.md。
 4. `auth-base-url` 分离组合（取证项 4）：换牌走 `/xeai` 根路径（H 项证实要求 JWT），业务走 `/taiyi/composer` 前缀，与 D-AUTH-BASE 定案一致；业务失效判定前缀应取业务 baseUrl。
 
 **待决策（XD-B1 → XD-B2 门槛）**：按第 5 条停下，XD-D6/D7 需修订后再实施。候选方向：
@@ -232,7 +233,60 @@
 - `WorkerAuthTest` 13→15 项：⑥persistentToken 端到端——业务 server 首次 200 HTML 登录页 → RestClient 转 401 → executeWithRetry 换牌恰好一次 + 重试成功（businessCalls=2、ssoCalls=2）；⑦反证：apiKey 形态同形态 → 401 原样抛、businessCalls=1、ssoCalls=0、文案零凭证。15/15 通过。
 - 全仓 `./mvnw test` BUILD SUCCESS（core 683 + plugins 161 + worker 207 + collaboration 81 + browser 13 + starter 36 + examples 14，零失败）。
 
-**遗留（非阻塞）**：302+Location 形态若在生产网关出现，须先取证再按原 XD-D6/D7 设计立项；N-2 原「302 不识别」定性以 §7.2 取证更正为准（主链路 Accept json 下不成立，真实边界是 200 HTML 直出，已闭环）。
+**遗留（非阻塞）**：N-2 原「302 不识别」定性以 §7.2 取证更正为准（主链路 Accept json 下不成立，真实边界是 200 HTML 直出，已闭环）。~~302+Location 形态若在生产网关出现，须先取证再按原 XD-D6/D7 设计立项~~ **已于 2026-12-11 按用户口径补强实施，见 §7.7**。
+
+### 7.7 XD-B2 口径补强：2xx 非 JSON 与 302 均判异常（2026-12-11，用户口径定案；2026-12-12 真实验收收窄）
+
+**用户口径**：「2xx 返回非 JSON 与 302 都算不正常。」据此推翻 §7.3 的两处保守收敛——①判定不再限于 `text/html`；②302 不再「不实现」。
+
+**取证补充**：JDK `HttpClient` 默认重定向策略为 `NEVER`，302 原样返回并落入 `>=300` 分支抛 `RestException(302)`，而 `WorkerAuth.executeWithRetry` **只认 401** → persistentToken 形态不换牌、worker 卡死。这正是 N-2 的原始症状，§7.3 只堵了 200 HTML 那一半，302 半边仍敞口。本机未观察到该形态不等于生产不存在，按用户口径一并覆盖。
+
+改动面（仅 core 1 文件 + 测试）：
+
+| 文件 | 改动 |
+|------|------|
+| `core/transport/rest/RestClient.java` | `isLoginHtml` → `isNonJsonSuccess(status, contentType, body)`：**按正文判定而非 Content-Type**（正文非合法 JSON 文档即异常，覆盖 HTML/text-plain/无类型；空体 2xx 如 204 放行）；新增 `isLoginRedirect(status)`（301/302/303/307/308，304 不算）；`sendJson` 与 `getUnauthenticated` 均在**非 2xx 抛出之前**先判重定向（否则 302 到不了判定）→ `loginPageException("网关重定向至登录页")`；detail 脱敏不变，不回显 Location |
+| `worker/auth/WorkerAuth.java` | **仍零改动**（转 401 后既有世代去重换牌天然覆盖） |
+
+**关键设计取舍（回归取证得出）**：初版按 Content-Type 判定导致 `AgentSessionTaskHandlerTest` 26 项失败——该测试共享 `respond()` 把**所有**响应标为 `text/event-stream`，含 JSON REST 端点。这暴露了按头判定的真实脆弱性：标错类型会把合法 JSON 误判为凭证失效。故改为**正文驱动**（`{`/`[` 起头且 Jackson 实际解析成功才算 JSON），既满足用户口径又不误伤 mislabeled JSON。
+
+测试：`RestClientTest` 7→11 项（非 JSON 判定矩阵含 mislabeled JSON 反证 + 形似 JSON 解析失败正证、重定向判定矩阵含 304 反证、认证 GET 302→401 且不泄漏 Location、探针 302→401、text/plain 200→401）；`WorkerAuthTest` 15→16 项（**N-2 端到端主证**：200 HTML 与 302 两形态各验恰好换牌一次 + 重试成功，attempts=2、ssoCalls=2、accessToken=access-2）。全仓 `./mvnw test` **BUILD SUCCESS，1266 项零失败**（1 项原有 skip）。
+
+#### 7.7.1 真实网关验收与 D-XD302-CANON 回归修复（2026-12-12）
+
+用户告知「302 的形态在网关已准备好」，据此补真实验收，报告 **acceptance-taiyiflowJavaSdk-xd302-real-platform.prompt.md**（15/15 PASS × 2 轮）。
+
+**取证推翻 §7.2 第 3 条**：网关现已真实返回 302（Accept `*/*`/`text/html`/空 Bearer → `/login/index.html`），且 **Location 携带 `token=` 查询参数**（脱敏面必须覆盖 Location，不止 Bearer）。Accept json 主链路仍 401 JSON 不变；POST/DELETE 恒 401。
+
+**补齐既有缺口**：`delete()` 与 `sendBytes()` 此前完全无 302 判定，而两者都经 `WorkerRestClient.executeWithRetry` → 裸 302 逃逸、不换牌，是 N-2 的另一半敞口。本次一并补齐（四处调用点统一）。
+
+**D-XD302-CANON（本次改动自引入回归，已修复）**：初版 `isLoginRedirect(status)` 把 301/302/303/307/308 一律判失效。真实取证发现**后端对有效凭证也发 307 斜杠规范化重定向**（`/client/principals/` → `/client/principals`、`/download/x.txt` → `/download/x.txt/`），被误改写成 401 并触发无谓换牌，打断正常调用。根因是丢弃了原 XD-D6 的 Location 判别。**修复**：`isLoginRedirect(status, location, baseUrl)` 三参——仅当解析后目标路径指向登录面（`/login`、`/sso/login`、`/login.html`）才判失效；API 面内重定向、无 Location、畸形 Location 保持原状态码。
+
+**真实主证 R302-11**：认证客户端令牌丢失 → 真实网关 302 → 转 401 → **恰好一次换牌** + 重试成功（attempts=2、generation +1）。此前只有本地 stub，本次为真实链路。**反证 R302-14**：有效凭证 307 保持 307、零换牌、generation 不变。
+
+测试：`RestClientTest` 11→16 项（新增 delete/getBytes 真实形态 302→401、Location token 脱敏、304/503 不改写反证、**合法 307 三面回归锁定**、Location 判别矩阵含相对/绝对/畸形）；`WorkerAuthTest` 16→17 项（delete/getBytes 各验恰好一次换牌）。全仓 `./mvnw test` **BUILD SUCCESS，1272 项零失败**（1 项原有 skip）。凭证经 0600 临时文件注入、验收后删除，4 份日志凭证扫描 0 命中。
+
+#### 7.7.2 登录面路径可配置化（2026-12-12，收口 §7.7.1 遗留风险）
+
+**动机**：§7.7.1 的登录面判定硬编码 `/login` 片段，仅反映本机网关取证形态。生产网关若把登录页放在 `/sso/auth`、`/portal/signin` 等不含 `/login` 的路径，判定漏判 → 裸 3xx 逃逸 → `executeWithRetry` 不换牌 → persistentToken worker 卡死，即 N-2 复发。原报告已把这条列为上线前须人工核对的风险项，本次以配置项消除。
+
+**设计**：沿用 `BrowserSettings.loginPathPatterns`（AT-D7）既有语义——**声明即替换默认值**而非叠加，便于收紧避免误判；缺省或空列表回落内置默认，不静默关闭检测。匹配对象仍是解析后的 pathname（大小写不敏感子串匹配，相对/绝对 Location 均可），**Location 判别与脱敏口径完全不变**，只把「什么算登录面」外置。内置默认收敛为单片段 `/login`——`/sso/login`、`/login.html` 在子串匹配下已被其涵盖，行为与原硬编码逐字等价（既有 16 项测试零修改通过即为反证）。
+
+改动面：
+
+| 文件 | 改动 |
+|------|------|
+| `core/transport/rest/RestClient.java` | 新增 `DEFAULT_LOGIN_PATH_PATTERNS` + `loginPathPatterns` 字段 + 5 参构造；`isLoginRedirect` 增 4 参重载（3 参静态重载保留，委托默认值，既有调用与测试零改动）；`normalizeLoginPathPatterns` 归一化（trim/小写/去空白/空回落）；四处调用点（sendJson/getUnauthenticated/delete/sendBytes）统一透传实例字段 |
+| `worker/WorkerRestClient.java` | 5 参构造透传 |
+| `worker/DigitalWorker.java` | `Builder.loginPathPatterns(List<String>)`；两处 RestClient 构造点（WorkerRestClient + PlatformTaskReporter）均接线 |
+| `worker/WorkerConfig.java` | 顶层 `loginPathPatterns` 组件 + 兼容构造（既有 18 参调用零改动） |
+| `worker/DigitalWorkerMain.java` | `.loginPathPatterns(config.loginPathPatterns())` |
+| `starter/TaiyiFlowProperties.java` + `DigitalWorkerAutoConfiguration.java` | `taiyiflow.login-path-patterns` 属性与装配接线 |
+| `deploy/worker.yml`、`docs/deployment.md`、`docs/digital-worker.md` | 配置样例与口径说明 |
+
+测试新增 5 项：`RestClientTest` 16→19（非 `/login` 网关片段矩阵含「声明替换默认」反证 + 大小写/空白归一化 + 声明后 API 面内 307 仍不误判；null/空/全空白回落默认反证；端到端四调用面在声明后均转 401 且 Location token 仍不泄漏，**未声明时确实逃逸 302** 作为缺口正证）；`WorkerAuthTest` 17→18（`/sso/auth` 形态：未声明零换牌 vs 声明后恰好一次换牌 + 重试成功，attempts=2、ssoCalls=2、access-2）；`WorkerConfigLoaderTest` +1（顶层键缺省 null / 显式列表）；`TaiyiFlowPropertiesTest` 补 2 处断言（缺省 null / 逗号列表绑定）。全仓 `./mvnw test` **BUILD SUCCESS，1277 项零失败零错误**（1 项原有 skip）。
+
+**遗留**：真实网关验收仍待生产形态样本——本机网关登录页含 `/login`，无法真实取证非 `/login` 形态，本次配置项的正确性由单测（含缺口正证与替换语义反证）覆盖。生产上线前仍建议取一次真实 Location 样本核对所声明片段。
 
 ### 7.4 冒烟观察项 OBS-XD-1：本地工具派发依赖发起端协同在线（2026-12-10，定性为平台既定语义，非缺陷）
 

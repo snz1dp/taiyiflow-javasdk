@@ -81,6 +81,12 @@ base-url: http://taiyiflow-platform:8080     # 必填（用户通道）
                                               # 网关的 /xeai 路由挂在网关根路径而非业务通道下，
                                               # 网关部署 + PERSISTENT_TOKEN 时须配置为网关 origin；
                                               # 缺省用 base-url 换牌（直连部署零变化）；apiKey/jwt 不换牌，忽略此键
+# login-path-patterns:                        # 可选；判定「重定向到登录页 = 凭证失效」的路径片段。
+#   - /sso/auth                               # 内置默认仅 /login（本机网关形态）；生产网关登录页
+#   - /portal/signin                          # 不含 /login 时必须声明，否则跳转会以裸 3xx 逃逸、
+                                              # persistentToken 不换牌（N-2）。声明即替换默认值；
+                                              # 缺省/空列表保持默认。与 tools.browser 同名键互不影响。
+                                              # 常见网关形态与取样方法见下文「登录面路径配置」
 auth:                                         # 必填
   type: API_KEY                               # API_KEY | JWT | PERSISTENT_TOKEN
   token-secret: TAIYIFLOW_API_KEY             # 环境变量名（不是令牌本身！）
@@ -245,6 +251,113 @@ DigitalWorker 经 Dashserv 网关接入平台时，**SDK 侧认证统一走 `Aut
 | `gateway_dashserv_token_expires` | `600` | 令牌有效期（秒） |
 
 直连（无网关）且后端要求凭证头的场景，`TaiyiAgent.Builder.credentialHeaders(Map)` 可随请求附带上述头；DigitalWorker 形态以网关注入为准，不在 SDK 内伪造身份。网关路由注册与部署细节参见后端 `doc/deploy/智能体开发底座安装部署说明.md` §8 与 `plan-gatewayDashservCallerIdentity.prompt.md`。
+
+## 登录面路径配置（login-path-patterns）
+
+**主要为 `auth.type: PERSISTENT_TOKEN` 而设**——只有它会因凭证失效而换牌重试，配错会导致 worker 卡死。apiKey/jwt 不换牌，本键仅影响错误的呈现（登录跳转报 401 而非裸 3xx），不影响成败；直连部署（无网关登录页）保持缺省即可。
+
+### 为什么必须配对
+
+网关在凭证失效时通常不返回 401，而是 **3xx 跳转到登录页**。SDK 据此判定「凭证失效 → 换牌重试」，但**只有跳转目标的 pathname 命中登录面片段才算**。内置默认只有 `/login`（本机融合网关的取证形态）。若生产网关把登录页放在不含 `/login` 的路径上，跳转会以**裸 3xx 逃逸**，`executeWithRetry` 只认 401 → persistentToken 永不换牌 → worker 卡死（缺陷 N-2）。
+
+### 匹配语义（照此写片段，不要写正则）
+
+| 规则 | 说明 |
+|------|------|
+| 子串匹配，非正则 | `/sso` 会命中 `/sso/auth`、`/sso/login.jsp`、`/gateway/sso/entry` |
+| 只看 pathname | query 与 fragment **不参与**匹配，`?redirect=/login` 不会误判 |
+| 大小写不敏感 | 片段与路径均转小写；`/SSO/Auth` 与 `/sso/auth` 等价 |
+| 相对/绝对 Location 均可 | 先按 `base-url` 解析再取 path，`../login` 与 `https://gw/sso/auth` 都能识别 |
+| 声明即**替换**默认值 | 不是叠加。声明后 `/login` 不再自动命中，需要就一并列出 |
+| 缺省/空列表/全空白 → 默认 | 配错成空值不会静默关闭凭证检测 |
+| 生效状态码 | 301/302/303/307/308；304 与无 Location、畸形 Location 一律不判失效 |
+| 前后空白自动 trim | `- " /sso/auth "` 等价于 `- /sso/auth` |
+
+### 常见网关形态示例
+
+> ⚠️ 下表是**按常见 SSO 产品惯例给出的候选片段，不是本 SDK 已实测的路径**。除 `/login` 外均未在真实网关取证（本机网关登录页含 `/login`，无法覆盖其他形态）。**上线前务必按下节取样核对**，不要直接照抄。
+
+```yaml
+# ① 统一 SSO / CAS 风格（登录入口在 /sso 或 /cas 下）
+login-path-patterns:
+  - /sso
+  - /cas/login          # 已含 login，列出仅为显式可读
+
+# ② 门户 / 工作台风格（signin、passport、account 等命名）
+login-path-patterns:
+  - /portal/signin
+  - /passport
+  - /account/signin
+
+# ③ OAuth2 / OIDC 授权端点（失效时跳授权页而非登录页）
+login-path-patterns:
+  - /oauth2/authorize
+  - /oauth/authorize
+  - /connect/authorize
+
+# ④ 企业 IdP 前置（Keycloak / ADFS / 自建认证中心）
+login-path-patterns:
+  - /realms             # Keycloak: /realms/{realm}/protocol/openid-connect/auth
+  - /adfs/ls            # ADFS WS-Federation 登录端点
+  - /auth/realms
+
+# ⑤ 混合形态：既要覆盖生产登录面，又保留内置默认
+login-path-patterns:
+  - /login              # 声明会替换默认值，需要保留就显式写回
+  - /sso/auth
+  - /portal/signin
+```
+
+Spring Boot 侧等价写法（逗号分隔）：
+
+```properties
+taiyiflow.login-path-patterns=/login,/sso/auth,/portal/signin
+```
+
+编程式装配：`DigitalWorker.builder().loginPathPatterns(List.of("/login", "/sso/auth"))`。
+
+### 上线前取样核对（两步）
+
+**第一步：取真实 Location。** 用一个**故意失效**的 Bearer 打业务接口，看网关跳到哪里：
+
+```bash
+curl -sS -o /dev/null -D - \
+  -H 'Authorization: Bearer invalid-token-for-probe' \
+  -H 'Accept: */*' \
+  'http://<gateway>/taiyi/composer/api/v1/agents/client/principals' \
+  | grep -iE '^(HTTP/|location:)'
+```
+
+> 探针用主体列表 GET（`ClientDirectoryClient.principals()`，只读、账号凭证可访问）。注意 `tasks` 不是 REST GET 端点——协同任务补投走 WS `tasks.fetch_recent`，别拿它当探针。
+
+- 返回 **401** → 网关走标准语义，本节无需配置。
+- 返回 **3xx + Location** → 取其 **path 部分**（去掉 `?` 之后），从中挑一段稳定前缀作片段。例如 `Location: /sso/auth?service=...&token=...` → 配 `/sso/auth`（或更宽的 `/sso`）。
+- 返回 **200 且正文是 HTML 登录页** → 这是**另一种形态**（XD-B1）：SDK 已独立识别「2xx 但响应体非 JSON」并改写为 401，换牌照常触发，**不依赖本键**。此时 `login-path-patterns` 配了也不参与判定，无需配置。
+
+**第二步：验证不会误判。** 用**有效凭证**打一个带尾斜杠的 API 路径，确认正常重定向没被当成登录跳转：
+
+```bash
+curl -sS -o /dev/null -D - \
+  -H "Authorization: Bearer ${TAIYIFLOW_ACCESS_TOKEN}" \
+  'http://<gateway>/taiyi/composer/api/v1/agents/client/principals/' \
+  | grep -iE '^(HTTP/|location:)'
+```
+
+后端对有效凭证也会发 **307 斜杠规范化重定向**，Location 仍在 API 面内。所声明的片段**不得命中该 Location**，否则正常调用会被改写成 401 并触发无谓换牌（历史缺陷 D-XD302-CANON）。据此避免过宽片段：
+
+| 不建议 | 原因 |
+|--------|------|
+| `/` 或空串 | 命中一切路径，所有重定向都判失效 |
+| `/api`、`/agents`、`/taiyi` | 与业务路径前缀重叠，必然误判正常 307 |
+| 单个字母如 `/a` | 子串匹配下极易命中业务路径 |
+
+片段宁窄勿宽：优先 `/sso/auth` 这类两段路径，只有确认网关登录面统一挂在某前缀下时才用 `/sso` 这类单段。
+
+### 排查线索
+
+persistentToken worker 反复失败但**日志无换牌记录**、异常里出现裸 `RestException(302)`（或 301/303/307/308），基本就是登录面漏判——按上面第一步取样后补配片段即可，无需改代码。
+
+反之，若异常状态码是 **401 且 detail 不含登录页正文**，说明失效已被正确识别（无论来自 3xx 判别还是 200 非 JSON 判别），此时问题在换牌链路本身（`auth-base-url` 是否指向网关 origin、persistentToken 是否已失效），不是本键。相关设计与验收见 [digital-worker.md](digital-worker.md) 认证章节与 XD 计划 §7.7.2。
 
 ## 观测
 

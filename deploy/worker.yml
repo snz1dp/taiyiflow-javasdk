@@ -135,3 +135,10 @@ extensions:
 # Gateway deployments: /xeai SSO routes live at the gateway root, not under
 # /taiyi/composer — point the exchange (and 401 refreshes) at the gateway origin:
 # auth-base-url: http://gateway
+#
+# Gateway login surfaces whose path does not contain /login must be declared, or a
+# credential-rejection redirect escapes as a raw 3xx and the persistentToken exchange
+# never triggers. Declaring patterns REPLACES the built-in default (/login):
+# login-path-patterns:
+#   - /sso/auth
+#   - /portal/signin

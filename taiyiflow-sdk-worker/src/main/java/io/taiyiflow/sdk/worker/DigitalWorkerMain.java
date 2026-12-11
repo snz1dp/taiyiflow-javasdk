@@ -47,6 +47,7 @@ public final class DigitalWorkerMain {
                 .baseUrl(config.baseUrl())
                 .serviceBaseUrl(config.serviceBaseUrl())
                 .authBaseUrl(config.authBaseUrl())
+                .loginPathPatterns(config.loginPathPatterns())
                 .auth(auth)
                 .displayName(identity.displayName())
                 .role(identity.role())

@@ -41,6 +41,16 @@ public class TaiyiFlowProperties {
     private String authBaseUrl;
 
     /**
+     * Gateway login path fragments used to classify a redirect as a credential failure
+     * (worker.yml {@code login-path-patterns}). The built-in default matches only
+     * {@code /login}; a gateway serving its login page elsewhere (e.g. {@code /sso/auth},
+     * {@code /portal/signin}) must declare its own patterns, otherwise the bounce escapes
+     * as a raw 3xx and the persistentToken exchange never triggers (N-2). Declaring
+     * patterns replaces the defaults; unset keeps them.
+     */
+    private List<String> loginPathPatterns;
+
+    /**
      * API key for authentication.
      */
     private String apiKey;
@@ -383,6 +393,8 @@ public class TaiyiFlowProperties {
     public void setServiceBaseUrl(String serviceBaseUrl) { this.serviceBaseUrl = serviceBaseUrl; }
     public String getAuthBaseUrl() { return authBaseUrl; }
     public void setAuthBaseUrl(String authBaseUrl) { this.authBaseUrl = authBaseUrl; }
+    public List<String> getLoginPathPatterns() { return loginPathPatterns; }
+    public void setLoginPathPatterns(List<String> loginPathPatterns) { this.loginPathPatterns = loginPathPatterns; }
     public String getApiKey() { return apiKey; }
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public String getFlowId() { return flowId; }
