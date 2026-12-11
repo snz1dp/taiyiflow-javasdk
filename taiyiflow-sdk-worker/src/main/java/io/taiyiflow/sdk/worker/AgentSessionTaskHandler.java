@@ -213,6 +213,11 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     private ChatRequest todoChatRequest(CollaborationPlugin.TaskDispatch task) {
         ChatRequest request = new ChatRequest();
         request.setInputValue(task.inputValue);
+        // Dispatch attachments ride along as the run's input files (same field the chat API
+        // names "files"); the backend resolves them against the uploading session's records.
+        if (task.files != null && !task.files.isEmpty()) {
+            request.setInputFiles(List.copyOf(task.files));
+        }
         if (task.requestMode != null && !task.requestMode.isBlank()) {
             if (!Set.of("ask", "plan", "agent").contains(task.requestMode)) {
                 throw new IllegalArgumentException("todo task requires a valid request_mode, got: "

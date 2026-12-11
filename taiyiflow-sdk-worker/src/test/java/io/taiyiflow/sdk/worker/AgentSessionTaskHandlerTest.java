@@ -1908,6 +1908,26 @@ class AgentSessionTaskHandlerTest {
     }
 
     @Test
+    void todoTaskForwardsAttachmentsAsInputFiles() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            CollaborationPlugin.TaskDispatch task = todoTask("flow-1", "agent");
+            task.files = List.of("flow-1/session-1/report.docx", "flow-1/session-1/data.xlsx");
+            handler.execute(task, progress -> { });
+
+            // 附件以对话请求的 files 字段透传（ChatRequest.inputFiles 的序列化名）。
+            JsonNode files = requests.get(0).path("files");
+            assertEquals(2, files.size());
+            assertEquals("flow-1/session-1/report.docx", files.get(0).asText());
+            assertEquals("flow-1/session-1/data.xlsx", files.get(1).asText());
+        }
+    }
+
+    @Test
     void todoTaskWithMismatchedFlowFailsWithoutChat() throws Exception {
         AtomicInteger chatRequests = new AtomicInteger();
         server.createContext("/api/v1/run/flow-2/stream", exchange -> {

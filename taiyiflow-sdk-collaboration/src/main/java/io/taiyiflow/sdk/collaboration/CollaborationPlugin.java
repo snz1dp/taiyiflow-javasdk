@@ -12,8 +12,10 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -1171,6 +1173,18 @@ public class CollaborationPlugin {
         task.scheduleId = text(payload, "schedule_id");
         task.runRecordId = text(payload, "run_record_id");
         task.requestMode = firstText(command, payload, "request_mode");
+        // Attachments (backend dispatch_todo_task command_payload.files): upload-relative paths in
+        // the same shape as the chat request's files; absent, empty or all-blank stays null.
+        JsonNode filesNode = command.path("files");
+        if (filesNode.isArray()) {
+            List<String> files = new ArrayList<>();
+            for (JsonNode file : filesNode) {
+                if (file.isTextual() && !file.asText().isBlank()) {
+                    files.add(file.asText());
+                }
+            }
+            task.files = files.isEmpty() ? null : files;
+        }
         // PN-C: observation-only todo fields (backend dispatch_todo_task command_payload).
         // Never used for execution decisions; notify_on_terminal is consumed server-side.
         String targetPrincipalId = firstText(command, payload, "target_principal_id");
@@ -1385,6 +1399,8 @@ public class CollaborationPlugin {
         public String scheduleId;
         public String runRecordId;
         public String requestMode;
+        /** Attachment paths from the dispatch command (null when the dispatch carries none). */
+        public List<String> files;
         public String instanceId;
         /** PN-C: todo target principal (observation only; null when absent). */
         public String targetPrincipalId;

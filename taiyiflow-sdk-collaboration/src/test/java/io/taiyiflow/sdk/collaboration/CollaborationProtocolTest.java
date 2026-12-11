@@ -701,6 +701,22 @@ class CollaborationProtocolTest {
     }
 
     @Test
+    void taskFromPayloadParsesTodoAttachments() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        JsonNode payload = mapper.readTree("""
+                {"task_id":"todo-4","task_kind":"todo","command":{"prompt":"p","flow_id":"flow-1","files":["flow-1/session-1/report.docx"," ","",7]}}
+                """);
+        CollaborationPlugin.TaskDispatch task = CollaborationPlugin.taskFromPayload(payload, "task");
+        // 后端 dispatch_todo_task 归一化后的附件路径；非字符串与空白项忽略。
+        assertEquals(java.util.List.of("flow-1/session-1/report.docx"), task.files);
+        JsonNode emptyPayload = mapper.readTree("""
+                {"task_id":"todo-5","task_kind":"todo","command":{"prompt":"p","files":[]}}
+                """);
+        org.junit.jupiter.api.Assertions.assertNull(
+                CollaborationPlugin.taskFromPayload(emptyPayload, "task").files);
+    }
+
+    @Test
     void taskFromPayloadParsesCallerIdentityFromTopLevel() throws Exception {
         // 后端 _build_dispatch_payload：source_principal_type/source_principal_id 在顶层，
         // 不在 command 内；agent 形态 source_principal_id 是主体 id。
