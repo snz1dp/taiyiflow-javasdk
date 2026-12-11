@@ -68,6 +68,12 @@ public class RestClient {
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RestException(response.statusCode(), response.body());
         }
+        if (isLoginHtml(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null))) {
+            // Probe endpoints expect JSON too; a login page here means the gateway is
+            // fronting the path with auth. Keep the 401 semantics but no refresh is
+            // attempted by callers of this unauthenticated path.
+            throw loginPageException();
+        }
         if (response.body() == null || response.body().isBlank()) {
             return mapper.createObjectNode();
         }
@@ -205,10 +211,34 @@ public class RestClient {
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RestException(response.statusCode(), response.body(), response.headers().map());
         }
+        if (isLoginHtml(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null))) {
+            throw loginPageException();
+        }
         if (response.body() == null || response.body().isBlank()) {
             return mapper.createObjectNode();
         }
         return mapper.readTree(response.body());
+    }
+
+    /**
+     * XD-B2 (direction A, XD-B1 evidence 2026-12-10): the fusion gateway negotiates the
+     * unauthenticated response by Accept — {@code application/json} yields 401 JSON (already
+     * covered by WorkerAuth's 401 refresh), while HTML/{@code *}{@code /*} yields a 200 login
+     * page served directly (no 302, no Location). A 2xx HTML response on an authenticated
+     * JSON call can only be that login page; surface it as a 401-semantics credential error
+     * instead of letting it escape as a Jackson parse failure. No 302+Location detection is
+     * implemented: that shape was not observed on the local gateway (see plan §7.2).
+     */
+    static boolean isLoginHtml(int statusCode, String contentType) {
+        return statusCode >= 200 && statusCode < 300
+                && contentType != null
+                && contentType.toLowerCase(java.util.Locale.ROOT).contains("text/html");
+    }
+
+    /** Sanitized 401-semantics error for the gateway login-page shape; never carries tokens or page content. */
+    static RestException loginPageException() {
+        return new RestException(401,
+                "{\"detail\":\"凭证已失效（网关返回登录页），请更新凭证或检查 persistentToken 换牌配置\"}");
     }
 
     private byte[] sendBytes(String path) throws Exception {

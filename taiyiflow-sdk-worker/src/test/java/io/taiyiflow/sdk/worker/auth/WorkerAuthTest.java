@@ -354,6 +354,76 @@ class WorkerAuthTest {
     }
 
     @Test
+    void gatewayLoginPageShapeRefreshesOnceThroughExisting401Path() throws Exception {
+        // XD-B2 (direction A): RestClient converts the gateway's 200 HTML login page into
+        // a 401-semantics RestException; executeWithRetry must refresh exactly once and
+        // retry — no new branch, the existing 401 coordination covers it end to end.
+        AtomicInteger businessCalls = new AtomicInteger();
+        HttpServer business = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        business.createContext("/", exchange -> {
+            int call = businessCalls.incrementAndGet();
+            if (call == 1) {
+                byte[] page = "<html><title>系统登录</title></html>".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/html;charset=UTF-8");
+                exchange.sendResponseHeaders(200, page.length);
+                exchange.getResponseBody().write(page);
+            } else {
+                respond(exchange, 200, "{\"ok\":true}");
+                return;
+            }
+            exchange.close();
+        });
+        business.start();
+        try {
+            String businessBase = "http://127.0.0.1:" + business.getAddress().getPort() + "/taiyi/composer";
+            WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store);
+            auth.authenticate(businessBase, baseUrl);
+            RestClient rest = new RestClient(businessBase, auth::accessToken,
+                    java.time.Duration.ofSeconds(5), auth.principalCredentialHeaders());
+
+            String result = auth.executeWithRetry(() -> rest.get("/api/v1/agents/client/principals").toString());
+
+            assertTrue(result.contains("\"ok\":true"));
+            assertEquals(2, businessCalls.get(), "one login-page failure plus one successful retry");
+            assertEquals(2, ssoCalls.get(), "initial authentication plus exactly one refresh");
+        } finally {
+            business.stop(0);
+        }
+    }
+
+    @Test
+    void gatewayLoginPageShapeWithApiKeyFailsFastWithoutRetry() throws Exception {
+        // 无牌可换边界：apiKey 形态遇登录页 401 语义 → 原样抛一次，零换牌零重试。
+        HttpServer business = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger businessCalls = new AtomicInteger();
+        business.createContext("/", exchange -> {
+            businessCalls.incrementAndGet();
+            byte[] page = "<html>login</html>".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/html");
+            exchange.sendResponseHeaders(200, page.length);
+            exchange.getResponseBody().write(page);
+            exchange.close();
+        });
+        business.start();
+        try {
+            String businessBase = "http://127.0.0.1:" + business.getAddress().getPort() + "/taiyi/composer";
+            WorkerAuth auth = WorkerAuth.apiKey("static-api-key");
+            RestClient rest = new RestClient(businessBase, auth::accessToken,
+                    java.time.Duration.ofSeconds(5), Map.of());
+
+            RestClient.RestException exception = assertThrows(RestClient.RestException.class,
+                    () -> auth.executeWithRetry(() -> rest.get("/api/v1/agents/client/principals")));
+
+            assertEquals(401, exception.getStatusCode());
+            assertEquals(1, businessCalls.get(), "no retry for static credentials");
+            assertEquals(0, ssoCalls.get(), "no exchange for static credentials");
+            assertFalse(exception.getMessage().contains("static-api-key"));
+        } finally {
+            business.stop(0);
+        }
+    }
+
+    @Test
     void bareAuthFormsCarryNoPrincipalCredential() {
         assertNull(WorkerAuth.apiKey("key").principalCredential());
         assertNull(WorkerAuth.jwt("jwt").principalCredential());

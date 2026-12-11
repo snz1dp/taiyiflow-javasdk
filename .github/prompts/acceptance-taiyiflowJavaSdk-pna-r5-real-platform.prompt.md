@@ -15,7 +15,7 @@
 
 三者叠加：协同任务终态通知的收件人恒为人类桌面默认主体，智能体 worker（assistant/agentbot）不在收件范围。因此：
 
-- **档 b（来源方派发登记 → 通知即终态权威零平台调用）的真实权威输入**（worker 作为来源方派发并收到自己任务的终态通知）在当前后端不可达——人类账号 REST 派发来源落桌面默认主体，tyac- 形态 `dispatchTodo` 被 SDK 本地拒绝（C-2 白名单边界，R-4 已收口）。档 b 由 `DigitalWorkerNotificationTest` 单测覆盖（本次复核 9/9 通过），真实环境验证其边界语义（R5-8a/b/c 反证）。PN-D2 通知发送（C-1 待后端确认）落地后档 b 才有真实可达路径。
+- **档 b（来源方派发登记 → 通知即终态权威零平台调用）的真实权威输入**（worker 作为来源方派发并收到自己任务的终态通知）在当前后端不可达——人类账号 REST 派发来源落桌面默认主体，tyac- 形态 `dispatchTodo` 被 SDK 本地拒绝（C-2 白名单边界，R-4 已收口）。档 b 由 `DigitalWorkerNotificationTest` 单测覆盖（本次复核 9/9 通过），真实环境验证其边界语义（R5-8a/b/c 反证）。PN-D2 通知发送（C-1 待后端确认）落地后档 b 才有真实可达路径。（**后续进展 2026-12-10**：C-1 已收口、PN-D2 已实施并随 R-8 真实验收收口（16/16 × 2 轮，报告 acceptance-taiyiflowJavaSdk-pnd2-r8-real-platform.prompt.md）；**档 b 口径修正**：后端 `ClientNoticeCreate` 无 payload 字段，REST sendNotice 的 task_result 通知 payload={} 不触发档 b，本机网关形态组合下档 b 真实全链路不可达，维持单测覆盖收口，见 R-8 报告 §3-1。）
 - **真实环境 worker 收 task_result 的可达通道是 S-14 调度 notice**：`schedule/router.py _route_to_principal_notice` 允许 `action_kind=notice` + `notice_payload.intent=task_result` + `target_principal_id=智能体主体` + `payload.task_id/status` → `create_principal_notice` 真实投递。本 harness 以此驱动 PN-A 全链路（Hook 观察 / 档 a / 档 c / 幂等 / 隔离 / ack）。
 
 ## 2. 验收矩阵（19 项 × 2 轮全过）
@@ -71,6 +71,6 @@
 ## 5. 遗留与后续
 
 - **R-6（凭证重置踢线）**：P 系列真实验收矩阵最后一项，待执行。
-- **档 b 真实可达性**：依赖 PN-D2 通知发送（C-1 后端确认）或后端开放 tyac- 派发白名单（C-2）；当前单测覆盖 + 边界反证已收口，不阻塞 PN-A。
+- **档 b 真实可达性**：~~依赖 PN-D2 通知发送（C-1 后端确认）或后端开放 tyac- 派发白名单（C-2）~~ **后续进展（2026-12-10）**：C-1 已收口、PN-D2 已实施并随 R-8 真实验收收口（16/16 × 2 轮）；**口径修正**：后端 `ClientNoticeCreate` 无 payload 字段，REST sendNotice 的 task_result 通知 payload={} 不触发档 b（R8-8c/d 实证）；携带结构化 payload 的通知仅 S-14 调度 notice 与后端内部终态通知两条通道，本机网关下账号凭证来源方 REST-only 无 WS（R-1b）+ tyac- 派发被 C-2 本地拒绝（设计原则终态）→ 档 b 真实全链路在本机网关形态组合下不可达，维持单测覆盖收口（生产网关有身份头注入时成立）；如需 REST 面结构化 payload 需后端扩展 `ClientNoticeCreate`（新外部确认项，非阻塞）。本报告结论不变：单测覆盖 + 边界反证已收口，不阻塞 PN-A。
 - **D-TOOLREC-DICT**（后端缺陷，R-3 登记）：本轮继续以协同任务列表 REST 权威提取 taskId 规避，提案已提交后端团队待评审。**【2026-12-05 更新：后端已修复（taiyiflow-dev `d03ccdaa98`），SDK 侧复验 10/10 PASS，缺陷闭环，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`】**
 - 观察项：`notification.read_sync` 事件 SDK 未处理（DEBUG "Unhandled collaboration event"），不影响 PN-A 语义；如需已读同步可另立差距项。

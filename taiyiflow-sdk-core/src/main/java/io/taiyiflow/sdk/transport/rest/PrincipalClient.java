@@ -14,8 +14,10 @@ import java.util.Set;
  *
  * <p>The source principal of a todo is fixed by the backend to the caller's human default
  * principal ({@code resolve_human_principal}); the SDK never sends a source principal.
- * Notification sending (PN-D2) stays deferred until the backend confirms the assistant
- * REST creation surface (external confirmation C-1) — no such method exists here.
+ * PN-D2 (external confirmation C-1 resolved 2026-12-10): notice sending is available via
+ * {@link #createNotice(NoticeCreate)} against {@code POST /agents/client/principals/notices},
+ * a thin wrapper over the backend {@code create_principal_notice} service — the sender is
+ * likewise fixed server-side and can never be self-reported.
  *
  * <p><b>Credential boundary (C-2):</b> {@code /agents/client/principals/*} is NOT on the
  * tyac- REST whitelist (auth/utils.py PRINCIPAL_CREDENTIAL_ALLOWED_PREFIXES). Workers
@@ -36,6 +38,10 @@ public class PrincipalClient {
     public static final Set<String> NOTICE_CHANNELS = Set.of("desktop_ws", "voice", "inbox");
     /** Backend _MAX_NOTICE_PER_HOUR (agent_principal/service.py:77). */
     public static final int MAX_NOTICE_PER_HOUR = 60;
+    /** Backend create_principal_notice allowed intents (client/notifications.py). */
+    public static final Set<String> NOTICE_INTENTS = Set.of("info", "reminder", "task_result", "ask", "report");
+    /** Backend MAX_NOTICE_TTL_SECONDS (client/notifications.py:61). */
+    public static final int MAX_NOTICE_TTL_SECONDS = 31536000;
 
     private final RestClient rest;
 
@@ -152,6 +158,66 @@ public class PrincipalClient {
     }
 
     /**
+     * PN-D2 (C-1 resolved): request body of {@code POST /agents/client/principals/notices},
+     * field-for-field against backend ClientNoticeCreate (agent_principal_client.py).
+     * Optional fields stay absent so backend defaults apply (intent=info, channel=auto,
+     * ttl_seconds=86400, deliver_when_offline=true). The sender principal is fixed by the
+     * backend from the credential account — there is deliberately no sender field here.
+     *
+     * <p>Dedup semantics are the platform's authority: a repeated {@code dedupKey} for the
+     * same target returns the existing notification (201, same notification_id); the SDK
+     * forwards the key verbatim and makes no at-most-once promise of its own.
+     */
+    public record NoticeCreate(String targetPrincipalId, String text, String intent, String channel,
+                               String title, Integer ttlSeconds, String dedupKey, String correlationId,
+                               Boolean deliverWhenOffline) {
+
+        public NoticeCreate {
+            if (targetPrincipalId == null || targetPrincipalId.isBlank()) {
+                throw new IllegalArgumentException("targetPrincipalId is required");
+            }
+            if (text == null || text.isBlank()) {
+                throw new IllegalArgumentException("text is required");
+            }
+            targetPrincipalId = targetPrincipalId.trim();
+            text = text.trim();
+            intent = blankToNull(intent);
+            if (intent != null && !NOTICE_INTENTS.contains(intent)) {
+                throw new IllegalArgumentException("intent must be one of " + NOTICE_INTENTS);
+            }
+            channel = blankToNull(channel);
+            if (channel != null && !"auto".equals(channel) && !NOTICE_CHANNELS.contains(channel)) {
+                throw new IllegalArgumentException("channel must be auto/desktop_ws/voice/inbox");
+            }
+            title = blankToNull(title);
+            dedupKey = blankToNull(dedupKey);
+            correlationId = blankToNull(correlationId);
+            if (ttlSeconds != null && (ttlSeconds < 1 || ttlSeconds > MAX_NOTICE_TTL_SECONDS)) {
+                throw new IllegalArgumentException("ttlSeconds must be within 1.." + MAX_NOTICE_TTL_SECONDS);
+            }
+        }
+
+        /** Minimal notice: backend defaults intent=info, channel=auto, ttl=86400, offline queueing on. */
+        public static NoticeCreate of(String targetPrincipalId, String text) {
+            return new NoticeCreate(targetPrincipalId, text, null, null, null, null, null, null, null);
+        }
+
+        ObjectNode toJson() {
+            ObjectNode payload = MAPPER.createObjectNode()
+                    .put("target_principal_id", targetPrincipalId)
+                    .put("text", text);
+            if (intent != null) payload.put("intent", intent);
+            if (channel != null) payload.put("channel", channel);
+            if (title != null) payload.put("title", title);
+            if (ttlSeconds != null) payload.put("ttl_seconds", ttlSeconds.intValue());
+            if (dedupKey != null) payload.put("dedup_key", dedupKey);
+            if (correlationId != null) payload.put("correlation_id", correlationId);
+            if (deliverWhenOffline != null) payload.put("deliver_when_offline", deliverWhenOffline.booleanValue());
+            return payload;
+        }
+    }
+
+    /**
      * Dispatch a todo to an assistant/agentbot principal. 201 with ClientCollaborationTaskRead
      * ({@code id} is the collaboration taskId). Error semantics (backend detail passed through
      * via {@link RestClient.RestException#getDetail()}, never invented):
@@ -162,6 +228,20 @@ public class PrincipalClient {
      */
     public JsonNode createTodo(TodoCreate request) throws Exception {
         return rest.post(BASE + "/todos", request.toJson());
+    }
+
+    /**
+     * PN-D2 (C-1 resolved): send a notice to a principal. 201 with ClientNoticeRead
+     * ({@code notification_id}, {@code sender_principal_id}, per-channel {@code deliveries}).
+     * Cross-account admission/approval, quiet hours, target rate limits and dedup idempotency
+     * are adjudicated by the backend notice service — the SDK adds no local policy on top.
+     * Error semantics (backend detail passed through, never invented):
+     * 403 = cross-account approval pending / contact-list denied / principal disabled;
+     * 400 = empty text, unsupported intent/channel, ttl out of range, rate limited;
+     * 404 = target principal missing.
+     */
+    public JsonNode createNotice(NoticeCreate request) throws Exception {
+        return rest.post(BASE + "/notices", request.toJson());
     }
 
     /** {@code {principal_id, reachability}}; 404 when the principal is missing or not owned by the caller. */

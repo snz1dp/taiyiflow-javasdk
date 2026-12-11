@@ -122,7 +122,7 @@ Bearer 是 tyac- 接入凭证？
 | P-1 | 新增 `WorkerAuth.principalCredential(tyac-…)` 形态 + 协同 WS `client-type` 跟随主体 kind + `ChatRequest.principalId` 暴露到 Builder/worker.yml | 需先定案：凭证轮换/重置踢线后的重连策略 |
 | P-2 | `WorkerHook.onNotification` 扩展点 + DigitalWorker 默认装配（至少落日志与 task_result 对账） | 独立可做，**建议最先修** |
 | P-3 | 能力声明补 `task.todo.v1, coordination.v1` + todo 执行分支 | 依赖 P-1（否则声明了也收不到合法 todo） |
-| P-4 | `PrincipalClient`（todos 派发 + notification-policy）与通知发送通道 | 依赖 P-1 身份；发送通道需与后端确认非 web 端的通知创建口径 |
+| P-4 | `PrincipalClient`（todos 派发 + notification-policy）与通知发送通道 | 依赖 P-1 身份；发送通道需与后端确认非 web 端的通知创建口径（**已闭环 2026-12-10**：C-1 收口，后端落地 `POST /agents/client/principals/notices`，SDK PN-D2 `createNotice`/`sendNotice` 已实施，见 PN 计划 §4/§6） |
 | P-5 | 并入 S 系列审查追踪 | 无 |
 | P-6 | 文档修正 | 无 |
 

@@ -137,6 +137,141 @@ class PrincipalClientTest {
     }
 
     @Test
+    void noticeCreateSendsOnlyBackendFieldsWithDefaultsAbsent() throws Exception {
+        List<Captured> captured = new CopyOnWriteArrayList<>();
+        HttpServer server = server(Map.of(
+                "/api/v1/agents/client/principals/notices",
+                new Route(201, "{\"notification_id\":\"n-1\",\"sender_principal_id\":\"p-source\","
+                        + "\"target_principal_id\":\"p-target\",\"intent\":\"info\","
+                        + "\"delivery_policy\":\"deliver_until_expired\",\"deliveries\":[]}")), captured);
+        try {
+            PrincipalClient client = new PrincipalClient(rest(server));
+
+            // Minimal form: backend defaults intent=info, channel=auto, ttl=86400, offline queueing on.
+            JsonNode notice = client.createNotice(PrincipalClient.NoticeCreate.of("p-target", "记得整理周报"));
+            assertEquals("n-1", notice.path("notification_id").asText());
+            assertEquals("POST", captured.get(0).method());
+            assertEquals("/api/v1/agents/client/principals/notices", captured.get(0).path());
+            JsonNode minimal = MAPPER.readTree(captured.get(0).body());
+            assertEquals("p-target", minimal.path("target_principal_id").asText());
+            assertEquals("记得整理周报", minimal.path("text").asText());
+            assertFalse(minimal.has("intent"));
+            assertFalse(minimal.has("channel"));
+            assertFalse(minimal.has("title"));
+            assertFalse(minimal.has("ttl_seconds"));
+            assertFalse(minimal.has("dedup_key"));
+            assertFalse(minimal.has("correlation_id"));
+            assertFalse(minimal.has("deliver_when_offline"));
+            // The sender principal is fixed by the backend (resolve_human_principal); the SDK
+            // must never send one (C-1 Q3=A).
+            assertFalse(minimal.has("sender_principal_id"));
+            assertFalse(minimal.has("source_principal_id"));
+
+            // Full form: every optional field forwarded verbatim under its backend name.
+            client.createNotice(new PrincipalClient.NoticeCreate("p-target", "记得整理周报", "reminder",
+                    "inbox", "周报提醒", 3600, "notice-once", "corr-1", Boolean.FALSE));
+            JsonNode full = MAPPER.readTree(captured.get(1).body());
+            assertEquals("reminder", full.path("intent").asText());
+            assertEquals("inbox", full.path("channel").asText());
+            assertEquals("周报提醒", full.path("title").asText());
+            assertEquals(3600, full.path("ttl_seconds").asInt());
+            assertEquals("notice-once", full.path("dedup_key").asText());
+            assertEquals("corr-1", full.path("correlation_id").asText());
+            assertFalse(full.path("deliver_when_offline").asBoolean());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void noticeCreateValidatesLocallyBeforeAnyHttpCall() throws Exception {
+        List<Captured> captured = new CopyOnWriteArrayList<>();
+        HttpServer server = server(Map.of(), captured);
+        try {
+            assertThrows(IllegalArgumentException.class,
+                    () -> PrincipalClient.NoticeCreate.of(" ", "t"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> PrincipalClient.NoticeCreate.of("p-target", " "));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new PrincipalClient.NoticeCreate("p", "t", "broadcast", null, null, null, null, null, null));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new PrincipalClient.NoticeCreate("p", "t", null, "sms", null, null, null, null, null));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new PrincipalClient.NoticeCreate("p", "t", null, null, null, 0, null, null, null));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new PrincipalClient.NoticeCreate("p", "t", null, null, null, 31536001, null, null, null));
+            assertTrue(captured.isEmpty(), "invalid requests must not reach the platform");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void noticeErrorSemanticsPassBackendDetailThrough() throws Exception {
+        List<Captured> captured = new CopyOnWriteArrayList<>();
+        HttpServer approval = server(Map.of(
+                "/api/v1/agents/client/principals/notices",
+                new Route(403, "{\"detail\":\"跨账号通知需要目标主人确认\"}")), captured);
+        try {
+            PrincipalClient client = new PrincipalClient(rest(approval));
+            RestClient.RestException forbidden = assertThrows(RestClient.RestException.class,
+                    () -> client.createNotice(PrincipalClient.NoticeCreate.of("p", "t")));
+            assertEquals(403, forbidden.getStatusCode());
+            assertEquals("跨账号通知需要目标主人确认", forbidden.getDetailCode());
+        } finally {
+            approval.stop(0);
+        }
+
+        HttpServer missing = server(Map.of(
+                "/api/v1/agents/client/principals/notices",
+                new Route(404, "{\"detail\":\"目标协同主体不存在\"}")), captured);
+        try {
+            PrincipalClient client = new PrincipalClient(rest(missing));
+            RestClient.RestException notFound = assertThrows(RestClient.RestException.class,
+                    () -> client.createNotice(PrincipalClient.NoticeCreate.of("p", "t")));
+            assertEquals(404, notFound.getStatusCode());
+        } finally {
+            missing.stop(0);
+        }
+
+        HttpServer rateLimited = server(Map.of(
+                "/api/v1/agents/client/principals/notices",
+                new Route(400, "{\"detail\":\"目标主体通知频率超过限制\"}")), captured);
+        try {
+            PrincipalClient client = new PrincipalClient(rest(rateLimited));
+            RestClient.RestException bad = assertThrows(RestClient.RestException.class,
+                    () -> client.createNotice(PrincipalClient.NoticeCreate.of("p", "t")));
+            assertEquals(400, bad.getStatusCode());
+            assertTrue(bad.getDetailCode().contains("频率"));
+        } finally {
+            rateLimited.stop(0);
+        }
+    }
+
+    @Test
+    void noticeDedupKeyReturnsSameNotificationId() throws Exception {
+        List<Captured> captured = new CopyOnWriteArrayList<>();
+        HttpServer server = server(Map.of(
+                "/api/v1/agents/client/principals/notices",
+                new Route(201, "{\"notification_id\":\"n-once\",\"sender_principal_id\":\"p-source\","
+                        + "\"target_principal_id\":\"p-target\",\"intent\":\"info\","
+                        + "\"delivery_policy\":\"deliver_until_expired\",\"dedup_key\":\"notice-once\","
+                        + "\"deliveries\":[]}")), captured);
+        try {
+            PrincipalClient client = new PrincipalClient(rest(server));
+            PrincipalClient.NoticeCreate request = new PrincipalClient.NoticeCreate(
+                    "p-target", "幂等通知", null, null, null, null, "notice-once", null, null);
+            JsonNode first = client.createNotice(request);
+            JsonNode second = client.createNotice(request);
+            // Dedup is the platform's authority: both calls return the same notification_id.
+            assertEquals(first.path("notification_id").asText(), second.path("notification_id").asText());
+            assertEquals("notice-once", MAPPER.readTree(captured.get(1).body()).path("dedup_key").asText());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void notificationPolicyGetAndPutContracts() throws Exception {
         List<Captured> captured = new CopyOnWriteArrayList<>();
         HttpServer server = server(Map.of(

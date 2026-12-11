@@ -17,9 +17,9 @@ Java SDK 的 PN 系列（协同主体身份与通知/待办链路对齐）已完
 
 | 编号 | 主题 | SDK 侧现状 | 阻塞程度 |
 |------|------|-----------|----------|
-| C-1 | assistant 主体主动发通知 | 未实施（PN-D2 暂缓，不预造接口） | 非阻塞；后端证实服务层能力已存在，仅缺 REST 包装（见 §二答复） |
+| C-1 | assistant 主体主动发通知 | **SDK 已实施**（`PrincipalClient.createNotice` + `DigitalWorker.sendNotice`，2026-12-10） | **已收口**：后端 REST 端点已实施（见 §二实施完成），SDK 侧 PN-D2 已落地 |
 | C-2 | tyac- 凭证调用 principals REST | 本地拒绝（零 HTTP 请求，明确报错） | 非阻塞；后端倾向维持不扩展（见 §三答复） |
-| C-5 | 跨账号 agentbot 来源归属证明 | 恒不转发 actor_principal_id | 非阻塞；后端证实为反冒充设计终态口径，可关闭（见 §四答复） |
+| C-5 | 跨账号 agentbot 来源归属证明 | 恒不转发 actor_principal_id | **已关闭（2026-12-10）**：后端证实为反冒充设计终态口径（见 §四答复），SDK 文档与计划已回填 |
 
 ---
 
@@ -79,6 +79,26 @@ Java SDK 的 PN 系列（协同主体身份与通知/待办链路对齐）已完
 **Q3 答复**：**选项 A，且已是既成事实**：`create_principal_notice` 的 `sender_principal_id` 恒由服务端从 source_principal 写入（`notifications.py:620`），请求体无声明入口。新 REST 端点将沿用：账号凭证形态从 `resolve_human_principal` 解析（与 todos 派发一致）。
 
 **对 SDK 的影响**：PN-D2 无需等待新通知体系，只需等待一个薄 REST 端点；若 assistant 走会话执行链路且工具已注入，现在就能通过 `send_notice` 工具主动发通知（无需 SDK 改动）。
+
+### 后端实施完成（2026-12-10）
+
+**C-1 已实施收口**，REST 端点已落地并通过全量单测：
+
+| 项 | 内容 |
+|---|------|
+| 端点 | `POST /api/v1/agents/client/principals/notices`（201，薄包装 `create_principal_notice`） |
+| 鉴权 | 账号凭证（API Key / JWT / persistentToken）；tyac- 白名单未动（与 C-2 口径一致） |
+| sender | 服务端从 `resolve_human_principal` 解析，请求体不可声明（Q3=A 落地） |
+| 请求体 | target_principal_id、text 必填；intent/channel/title/ttl_seconds/dedup_key/correlation_id/deliver_when_offline 可选 |
+| 服务层裁决 | 跨账号审批、免打扰、频控、dedup 幂等、通道选择全部复用既有服务，API 层零重复逻辑 |
+| 错误口径 | 400 参数/频控；403 审批未过/名单拒绝/tyac-；404 目标不存在 |
+| 代码 | `api/v1/agent_principal_client.py`（ClientNoticeCreate / ClientNoticeRead / create_client_notice）；已提交 taiyiflow-dev `0a7e503680`（feature/background-attention，2026-12-10），并已合并入 `feature/agent-loop-graceful-shutdown`（merge `da2f9b6b31`，2026-12-10 核实端点/单测/文档三文件均在目标分支） |
+| 测试 | `tests/unit/api/v1/test_agent_principal_notice_api.py` 6 用例；全量单测 4260 passed 无新增失败 |
+| 文档 | taiyiflow-dev `doc/backend/api/协同主体通知接口.md` |
+
+**SDK 侧可启动 PN-D2**：`PrincipalClient` 新增 `createNotice(ClientNoticeCreate)` 方法 + `DigitalWorker` 暴露发送入口 + 单测，按上表口径实施即可，无剩余待决项。
+
+> **SDK 侧实施完成（2026-12-10）**：PN-D2 已落地——`PrincipalClient.NoticeCreate` record（字段与后端 `ClientNoticeCreate` 逐一对照，无 sender 字段）+ `createNotice()` + `DigitalWorker.sendNotice()`（tyac- 形态本地拒绝零 HTTP，与 C-2 同一边界）；本地预检 intent/channel/ttl，可选字段缺省不发送由后端默认；通知无任务生命周期，不登记派发状态、不参与 task_result 对账。单测 PrincipalClientTest +4、DigitalWorkerTodoDispatchTest +1 并扩展 tyac- 反证，全仓 `./mvnw test` BUILD SUCCESS。文档 `docs/digital-worker.md`「todos 派发、通知策略与主体通知（PN-D / PN-D2）」章节与 PN 计划 §4/§6/§10 已同步回填。**C-1 全链路闭环，无遗留待决项**；PN-D2 真实平台验收待排期（可顺带覆盖 R-5 档 b 真实可达性）。
 
 ---
 
@@ -226,9 +246,9 @@ Java SDK 已实施「todo 调用者身份转发」：agent 主体派发的 todo 
 
 | 编号 | 答复结论 | 剩余待决 | SDK 可立即执行的动作 |
 |------|---------|---------|---------------------|
-| C-1 | 通知服务与运行时工具已存在（`create_principal_notice` + `send_notice`），缺口仅为 REST 薄包装；sender 服务端解析已是既成口径 | REST 端点是否排期（产品决策） | 核对 assistant 执行链路是否注入 `send_notice` 工具；若是，PN-D2 部分能力现成可用 |
-| C-2 | 倾向不扩展（选项 C）：todos REST 是「人派发」语义 + 主体凭证只做执行的设计原则；跨账号审批在任何形态下都生效（Q3 已锁定） | 最终排期确认（大概率维持现状） | 文档标注「tyac- 形态不支持派发」为设计口径而非临时限制 |
-| C-5 | **可关闭**：恒不转发是反冒充设计的终态口径；审计经任务记录 `source_principal_*` 追溯，未真正丢失 | 无 | 关闭 C-5，文档更新跨账号审计说明 |
+| C-1 | **已实施收口**：`POST /agents/client/principals/notices` 已落地（2026-12-10），sender 服务端解析、审批/频控/幂等复用服务层；全量单测通过 | 无 | ~~启动 PN-D2~~ **已完成（2026-12-10）**：PrincipalClient.createNotice + DigitalWorker.sendNotice + 单测，全仓回归通过 |
+| C-2 | 倾向不扩展（选项 C）：todos REST 是「人派发」语义 + 主体凭证只做执行的设计原则；跨账号审批在任何形态下都生效（Q3 已锁定） | 最终排期确认（大概率维持现状） | ~~文档标注设计口径~~ **已完成（2026-12-10）**：digital-worker.md 边界小节 + DigitalWorker 异常指引均改为设计原则表述 |
+| C-5 | **可关闭**：恒不转发是反冒充设计的终态口径；审计经任务记录 `source_principal_*` 追溯，未真正丢失 | 无 | ~~关闭 C-5，文档更新~~ **已完成（2026-12-10）**：PN 计划 §6 确认表标注关闭、digital-worker.md 边界小节更新、AGENTS.md 登记 |
 
 **取证基线说明**：后端答复基于 taiyiflow-dev 当前工作区（2026-12-10）逐行核对，与 SDK 侧 `feature/agent-loop-graceful-shutdown` 基线（2026-12-09）在涉及文件上无口径差异。
 
