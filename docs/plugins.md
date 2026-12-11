@@ -44,7 +44,7 @@ new ShellPlugin(Path workingDirectory, List<String> allowedCommands, long timeou
 | `cwd` | string | 否 | 构造时工作目录 | 相对路径基于工作目录解析；normalize + realpath 双重校验不得逃逸沙盒 |
 | `background` | boolean | 否 | false | true 时立即返回 `started=true` 与 `process_handle` |
 | `scan_workspace` / `scanWorkspace` | boolean | 否 | 自动判定 | 是否做工作区变更审计扫描 |
-| `fileOperations` / `file_operations` | array | 否 | 空 | 声明式文件操作：`type`、`path` 必填，`newPath`、`is_artifact`（默认 true）可选；`path` 可为目录（`/` 结尾或实际目录），create/edit 目录声明在命令执行后逐文件展开（上限 1000，超限记 `DIRECTORY_OPS_TRUNCATED`），rename/delete/read 不展开 |
+| `fileOperations` / `file_operations` | array | 否 | 空 | 声明式文件操作：`type`、`path` 必填，`newPath`、`is_artifact`（默认 true）可选；`path` 可为目录（`/` 结尾或实际目录），create/edit 目录声明在命令执行后逐文件展开（上限 1000，超限记 `DIRECTORY_OPS_TRUNCATED`），rename/delete/read 不展开；`type` 或 `path` 不是非空白字符串的条目整条忽略 |
 | `rawCommand` | string | 否 | — | 直接交 shell 执行的原始命令（需要管道/重定向/内建语法时使用），与 `command`+`args` 二选一 |
 | `args` | array | 否 | 空 | `command` 的参数数组 |
 | `env` | object | 否 | 空 | 追加环境变量 |
@@ -294,6 +294,7 @@ new WorkspaceAudit(Path root, Limits limits);
 - **edit 归属过滤（仅后台，XD-A 对齐 Electron f96ad1e7）**：**前台**扫描不做归属过滤——脚本修改「本会话从未写过」的已有文件同样补报 edit；**后台**进程退出补扫保留过滤：扫描发现的 `edit` 仅当本会话写过/声明过该路径（有内容快照）才补报，`create`/`delete` 不受过滤。快照来源：shell 声明操作（`fileOperations`）与 `write_file`/`file_edit` 成功写入（经 `BuiltinPlugins.registerAll` 或 starter 注册时共享同一 `WorkspaceAudit`）；按会话分桶、每会话上限 10000 条先进先出，`clearSnapshots(sessionId)` 或 `clear(null,null)` 清除。
 - **目录声明展开（XD-A，执行后时点）**：create/edit 类型的目录声明在命令执行后遍历展开（每文件按有无会话快照判 edit/create，继承目录声明的 `is_artifact`），覆盖命令新建的目录；执行前已存在但被命令删除的文件由扫描 delete 兜底。与 Electron 执行前展开存在有意偏差（计划 XD-D2 登记）。
 - **后台声明携带（XD-A）**：后台任务启动时携带 `fileOperations` 声明，进程结束后 `task_output` 的 `file_operations` 合并声明条目并如实报告 `declared_operations`；扫描排除声明路径不重复补报。
+- **后台产物只整理一次**：进程结束后的首次读取把声明（含目录声明）整理成产物清单并缓存，之后的读取返回同一份清单，同一文件不会先报 `create` 再变成 `edit`；进程运行期间的读取不带 `file_operations`。
 - **同工作区占用警告**：同一 agent 的多个会话并行执行共享工作区根目录，新发起对话时若已有其他执行中会话，记非阻断 `WARN` 日志（并行可能互相覆盖文件），不阻断发起、无协议变更；自动续跑/检查点恢复不经此路径，不重复提示。
 
 ## 自定义工具

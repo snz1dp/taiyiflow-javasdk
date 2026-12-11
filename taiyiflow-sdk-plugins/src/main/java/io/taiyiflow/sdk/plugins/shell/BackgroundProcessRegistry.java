@@ -171,6 +171,7 @@ final class BackgroundProcessRegistry implements AutoCloseable {
         private volatile ManagedProcess process;
         private volatile WorkspaceAudit.AuditResult auditResult;
         private volatile ToolExecutionContext.CancellationRegistration cancellationRegistration;
+        private SettledDeclarations settledDeclarations;
 
         private Entry(String handle, List<String> command, Path cwd, ToolExecutionContext context,
                       WorkspaceAudit audit, WorkspaceAudit.Scan baseline,
@@ -230,6 +231,16 @@ final class BackgroundProcessRegistry implements AutoCloseable {
             return declared;
         }
 
+        /** Expand the declarations on the first read after exit; later reads reuse the result. */
+        SettledDeclarations settledDeclarations(java.util.function.Supplier<SettledDeclarations> expand) {
+            synchronized (this) {
+                if (settledDeclarations == null) {
+                    settledDeclarations = expand.get();
+                }
+                return settledDeclarations;
+            }
+        }
+
         boolean hasFileSnapshot(Path path) {
             return audit.hasSnapshot(sessionId, path);
         }
@@ -240,5 +251,8 @@ final class BackgroundProcessRegistry implements AutoCloseable {
             }
             return process.isStopRequested() ? "stopped" : "exited";
         }
+    }
+
+    record SettledDeclarations(List<ShellPlugin.DeclaredOperation> effective, List<String> extraReasons) {
     }
 }

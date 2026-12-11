@@ -326,8 +326,21 @@ XD-C 前置冒烟中发现：纯 `TaiyiAgent` 形态（仅对话流、未 `enabl
 
 **行为边界**：无 handler 注册时插件行为零变化；摘要不含凭证、不含原始消息；超时文案仅在观察到连接错误时增强，其余场景保持原文案。
 
+### 7.7 后台产物整理次数与空声明条目对齐 Electron（2026-12-12）
+
+**背景**：Python SDK 复核 XD-A 时发现 Java 与 Electron `318a9897`（`src-electron/agent-runtime/shell-tools.js`）有两处不一致，Electron 与 Python 行为一致。按用户指示以 Electron 为准，直接在 Java 侧对齐。
+
+**缺陷与修复**：
+1. **后台目录声明每次读取都重新展开**：`appendBackgroundAudit` 在每次 `task_output`/`process_stop` 读取时都调用 `expandDirectoryDeclarations`，而展开会给文件登记会话快照，所以第一次读取把文件报成 `create`，第二次读取同一个文件变成 `edit`。Electron 在任务结束后只整理一次并写入 `task.fileOperations`，之后的读取复用。修复：进程结束后的首次读取展开一次并缓存在 `BackgroundProcessRegistry.Entry`（`settledDeclarations`，同步块内只展开一次），之后的读取复用；进程运行期间的读取不再附带产物清单（与 Electron、Python 一致）。
+2. **空 `type`/`path` 的声明条目被放行**：`parseDeclaredOperations` 只判断字段非 null，`"path": ""` 被解析成审计根目录，配合 create/edit 类型会把整个工作区的文件都报成该命令的产物。Electron 对 `type` 或 `path` 为空的条目直接跳过。修复：两个字段都必须是非空白字符串，否则整条忽略。
+
+**测试**：`ShellPluginTest` 38 → 41，新增 3 项——后台目录声明多次读取结果一致且保持 `create`、后台产物只在进程结束后上报、空 `type`/`path`（含纯空白与非字符串）条目被忽略且不影响合法条目。全仓 `./mvnw test` BUILD SUCCESS，1280 项测试 0 失败 0 错误 1 项跳过（跳过项不在 `ShellPluginTest`）。改动未提交。
+
+**行为变更**：后台任务运行期间的 `task_output` 不再附带 `file_operations`；同一后台任务多次读取的产物清单保持一致。
+
 ## 8. 变更记录
 
+- 2026-12-12：**后台产物整理次数与空声明条目对齐 Electron（§7.7）**——源自 Python SDK 对 XD-A 的复核；修复后台目录声明每次读取重新展开导致 `create` 翻成 `edit`、空 `path` 解析为审计根并上报整个工作区两个缺陷；`ShellPluginTest` 38 → 41，全仓 1280 tests BUILD SUCCESS；`docs/plugins.md` 同步。未提交，未做真实平台验收。
 - 2026-12-10：立项。依据 post-r8-drift-gap 审查报告 D1=A 定案；完成 Java/Electron 双侧逐行取证（§3）；设计定案 XD-D1~D8（§4，其中 XD-D2 目录展开时机与 Electron 存在有意偏差并登记兜底口径）；批次 XD-A / XD-B1 / XD-B2 / XD-C 与完成定义。未改动任何代码。
 - 2026-12-10（同日）：XD-A 实施收口（§7.1，ShellPluginTest 38/38 + plugins 161 tests）；XD-B1 取证完成（§7.2）——本机融合网关无 302 形态、失效形态由 Accept 协商决定（json→401 / html→200 登录页直出）、SDK 固定 Accept json 使既有 401 换牌已覆盖主链路，命中 XD-B1 第 5 条停下条件；XD-B2 暂停待方向 A/B/C 定案。
 - 2026-12-10（同日）：XD-B2 方向 A 用户定案并实施收口（§7.3）——RestClient 登录页防御判定（sendJson/getUnauthenticated 2xx HTML→401 脱敏语义），WorkerAuth 零改动，XD-D6/D7/D8 不实施；RestClientTest 7/7 + WorkerAuthTest 15/15 + 全仓 BUILD SUCCESS；docs/plugins.md（XD-A）与 docs/digital-worker.md（XD-B2）同步；XD-4/XD-5 验收口径按取证修订。剩 XD-C 真实验收与 AGENTS.md/审查报告闭环标注。

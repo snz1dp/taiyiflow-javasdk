@@ -350,9 +350,18 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
     }
 
     private void appendBackgroundAudit(BackgroundProcessRegistry.Entry entry, ObjectNode result) {
-        List<String> extraReasons = new ArrayList<>();
-        List<DeclaredOperation> effective = expandDirectoryDeclarations(
-                entry.sessionId(), entry.declared(), extraReasons, new HashSet<>());
+        // Artifacts are harvested once, after the process ends (Electron 318a9897).
+        if (entry.process().isAlive()) {
+            return;
+        }
+        BackgroundProcessRegistry.SettledDeclarations settled = entry.settledDeclarations(() -> {
+            List<String> reasons = new ArrayList<>();
+            return new BackgroundProcessRegistry.SettledDeclarations(
+                    expandDirectoryDeclarations(entry.sessionId(), entry.declared(), reasons, new HashSet<>()),
+                    List.copyOf(reasons));
+        });
+        List<String> extraReasons = new ArrayList<>(settled.extraReasons());
+        List<DeclaredOperation> effective = settled.effective();
         Map<String, ObjectNode> operations = new LinkedHashMap<>();
         int declaredCount = mergeDeclaredOperations(effective, operations);
         WorkspaceAudit.AuditResult audit = entry.auditResult();
@@ -570,24 +579,31 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
         }
         List<DeclaredOperation> result = new ArrayList<>();
         for (JsonNode declaration : declarations) {
-            if (!declaration.hasNonNull("type") || !declaration.hasNonNull("path")) {
+            String type = declaredText(declaration, "type");
+            String pathText = declaredText(declaration, "path");
+            if (type == null || pathText == null) {
                 continue;
             }
             String newPathText = declaration.hasNonNull("newPath")
                     ? declaration.get("newPath").asText()
                     : declaration.path("new_path").asText(null);
-            String pathText = declaration.get("path").asText();
             Path resolved = safeDeclaredPath(pathText);
             // Directory declaration: trailing slash (may not exist yet) or an existing directory.
             boolean directory = resolved != null && (pathText.endsWith("/")
                     || Files.isDirectory(resolved, LinkOption.NOFOLLOW_LINKS));
-            result.add(new DeclaredOperation(declaration.get("type").asText(),
+            result.add(new DeclaredOperation(type,
                     resolved,
                     newPathText == null ? null : safeDeclaredPath(newPathText),
                     declaration.path("is_artifact").asBoolean(true),
                     directory));
         }
         return result;
+    }
+
+    /** A blank path would resolve to the audit root and report the whole workspace. */
+    private static String declaredText(JsonNode declaration, String field) {
+        JsonNode value = declaration.get(field);
+        return value != null && value.isTextual() && !value.asText().isBlank() ? value.asText() : null;
     }
 
     /** Resolve declarations without following a final symlink or leaving the audit sandbox. */

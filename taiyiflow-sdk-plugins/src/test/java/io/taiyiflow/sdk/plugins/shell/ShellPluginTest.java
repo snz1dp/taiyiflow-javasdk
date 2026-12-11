@@ -2,6 +2,7 @@ package io.taiyiflow.sdk.plugins.shell;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.taiyiflow.sdk.core.dispatch.ToolExecutionContext;
 import io.taiyiflow.sdk.core.plugin.PluginManager;
@@ -594,6 +595,110 @@ class ShellPluginTest {
             assertEquals(2, finished.get("workspace_audit").get("declared_operations").asInt());
             assertEquals(0, finished.get("workspace_audit").get("scan_changes").asInt());
         }
+    }
+
+    @Test
+    void backgroundDirectoryDeclarationIsExpandedOnceAcrossReads() throws Exception {
+        // Electron 318a9897 / Python: re-expanding on every read flipped create into edit.
+        try (ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10)) {
+            ToolExecutionContext context = context("session-bg-once",
+                    new ToolExecutionContext.CancellationSource());
+            ToolResult started = plugin.execute(context, backgroundDirectoryCall("build/"));
+            assertTrue(started.isSuccess(), started::getError);
+            String handle = started.getResult().get("process_handle").asText();
+
+            JsonNode first = awaitBackgroundAudit(plugin, context, handle);
+            JsonNode second = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+
+            assertEquals(2, first.path("file_operations").size());
+            assertEquals(first.get("file_operations"), second.get("file_operations"));
+            assertEquals(first.get("workspace_audit"), second.get("workspace_audit"));
+            for (JsonNode op : second.get("file_operations")) {
+                assertEquals("create", op.get("type").asText());
+            }
+        }
+    }
+
+    @Test
+    void backgroundArtifactsAreReportedOnlyAfterExit() throws Exception {
+        try (ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10)) {
+            ToolExecutionContext context = context("session-bg-late",
+                    new ToolExecutionContext.CancellationSource());
+            ObjectNode args = mapper.createObjectNode();
+            args.put("command", "sh -c 'sleep 1; printf x > late.txt'");
+            args.put("background", true);
+            ObjectNode declaration = args.putArray("fileOperations").addObject();
+            declaration.put("type", "create");
+            declaration.put("path", "late.txt");
+            ToolResult started = plugin.execute(context, new ToolCall("bg-late", "shell", args));
+            assertTrue(started.isSuccess(), started::getError);
+            String handle = started.getResult().get("process_handle").asText();
+
+            JsonNode running = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+
+            assertTrue(running.get("exit_code").isNull());
+            assertFalse(running.has("file_operations"), "nothing is harvested while the process runs");
+            JsonNode finished = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+            long deadline = System.nanoTime() + 8_000_000_000L;
+            while (finished.get("exit_code").isNull() && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+                finished = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+            }
+            assertEquals(1, finished.path("file_operations").size());
+            assertEquals("create", finished.get("file_operations").get(0).get("type").asText());
+        }
+    }
+
+    @Test
+    void blankTypeOrPathDeclarationsAreSkipped() throws Exception {
+        // Electron 318a9897 / Python: a blank path resolved to the audit root and
+        // reported the whole workspace as artifacts of the command.
+        Files.writeString(tempDir.resolve("untouched.txt"), "u1");
+        try (ShellPlugin plugin = new ShellPlugin(tempDir, List.of("sh"), 10)) {
+            ObjectNode args = mapper.createObjectNode();
+            args.put("command", "sh -c 'printf x > out.txt'");
+            args.put("scan_workspace", true);
+            ArrayNode declarations = args.putArray("fileOperations");
+            declarations.addObject().put("type", "create").put("path", "");
+            declarations.addObject().put("type", "").put("path", "out.txt");
+            declarations.addObject().put("type", "  ").put("path", "out.txt");
+            declarations.addObject().put("type", "create").put("path", "   ");
+            declarations.addObject().put("type", 7).put("path", "out.txt");
+            declarations.addObject().put("type", "create").put("path", "out.txt");
+
+            ToolResult result = plugin.execute(context("session-blank",
+                    new ToolExecutionContext.CancellationSource()), new ToolCall("blank", "shell", args));
+
+            assertTrue(result.isSuccess(), result::getError);
+            JsonNode ops = result.getResult().get("file_operations");
+            assertEquals(1, ops.size(), () -> "only the well-formed declaration is tracked: " + ops);
+            assertEquals(tempDir.resolve("out.txt").toRealPath().toString(), ops.get(0).get("path").asText());
+            assertEquals(1, result.getResult().get("workspace_audit").get("declared_operations").asInt());
+        }
+    }
+
+    private ToolCall backgroundDirectoryCall(String directory) {
+        ObjectNode args = mapper.createObjectNode();
+        args.put("command", "sh -c 'mkdir -p build; printf x > build/x.js; printf y > build/y.js'");
+        args.put("background", true);
+        args.put("scan_workspace", true);
+        ObjectNode declaration = args.putArray("fileOperations").addObject();
+        declaration.put("type", "create");
+        declaration.put("path", directory);
+        return new ToolCall("bg-dir", "shell", args);
+    }
+
+    /** Wait until the exit audit is settled so the first read is deterministic. */
+    private JsonNode awaitBackgroundAudit(ShellPlugin plugin, ToolExecutionContext context,
+                                          String handle) throws Exception {
+        awaitTerminal(plugin, context, handle);
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        JsonNode result = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+        while (!result.has("workspace_audit") && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+            result = plugin.processOutput(context, processCall("process_output", handle)).getResult();
+        }
+        return result;
     }
 
     @Test
