@@ -182,7 +182,17 @@
 
 **AT-D（N-6 对照测试）**：AgentSessionNetworkFreezeTest +2（AT-D8）——①冻结→恢复→再冻结→恢复→error 帧：ERROR 终态、恰两次 resume（同 run_id、零 start 重放）；②反证：error 帧前冻结观测不掩盖确定性失败，ERROR 后恢复阶梯停止（500ms 观察窗零续跑零探测）。流序列模拟，不伪造 model_failure_freezes 字段。**零主代码改动，零缺陷结论**（16/16 全绿）。
 
-**回归**：全仓 `./mvnw test` **BUILD SUCCESS，1250 tests（collaboration 89 + core 695 + plugins 173 + browser 21 + worker 220 + starter 38 + examples 14），0 失败 0 错误，1 skip（既有）**。AT 系列新增测试方法 40 项。（2026-12-11 收口后复核：HEAD `1a3261b`「待办任务解析附件」另行新增 collaboration 2 + worker 1 用例，当前基线 **1253 tests**（collaboration 91 + worker 221，其余不变），全仓重跑 BUILD SUCCESS 零回归；1250 为 AT 收口时点实测，非计数错误。）
+**回归**：全仓 `./mvnw test` **BUILD SUCCESS，1250 tests（collaboration 89 + core 695 + plugins 173 + browser 21 + worker 220 + starter 38 + examples 14），0 失败 0 错误，1 skip（既有）**。AT 系列新增测试方法 40 项。（2026-12-11 收口后复核：HEAD `1a3261b`「待办任务解析附件」另行新增 collaboration 2 + worker 1 用例，当时基线 **1253 tests**（collaboration 91 + worker 221，其余不变），全仓重跑 BUILD SUCCESS 零回归；1250 为 AT 收口时点实测，非计数错误。）
+
+### 2026-12-11（提交前复核）：D-AT-RESUME-RACE / D-AT-RESUME-RACE-2 修复登记 + 基线更正 1262
+
+提交 `17b8921` 前全仓复核发现：工作区含 AT 实施期间发现并修复的 **2 个真实缺陷**（此前 §7 未登记，AT-D「零缺陷」结论仅指 N-6 冻结计次对照本身，不涵盖 AT-A 联调暴露面），现补登记：
+
+- **D-AT-RESUME-RACE（worker `AgentSessionTaskHandler`）**：平台 resume 通知先于冻结源流关闭到达（后端回填→ready 通知即时，源流 close 滞后）时，本地状态仍 STREAMING/CONNECTING/TOOL_CALLING，原逻辑回 ack `already_running` 把通知消费掉；源流随后落 WAITING 后再无通知，任务永久搁浅。修复：pre-freeze 活跃态 + 已观察挂起集时**延迟 resume 至会话落定可收养态**（每执行一个 parked waiter，重投递吸收不二次驱动、不提前 ack，120s 上限；落定无需 checkpoint 时 ack ignored_stale；失败不 ack 由平台重投）。
+- **D-AT-RESUME-RACE-2（core `RunContext` + `AgentSessionImpl`）**：本流观察到 waiting 的 tool_suspend checkpoint 是持久冻结事实，但后端 origin 桥接 best-effort（缓冲满逐出/快速回填先落定），resolving tool_call_status 可能永不到达 → 挂起集为空、终态 close 误判 DONE，ready checkpoint 永久搁浅。修复：`toolSuspendCheckpointSeen` 标志（waiting checkpoint 置位、ready checkpoint 清位并清 stale waiting/uncertain 集、reset 清位），close 时凭标志落 WAITING 交由平台 resume 通知/worker waiting 对账唤醒；真正完成的 run（ready checkpoint 已清位）仍落 DONE。checkpoint-created 事件同时作为本 run 权威挂起集（waiting 播种 ids 保证漏事件 close 兜底、ready 清 stale 集防误落 WAITING；缺数组的旧后端保持观测集不动）。
+- 对照测试 +9：AgentSessionToolSuspendTest +3（漏 resolving 状态仍落 WAITING / waiting checkpoint + resolved ids 无 ready 事件 close 落 WAITING / ready checkpoint 事件取代 seen 标志 close 落 DONE 反证）、RunContextTest +3（ready 清 stale / waiting 播种 / ready-resumable 清 stale）、AgentSessionTaskHandlerTest +3（pre-freeze 流中 resume 通知延迟至 WAITING 后驱动 / 无挂起观测仍 ack already_running 反证 / 延迟 resume 在 run 无冻结结束时落 ignored_stale）。
+- 附带：`PermissionPolicy` MUTATING_TOOLS 增 `request_user_action`（AT-D4 交互需确认档，不入 READONLY 白名单，显式 allow 豁免口径不变）。
+- **基线更正**：1253 + 9 = **1262 tests**（core 701 + plugins 173 + browser 21 + collaboration 91 + worker 224 + starter 38 + examples 14），提交前全仓 `./mvnw test` BUILD SUCCESS，0 failures 0 errors，1 skip 既有；surefire 报告逐类核对无残留（78 + 22 个测试类与源码一一对应），此前「1253 vs 1262 差 9」即本组修复用例，非计数错误。
 
 **遗留**：AT-E 真实验收待环境（后端 feature/background-attention 部署 + FEATURE_FLAGS.support_suspend=true），按 §5 AT-E 矩阵执行，不阻塞 SDK 侧收口；C-AT-1 配置可达性随 AT-E1 取证。
 
@@ -198,4 +208,5 @@
 - 2026-12-11：立项。依据 post-xd-attention-gap 审查（D1 倾向 B/D2=A/D3=A，待用户正式定案）；三仓取证补齐（Electron request-user-action.js 全文/detectLoginGate 1989-2085/withLoginGateHint 文案/后端 support_suspend 字段与 ConfigResponse/冻结计次 openai_runtime 2898-3006/Java SuspendMetadata 六键与装配面现状）；AT-A~E 五批次 + AT-D1~D8 设计定案 + OBS-AT-1/2 + C-AT-1 登记。本文为 AT 系列唯一权威实施计划，未改动任何代码。
 - 2026-12-11：定案。用户逐项拍板 11 项——范围 D1=B（仅申请类，知会类不跟随）、D2=A（文档卫生本轮）、D3=A（N-6 本轮）；设计 AT-D1~D8 全部按推荐 A（plugins interaction 包落点 / supportSuspend 执行时门控保守降级 / 缺省不生成 result_token + taskId 可选 correlation_id / 交互需确认权限档 / 完整 URL 保留 + 日志脱敏 / 显式 opt-in 默认关且 PRIMARY_CLI 不拒绝 / loginGateDetection 默认开 + 声明面防误伤 / 流序列模拟不伪造计次字段）。§4 标记已定案，实施启动条件满足。
 - 2026-12-11：AT-A~AT-D SDK 侧实施完成（§7 实施记录）：新增测试 40 项，全仓 1250 tests BUILD SUCCESS 零回归；AT-D 零主代码改动零缺陷；AT-C 六处文档修正/回填 + attention 边界章节 + 配置文档同步；AT-E 环境挂起登记（support_suspend 前置）。§6 完成定义除 AT-E 外全部勾选。
+- 2026-12-11（提交 `17b8921` 前复核）：补登记 D-AT-RESUME-RACE / D-AT-RESUME-RACE-2 两缺陷修复（core RunContext/AgentSessionImpl + worker AgentSessionTaskHandler，对照测试 +9 含反证，见 §7 末节）；基线更正 1253→**1262**（差 9 即本组用例，surefire 逐类核对无残留）；AT-D「零缺陷」结论限定为 N-6 对照本身。另：SchedulePlugin 回报口径观察项核对关闭（worker-disconnect 审查 §7，非缺陷零改动）；后端议题（C-6a/b、C-2 排期、REST 通知 payload 扩展、SC 派发重放、N-8）确认由用户本人推进，SDK 侧仅跟踪回填。
 - 2026-12-11：形态不变量核对（用户明确：SDK 恒后台运行，回执/通知必然发往人的桌面助理）。后端逐行取证确认计划口径一致：`HUMAN_KINDS={desktop}`、`approval_targets_for` 全分支落人类 desktop 主体（assistant→report_to 须人类；agentbot→被服务人/派活人 desktop→部门负责人 desktop→report_to）、Agent 发起的审批/结案不回落自身服务账号、无人类目标保持挂起不误投。§2 增形态不变量条目（含取证索引）；C-AT-1 由「方向待确认」收窄为「配置可达性待真实取证」（方向已代码闭环）；AT-E1 增「通知恒投人类 desktop + worker 收件箱零审批通知」反证断言。零代码改动。

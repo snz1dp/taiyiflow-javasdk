@@ -39,7 +39,7 @@ DB 取证（checkpoint 3702618d）：status=completed，resume_notification_atte
 3. **历史残留 ready checkpoint 挤占并发额度**：testflow 库累积 67 条历史 ready checkpoint，worker 启动即批量收养，触发平台"同时执行的会话数已达上限 3"。测试前将历史 ready 置 cancelled（测试库清理，非生产操作）。
 4. **僵尸冒烟进程**：16:33 遗留 GsSmoke 进程持续抢占 gs-r2-cli 任务派发并删 ready 标记，导致多轮编排空等；清理后恢复。
 5. **后台 shell 会话回收**：nohup/子 shell 后台编排进程在工具调用结束后被会话清理杀死（orch 反复 120s TIMEOUT 而标记明明存在）。改用受管后台任务承载"内联编排驱动"（smoke 后台 + 主 shell 直接 SIGTERM/重启，无独立 orch 进程）后稳定。
-6. **后端排空日志缺失观察项（OBS-GS-1）**：r2r 轮 `_drain_local_agent_loops` 只见"开始排空"未见"排空结束"统计与冻结落库，run 被新进程 lease_expired 回收置 failed；r2t 轮同一代码路径冻结/通知/恢复全部正常。疑与当时模型请求悬挂形态相关，未复现，未阻塞验收，留观察。
+6. **后端排空日志缺失观察项（OBS-GS-1）**：r2r 轮 `_drain_local_agent_loops` 只见"开始排空"未见"排空结束"统计与冻结落库，run 被新进程 lease_expired 回收置 failed；r2t 轮同一代码路径冻结/通知/恢复全部正常。疑与当时模型请求悬挂形态相关，未复现，未阻塞验收，留观察。**2026-12-11 定性关闭**：r2t 轮及后续 GS Redis 复核（同日）同一代码路径均正常，未再复现；按「未复现、平台侧形态相关、非 SDK 缺陷」关闭，若后续真实环境再现排空日志缺失且伴随 lease_expired 回收，重开并归后端议题。
 
 ## 结论
 

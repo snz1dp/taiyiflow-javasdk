@@ -106,5 +106,5 @@
 
 ## 7. 顺带观察（非本缺陷，记录备查）
 
-- `SchedulePlugin`（collaboration 模块）是纯本地定时器（scheduleAtFixedRate/scheduleOnce），与平台 schedule 派发链路（handleScheduleTaskDispatch → AgentSessionTaskHandler）是两套独立机制；其 `sendTaskResult(taskId, "completed")` 的字符串结果口径与平台 report 契约是否一致未在本轮核查，留待 S-11/S-13 批次一并核对。
+- `SchedulePlugin`（collaboration 模块）是纯本地定时器（scheduleAtFixedRate/scheduleOnce），与平台 schedule 派发链路（handleScheduleTaskDispatch → AgentSessionTaskHandler）是两套独立机制；其 `sendTaskResult(taskId, "completed")` 的字符串结果口径与平台 report 契约是否一致未在本轮核查，留待 S-11/S-13 批次一并核对。**已于 2026-12-11 核对关闭（非缺陷，零主代码改动）**：①`"completed"` 是 `task.result` 事件的 `result` 载荷（`sendTaskResult` → `payload.result = mapper.valueToTree(result)`），不是 status 字段，与平台终态集（success/failed/cancelled/timeout/offline）无口径冲突；②SchedulePlugin 全仓无生产接线（仅自身单测引用，DigitalWorker/starter/examples 均未装配），taskId 由调用方自带、不经平台 task.dispatch，属使用方自管本地定时器工具；③平台 schedule 真实回报链路走 `PlatformTaskReporter` → `sendScheduleStatus/Result/Error`（S-7/S-11/S-13 已收口），与本工具无交集。备查观察（不立项）：`scheduleOnce` 回报走 `sendTaskResult`（socket 为 null 时静默丢弃），与 `sendTaskStatus` 的 D-AI4-CANCEL 不可送达抛异常语义不一致——因无生产接线且 taskId 非平台任务，影响面为零；若未来将本工具接入平台任务回报，须改走 PlatformTaskReporter 补偿路径。
 - `TaskExecutor.reconcile` 把平台 `offline/timeout` 映射为本地 FAILED（:419-421），与 PlatformTaskReporter 允许的终态集（success/failed/cancelled/timeout/offline）一致，无缺陷。

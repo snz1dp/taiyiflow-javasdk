@@ -752,7 +752,7 @@ SDK 不为第三方任务系统封闭执行与回报入口，预留以下使用�
 | Phase Y | 已完成 | Stdio MCP 配置兼容、single-flight 启动、JSON-RPC 分帧、环境隔离与取消清理已通过真实子进程测试；后端配置下发与多服务联调待平台验收。 |
 | Phase Z | 已完成 | request_mode 防提权、无凭证能力快照、平台任务先行、本机投递、fan-out 上限、按索引聚合、创建对账和版本化取消已通过测试；~~detached 子任务未启用~~ **远程 detached 已启用并真实验收通过（2026-12-01，能力对齐计划 Phase AK-3：真实派单 detached 到另一在线 client、父取消不达、平台终态 success、幂等重放同 taskId + 列表对账命中，12/12，见 acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md）**；真实父子任务、跨实例恢复及取消竞态待平台联调。 |
 
-全模块 `./mvnw test` 共 **1253 项测试通过（0 failure、0 error、1 skip 既有；2026-12-11 AT 收口后复核基线：core 695 + plugins 173 + browser 21 + collaboration 91 + worker 221 + starter 38 + examples 14；AT 收口时点为 1250，差 3 项来自 HEAD `1a3261b` 待办附件解析新增用例）**。以上“已完成”仅表示 SDK 代码与本地自动化验收完成，不代表真实平台端到端闭环；表内「待平台联调」项已部分被后续真实验收覆盖——R4/R4 残留（会话/上传/工作区/媒体）、R5 批次 1–5（远程 CDP/容器/恢复边界/detached）、GS-E（冻结恢复）、XD-C（执行面）等报告见 AGENTS.md 登记；跨实例恢复与生产压测仍是外部或后续验收项。（2026-12-11 AT-C L-3b 回填，原「345 项」为 Phase Z 收口时旧基线）
+全模块 `./mvnw test` 共 **1262 项测试通过（0 failure、0 error、1 skip 既有；2026-12-11 提交 `17b8921` 前复核基线：core 701 + plugins 173 + browser 21 + collaboration 91 + worker 224 + starter 38 + examples 14；演进：AT 收口时点 1250 → `1a3261b` 待办附件解析 +3 = 1253 → D-AT-RESUME-RACE/RACE-2 修复对照 +9 = 1262，surefire 逐类核对无残留）**。以上“已完成”仅表示 SDK 代码与本地自动化验收完成，不代表真实平台端到端闭环；表内「待平台联调」项已部分被后续真实验收覆盖——R4/R4 残留（会话/上传/工作区/媒体）、R5 批次 1–5（远程 CDP/容器/恢复边界/detached）、GS-E（冻结恢复）、XD-C（执行面）等报告见 AGENTS.md 登记；跨实例恢复与生产压测仍是外部或后续验收项。（2026-12-11 AT-C L-3b 回填，原「345 项」为 Phase Z 收口时旧基线）
 
 ## 十、Electron 后台能力对齐计划（独立文档）
 
