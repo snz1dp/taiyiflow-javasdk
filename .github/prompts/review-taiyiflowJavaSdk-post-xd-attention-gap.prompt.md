@@ -85,7 +85,7 @@ Electron Phase 1（`426ee646`）：后台会话一轮终态按 `session-outcome-
 
 ### A-6｜PrincipalClient.createTodo javadoc 过时
 
-`PrincipalClient.java:225` 注释「403 = dispatch admission denied (**assistant owner-only** / cross-account approval)」——当时建议改为「contact-list denied / cross-account approval pending」。**2026-12-12 更正**：该建议已作废。C-6a 确认 403 为终态口径，注释应写成终态拒绝，不留待审批；账号凭证的 REST 接口不进入挂起审批，挂起审批只在工具面的 `send_todo`（助理来源）中发生。另外「owner-only 过时」的说法不准确：「助理仅所有者可派发」对非助理来源仍在后端生效（`client_task_tools.py:1597-1602`），REST 面即如此。注释已按终态口径修改，未提交。代码零改动。
+`PrincipalClient.java:225` 注释「403 = dispatch admission denied (**assistant owner-only** / cross-account approval)」——当时建议改为「contact-list denied / cross-account approval pending」。**2026-12-12 更正**：该建议已作废。C-6a 确认 403 为终态口径，注释应写成终态拒绝，不留待审批；账号凭证的 REST 接口不进入挂起审批，挂起审批只在工具面的 `send_todo`（助理来源）中发生。另外「owner-only 过时」的说法不准确：「助理仅所有者可派发」对非助理来源仍在后端生效（`client_task_tools.py:1597-1602`），REST 面即如此。注释已按终态口径修改并提交（`e05db9f`）。代码零改动。
 
 ## 2. 上次审查遗留项闭环核对（L 系列）
 
