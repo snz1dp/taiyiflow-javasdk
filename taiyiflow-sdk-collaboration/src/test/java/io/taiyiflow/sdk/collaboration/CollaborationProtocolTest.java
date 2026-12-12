@@ -1194,6 +1194,39 @@ class CollaborationProtocolTest {
         }
     }
 
+    @Test
+    void resumeAckRestGoesThroughTheWiredPosterWithoutUsingTheSocket() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        List<String> posted = new CopyOnWriteArrayList<>();
+        AtomicReference<JsonNode> body = new AtomicReference<>();
+        plugin.restPoster((path, payload) -> {
+            posted.add(path);
+            body.set(payload.deepCopy());
+            return MAPPER.createObjectNode();
+        });
+
+        assertTrue(plugin.sendResumeNotificationAck("n-1", "checkpoint-1", 2, "accepted"));
+
+        assertEquals(List.of("/api/v1/run/checkpoints/checkpoint-1/resume-notification-ack"), posted);
+        assertEquals(2, body.get().path("checkpoint_version").asInt());
+        assertEquals("n-1", body.get().path("notification_id").asText());
+        assertEquals("client-1", body.get().path("client_id").asText());
+        assertEquals("device-1", body.get().path("device_id").asText());
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void resumeAckFallsBackToWsWhenTheWiredPosterRejectsTheCall() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.restPoster((path, payload) -> {
+            throw new java.io.IOException("session token rejected after re-exchange");
+        });
+
+        assertTrue(plugin.sendResumeNotificationAck("n-1", "checkpoint-1", 2, "accepted"));
+
+        assertEquals("agent_loop.resume_notification_ack", plugin.sent.remove().get("event").asText());
+    }
+
     /** One-endpoint REST stub recording the request as JSON; answers the given status for every call. */
     private static HttpServer resumeAckServer(int status, AtomicReference<String> request) throws Exception {
         return resumeAckServer(status, request, 0);

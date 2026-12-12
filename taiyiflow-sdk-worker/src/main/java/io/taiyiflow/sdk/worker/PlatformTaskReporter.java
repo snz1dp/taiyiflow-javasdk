@@ -215,7 +215,9 @@ public final class PlatformTaskReporter implements TaskReporter {
         try {
             tasks.feedback(taskId, "status", fields);
         } catch (RestClient.RestException exception) {
-            if (exception.getStatusCode() != 409) {
+            // 401 is an expired session token, not an unavailable endpoint: let executeWithRetry
+            // re-exchange it through the persistent token and rerun the report.
+            if (exception.getStatusCode() != 409 && exception.getStatusCode() != 401) {
                 return false;
             }
             throw exception;

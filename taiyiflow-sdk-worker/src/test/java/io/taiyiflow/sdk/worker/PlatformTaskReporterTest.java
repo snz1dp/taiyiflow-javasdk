@@ -36,6 +36,7 @@ class PlatformTaskReporterTest {
     private boolean feedbackTransitions = true;
     private boolean feedbackNextConflict;
     private boolean feedbackDisconnect;
+    private boolean feedbackUnauthorizedOnce;
 
     @BeforeEach
     void startServer() throws Exception {
@@ -70,6 +71,11 @@ class PlatformTaskReporterTest {
             } else if (status == 200 && "POST".equals(method) && (RUN_PATH + "/report").equals(path)) {
                 apply(runSnapshot, body);
                 response = runSnapshot;
+            } else if (status == 200 && "POST".equals(method) && (TASK_PATH + "/feedback").equals(path)
+                    && feedbackUnauthorizedOnce) {
+                // Expired user session token on the feedback endpoint.
+                feedbackUnauthorizedOnce = false;
+                status = 401;
             } else if (status == 200 && "POST".equals(method) && (TASK_PATH + "/feedback").equals(path)) {
                 if (feedbackDisconnect) {
                     // Transport failure: the connection drops before any response.
@@ -203,6 +209,9 @@ class PlatformTaskReporterTest {
             assertEquals(List.of("GET", "GET", "POST", "GET", "GET"),
                     requests.stream().map(request -> request.method).toList());
             RequestRecord feedback = requests.get(2);
+            // 会话令牌过期：首个 GET 401 后用持久化令牌换牌，反馈请求携带换取到的新会话令牌。
+            assertEquals("Bearer old-token", requests.get(0).authorization);
+            assertEquals("Bearer new-token", feedback.authorization);
             assertEquals(TASK_PATH + "/feedback", feedback.path);
             assertEquals("status", feedback.body.required("event").asText());
             assertEquals("cancelled", feedback.body.required("status").asText());
@@ -246,6 +255,30 @@ class PlatformTaskReporterTest {
         reporter.cancelled(task(), "cancel-1");
 
         assertEquals(List.of("task-1"), sent);
+        synchronized (requests) {
+            assertEquals(List.of("GET", "GET", "POST"),
+                    requests.stream().map(request -> request.method).toList());
+        }
+    }
+
+    @Test
+    void cancelledFeedback401IsNeverTreatedAsAnUnavailableEndpoint() throws Exception {
+        // 401 是会话令牌失效而非接口不可用：换牌重试后仍 401 则抛出进入 REPORT_UNKNOWN，
+        // 不得降级到 WS（WS 握手用的是同一枚已失效的令牌）。
+        taskSnapshot.put("status", "running").put("version", 9);
+        feedbackStatus = 200;
+        feedbackUnauthorizedOnce = true;
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.cancelledFeedbackIdentity("client-1", "device-1")
+                .cancelledStatusSender((taskId, requestId, version) -> sent.add(taskId));
+
+        io.taiyiflow.sdk.transport.rest.RestClient.RestException error = assertThrows(
+                io.taiyiflow.sdk.transport.rest.RestClient.RestException.class,
+                () -> reporter.cancelled(task(), "cancel-1"));
+
+        assertEquals(401, error.getStatusCode());
+        assertEquals(List.of(), sent);
         synchronized (requests) {
             assertEquals(List.of("GET", "GET", "POST"),
                     requests.stream().map(request -> request.method).toList());

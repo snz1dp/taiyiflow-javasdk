@@ -418,6 +418,25 @@ public class CollaborationPlugin {
     }
 
     /**
+     * Posts a JSON body to a platform REST path with the caller's credentials and throws when the
+     * platform did not accept the call. DigitalWorker wires its refresh-aware REST client, so a
+     * 401 on a user session token re-exchanges it through the persistent token before the call
+     * is retried; this module carries no credential-refresh logic of its own.
+     */
+    @FunctionalInterface
+    public interface RestPoster {
+        JsonNode post(String path, JsonNode body) throws Exception;
+    }
+
+    private volatile RestPoster restPoster;
+
+    /** Supplies the REST route for resume-notification acks; without it the plugin posts with the current access token only. */
+    public CollaborationPlugin restPoster(RestPoster poster) {
+        this.restPoster = java.util.Objects.requireNonNull(poster, "poster");
+        return this;
+    }
+
+    /**
      * Acknowledge a resume notification: REST first (the same call as Electron, independent of the
      * collaboration socket), falling back to the WS agent_loop.resume_notification_ack frame when
      * REST is unavailable. Only the fallback frame carries a result (accepted / already_running /
@@ -461,6 +480,11 @@ public class CollaborationPlugin {
             }
             if (!isBlank(deviceId)) {
                 body.put("device_id", deviceId);
+            }
+            RestPoster poster = restPoster;
+            if (poster != null) {
+                poster.post("/api/v1/run/checkpoints/" + encode(checkpointId) + "/resume-notification-ack", body);
+                return true;
             }
             HttpRequest.Builder request = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/api/v1/run/checkpoints/" + encode(checkpointId)

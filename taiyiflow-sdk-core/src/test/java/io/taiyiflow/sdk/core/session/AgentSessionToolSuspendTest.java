@@ -6,6 +6,8 @@ import io.taiyiflow.sdk.TaiyiAgent;
 import io.taiyiflow.sdk.core.state.SessionState;
 import io.taiyiflow.sdk.hooks.StreamHook;
 import io.taiyiflow.sdk.transport.envelope.ToolCallStatus;
+import io.taiyiflow.sdk.transport.envelope.StreamEvent;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -177,13 +179,12 @@ class AgentSessionToolSuspendTest {
         assertEquals(SessionState.DONE, session.getState());
     }
 
-    private static final String TOOL_SUSPEND_CHECKPOINT_READY =
-            "event: message\n"
-                    + "data: {\"name\":\"agent_loop_checkpoint_created\",\"session_id\":\"session-1\","
+    private static final String TOOL_SUSPEND_CHECKPOINT_READY_DATA =
+            "{\"name\":\"agent_loop_checkpoint_created\",\"session_id\":\"session-1\","
                     + "\"run_id\":\"run-1\",\"flow_id\":\"flow-1\",\"checkpoint_id\":\"cp-1\","
                     + "\"checkpoint_version\":2,\"checkpoint_status\":\"ready\","
                     + "\"pause_reason\":\"tool_suspend\",\"requires_user_resume\":false,"
-                    + "\"waiting_call_ids\":[],\"uncertain_call_ids\":[]}\n\n";
+                    + "\"waiting_call_ids\":[],\"uncertain_call_ids\":[]}";
 
     private static final String TOOL_CALL_RESOLVED =
             "event: message\n"
@@ -212,29 +213,54 @@ class AgentSessionToolSuspendTest {
         // follows on this stream — the run is NOT finished (the model has not continued).
         // Previously the empty id set made the close read DONE and the deferred resume
         // notification was acked ignored_stale, stranding the ready checkpoint forever.
-        tailEvents = List.of(TOOL_SUSPEND_CHECKPOINT, TOOL_CALL_WAITING, TOOL_CALL_RESOLVED, SERVER_CLOSE);
+        // The waiting freeze closes the stream on the spot, so the resolving statuses reach
+        // this session only through a resumed/attached stream; deliver them the way
+        // handleStreamEvent does instead of racing the freeze against the stream reader.
+        tailEvents = List.of(TOOL_SUSPEND_CHECKPOINT, SERVER_CLOSE);
         AgentSession session = agent.newSession("session-1").chat("hello");
 
         awaitState(session, SessionState.WAITING);
         assertEquals(SessionState.WAITING, session.getState());
         assertTrue(session.getRunContext().hasSeenToolSuspendCheckpoint());
+
+        session.getRunContext().update(dataEvent(TOOL_CALL_WAITING));
+        assertTrue(session.getRunContext().hasOutstandingSuspensions(),
+                "waiting tool_call_status must seed the suspension id set");
+
+        session.getRunContext().update(dataEvent(TOOL_CALL_RESOLVED));
         assertFalse(session.getRunContext().hasOutstandingSuspensions());
+        assertTrue(session.getRunContext().hasSeenToolSuspendCheckpoint(),
+                "no ready checkpoint observed: the seen-waiting flag must survive the resolved ids");
+        // Frozen states are durable: only the resumed run's own close reads DONE.
+        assertEquals(SessionState.WAITING, session.getState());
+    }
+
+    private static StreamEvent dataEvent(String sse) throws Exception {
+        String data = sse.lines().filter(line -> line.startsWith("data: ")).findFirst().orElseThrow();
+        return new StreamEvent("message", new ObjectMapper().readTree(data.substring("data: ".length())));
     }
 
     @Test
     void readyCheckpointEventSupersedesSeenFlagAndCloseCompletesDone() throws Exception {
-        // Counter-proof: a ready tool_suspend checkpoint observed on this stream clears the
-        // seen flag AND the id set; a subsequent normal close is a genuine finish → DONE.
-        tailEvents = List.of(TOOL_SUSPEND_CHECKPOINT, TOOL_CALL_WAITING, TOOL_CALL_RESOLVED,
-                TOOL_SUSPEND_CHECKPOINT_READY, SERVER_CLOSE);
+        // Counter-proof to the D-AT-RESUME-RACE-2 repro above: a ready tool_suspend checkpoint
+        // observed for the frozen run clears the seen flag AND the id set. The waiting freeze
+        // closes the stream on the spot, so a later ready checkpoint reaches this session only
+        // through a resumed/attached stream; deliver it the way handleStreamEvent does instead
+        // of racing the freeze against the stream reader.
+        tailEvents = List.of(TOOL_SUSPEND_CHECKPOINT, SERVER_CLOSE);
         AgentSession session = agent.newSession("session-1").chat("hello");
 
-        // The waiting checkpoint freezes first; after the ready event the session stays
-        // WAITING (frozen states are durable) — the flag reset matters for the RESUMED run:
-        // a fresh execution begins (begin() resets) and its own close reads DONE.
         awaitState(session, SessionState.WAITING);
+        assertTrue(session.getRunContext().hasSeenToolSuspendCheckpoint());
+
+        session.getRunContext().update(new StreamEvent("message",
+                new ObjectMapper().readTree(TOOL_SUSPEND_CHECKPOINT_READY_DATA)));
+
         assertFalse(session.getRunContext().hasSeenToolSuspendCheckpoint(),
                 "ready checkpoint must clear the seen-waiting flag");
+        assertFalse(session.getRunContext().hasOutstandingSuspensions());
+        // Frozen states are durable: only the resumed run's own close reads DONE.
+        assertEquals(SessionState.WAITING, session.getState());
     }
 
     @Test

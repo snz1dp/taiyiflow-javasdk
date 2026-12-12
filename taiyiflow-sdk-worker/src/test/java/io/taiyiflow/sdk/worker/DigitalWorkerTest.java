@@ -346,6 +346,52 @@ class DigitalWorkerTest {
     }
 
     @Test
+    void startRoutesPluginRestCallsThroughTheWorkersRefreshAwareClient(@TempDir Path workspace) throws Exception {
+        // Every REST call the worker makes, including the collaboration plugin's resume ack, must
+        // carry the token and re-exchange an expired user session token through the persistent token.
+        AtomicReference<String> authorization = new AtomicReference<>();
+        AtomicReference<String> path = new AtomicReference<>();
+        com.sun.net.httpserver.HttpServer rest = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        rest.createContext("/", exchange -> {
+            path.set(exchange.getRequestURI().getPath());
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = "{\"accepted\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        rest.start();
+        DigitalWorker worker = baseBuilder(workspace)
+                .baseUrl("http://127.0.0.1:" + rest.getAddress().getPort())
+                .connectTimeout(Duration.ofMillis(800))
+                .identityValidator((identity, role, abilities) -> { })
+                .build();
+        try {
+            // The REST stub cannot upgrade the collaboration WS, so startup times out after wiring.
+            assertThrows(IllegalStateException.class, worker::start);
+
+            Field collaborationField = DigitalWorker.class.getDeclaredField("collaboration");
+            collaborationField.setAccessible(true);
+            CollaborationPlugin plugin = (CollaborationPlugin) collaborationField.get(worker);
+            Field posterField = CollaborationPlugin.class.getDeclaredField("restPoster");
+            posterField.setAccessible(true);
+            CollaborationPlugin.RestPoster poster =
+                    (CollaborationPlugin.RestPoster) posterField.get(plugin);
+            poster.post("/api/v1/run/checkpoints/checkpoint-1/resume-notification-ack",
+                    new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode());
+
+            assertEquals("/api/v1/run/checkpoints/checkpoint-1/resume-notification-ack", path.get());
+            assertEquals("Bearer test-key", authorization.get());
+        } finally {
+            worker.stop();
+            rest.stop(0);
+        }
+    }
+
+    @Test
     void startTimeoutMessageStaysGenericWithoutConnectionError(@TempDir Path workspace) throws Exception {
         // Counter-proof: when no connection error is observed (e.g. handshake succeeds but
         // connection.ready never arrives), the timeout message must stay the original generic

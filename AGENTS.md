@@ -67,7 +67,7 @@ taiyiflow-javasdk/
 8. **仅单实例容器运行**：同一 workerId 只运行一个容器副本，由容器平台心跳检测并快速拉起；SDK 不实现多实例协调或选举代次，重启后以平台任务、检查点和结果对账，状态未知时不得重放副作用操作。
 9. **审批默认走平台**：平台事件上报与人工回执为默认通道，本地异步 Hook 为可选通道；本地决策也须回报平台形成审计记录。
 10. **记忆与结果均在服务端**：全部记忆走 MemoryClient，任务进度、工具结果、产物、运行检查点和审批回执以平台为权威；本地 workspace 只保存最小执行状态和临时工作文件，不保存权威结果或长期任务历史。
-11. **凭证与执行状态隔离**：API Key/JWT/accessToken/persistentToken 不写入普通 workspace；持久令牌仅可放独立加密凭证存储，日志与异常默认脱敏。
+11. **凭证与执行状态隔离**：API Key/JWT/accessToken/persistentToken 不写入普通 workspace；持久令牌仅可放独立加密凭证存储，日志与异常默认脱敏。**REST 调用令牌口径**：所有 REST 接口必须携带令牌——apiKey/jwt 为静态令牌，persistentToken 形态为用户会话令牌，401 时必须用持久化令牌重新换取后重试一次，不得把 401 当作接口不可用降级；worker 的 REST 调用统一经 `WorkerRestClient`/`WorkerAuth.executeWithRetry`。
 
 ## 协议对接（重要：以 taiyiflow-dev 后端代码为准，文档可能过时）
 

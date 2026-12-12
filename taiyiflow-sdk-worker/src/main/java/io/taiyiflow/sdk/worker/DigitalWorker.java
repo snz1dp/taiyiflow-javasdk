@@ -393,6 +393,7 @@ public final class DigitalWorker {
                     auth.principalCredentialHeaders())
                     .clientType(resolveCollaborationClientType())
                     .deviceName(deviceName)
+                    .restPoster(restClient::post)
                     .onTaskDispatch(this::dispatch)
                     .onTaskSnapshot(snapshot -> {
                         taskExecutor.reconcile(snapshot);
