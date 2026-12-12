@@ -958,6 +958,7 @@ class CollaborationProtocolTest {
         assertEquals("d-2", nextPage.get("payload").get("cursor").asText());
         assertEquals(50, nextPage.get("payload").get("limit").asInt());
         assertTrue(nextPage.get("payload").get("unread_only").asBoolean());
+        assertTrue(nextPage.get("payload").get("unacked_only").asBoolean());
 
         plugin.handleMessage("""
                 {"type":"collaboration","event":"notification.deliver","payload":{"notification_id":"n-1","delivery_id":"d-1"}}
@@ -976,6 +977,7 @@ class CollaborationProtocolTest {
         JsonNode first = plugin.sent.remove();
         assertEquals("notification.fetch_recent", first.get("event").asText());
         assertTrue(first.get("payload").get("unread_only").asBoolean());
+        assertTrue(first.get("payload").get("unacked_only").asBoolean());
         assertFalse(first.get("payload").has("cursor"));
 
         plugin.handleMessage("""
@@ -1036,6 +1038,7 @@ class CollaborationProtocolTest {
         assertEquals(50, fetch.get("payload").get("limit").asInt());
         assertEquals("d-2", fetch.get("payload").get("cursor").asText());
         assertTrue(fetch.get("payload").get("unread_only").asBoolean());
+        assertTrue(fetch.get("payload").get("unacked_only").asBoolean());
 
         plugin.fetchRecentNotifications(100, null);
         JsonNode fetchAll = plugin.sent.remove();

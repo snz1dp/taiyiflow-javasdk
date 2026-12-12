@@ -368,7 +368,7 @@ notification.v1, task.remote_task.v1, task.dialogue_subtask.v1, task.todo.v1, co
 
 进程离线期间平台产生的通知不会丢失。补投有两条路径：
 
-1. **连接就绪后的主动拉取。** 调用 `fetchRecentNotifications(limit, null)` 发送 `notification.fetch_recent`，请求固定带 `unread_only=true`。`limit` 取值范围 1 到 100，超出抛 `IllegalArgumentException("limit must be within 1..100")`。数字人运行时在每次 `connection.ready` 后自动以 `limit=50` 拉取一次。
+1. **连接就绪后的主动拉取。** 调用 `fetchRecentNotifications(limit, null)` 发送 `notification.fetch_recent`，请求固定带 `unread_only=true` 和 `unacked_only=true`，即只补投尚未回执的通知。回执与已读是两个独立状态：数字人处理完通知后只回执、不标记已读，因此只按已读过虑会让已处理的通知在每次重连时被重复补投，积压超过 20 页时最新的通知反而取不到。不支持 `unacked_only` 的旧版后端会忽略该字段，退回只按已读过虑。`limit` 取值范围 1 到 100，超出抛 `IllegalArgumentException("limit must be within 1..100")`。数字人运行时在每次 `connection.ready` 后自动以 `limit=50` 拉取一次。
 2. **平台推送。** 平台在投递通知时发送 `notification.deliver`，在收到拉取请求后发送 `notification.recent`。
 
 `notification.recent` 的处理规则：

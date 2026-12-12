@@ -387,9 +387,10 @@ public class CollaborationPlugin {
     }
 
     /**
-     * Request the terminal's unread notifications over WS; the platform replies notification.recent
-     * (oldest first, one page) and re-delivers the page. Pages are chained by the plugin through
-     * next_cursor until the newest delivery has been replayed.
+     * Request the terminal's unread, unacknowledged notifications over WS; the platform replies
+     * notification.recent (oldest first, one page) and re-delivers the page. Pages are chained by
+     * the plugin through next_cursor until the newest delivery has been replayed. Backends without
+     * unacked_only support ignore the field and filter by unread_only only.
      */
     public void fetchRecentNotifications(int limit, String cursor) {
         if (limit < 1 || limit > 100) {
@@ -400,7 +401,8 @@ public class CollaborationPlugin {
     }
 
     private void requestNotificationPage(int limit, String cursor) {
-        ObjectNode payload = mapper.createObjectNode().put("limit", limit).put("unread_only", true);
+        ObjectNode payload = mapper.createObjectNode().put("limit", limit).put("unread_only", true)
+                .put("unacked_only", true);
         if (cursor != null && !cursor.isBlank()) {
             payload.put("cursor", cursor);
         }
