@@ -237,7 +237,7 @@ worker.sendNotice(new PrincipalClient.NoticeCreate("p-target", "周报已整理�
 
 - **派发登记与终态观察**：`dispatchTodo` 将返回的 taskId 记入内存派发登记（约束 10：仅最小执行状态，不落权威结果、重启不恢复）。后续 `task_result` 通知按 PN-A 对账 b 档更新本地终态缓存，`worker.dispatchedTodoStatus(taskId)` 只读观察；平台仍是执行与结果权威，零平台写调用。
 - **通知无任务生命周期**：`sendNotice` 返回 201 即结束，**不登记本地派发状态、不参与 task_result 对账**（与 `dispatchTodo` 的关键区别）。跨账号审批、免打扰时段、目标频控（`max_notice_per_hour`）、`dedupKey` 幂等、通道选择全部由后端通知服务裁决，SDK 零本地策略叠加；`dedupKey` 重复时后端返回既有通知（同 notification_id），SDK 如实透传不做 at-most-once 承诺。
-- **REST 通知面无 payload 字段（R-8 实证）**：后端 `ClientNoticeCreate` 不含 payload，`sendNotice(intent=task_result)` 发出的通知 `payload={}`，**不会触发 PN-A 对账 b 档**（b 档以 `payload.task_id` 为入口）。携带结构化 payload 的通知只有 S-14 调度 notice 与后端内部任务终态通知两条通道；如需经 REST 面发送携带 payload 的通知，需后端扩展 `ClientNoticeCreate`（待产品决策）。
+- **REST 通知面无 payload 字段（R-8 实证）**：后端 `ClientNoticeCreate` 不含 payload，`sendNotice(intent=task_result)` 发出的通知 `payload={}`，**不会触发 PN-A 对账 b 档**（b 档以 `payload.task_id` 为入口）。携带结构化 payload 的通知只有 S-14 调度 notice 与后端内部任务终态通知两条通道；如需经 REST 面发送携带 payload 的通知，需后端扩展 `ClientNoticeCreate`（2026-12-12 确认不扩展：终态对账以后端内部终态通知为准）。
 - **通知错误语义**：403=跨账号审批未过（「跨账号通知需要目标主人确认」）/联系名单拒绝/主体已禁用；400=文本为空、intent/channel 不支持、ttl 越界、目标频控或创建限频；404=目标主体不存在。异常透传后端 detail，不自行编造。
 - **错误语义**：409=幂等键冲突（同 key 不同内容）、403=派发准入拒绝（assistant 仅 owner 本人可派/跨账号审批）、400=目标无效/从未接入/`fail_if_offline` 离线；异常透传后端 detail，不自行编造。
 - **tyac- 凭证边界（C-2）**：`/agents/client/principals/*` 不在后端 tyac- REST 白名单，tyac- 叠加形态调用 `principals()`/`dispatchTodo()`/`sendNotice()` 在本地直接抛出带指引的异常（零 HTTP 请求），不绕过、不换通道。后端已确认此为**设计原则而非临时限制**（授权动作由账号凭证发起，主体凭证只做执行），跨账号审批在任何形态下都生效。

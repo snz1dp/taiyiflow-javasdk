@@ -66,7 +66,7 @@
 | 项 | 位置 | 现状 | 应为 |
 |----|------|------|------|
 | A-5 | `docs/digital-worker.md:165` assistant 行 | 「出站硬约束：只能向同一 owner 的主体发送，跨 owner 一律拒绝（策略不可放开）」 | 后端 `40b1ad32e1` 现行语义：跨 owner 按目标 allow_from/deny_from 名单准入（黑名单优先）；助理跨账号投递恒需目标一侧人审批；send_todo 跨账号挂起审批后派发，notice 跨账号名单放行后仍 403 |
-| A-6 | `PrincipalClient.java:225` javadoc | 「403 = dispatch admission denied (assistant owner-only / cross-account approval)」 | 「contact-list denied / cross-account approval pending」；代码零改动 |
+| A-6 | `PrincipalClient.java:225` javadoc | 「403 = dispatch admission denied (assistant owner-only / cross-account approval)」 | ~~「contact-list denied / cross-account approval pending」~~（2026-12-12 更正：该表述把 403 写成「审批中」，已被 C-6a 的终态口径取代）现行口径：403 为终态拒绝，不留待审批；账号凭证的 REST 接口不进入挂起审批，挂起审批只在工具面的 `send_todo`（助理来源）中发生。另，「助理仅所有者可派发」的规则对非助理来源仍在后端生效（`client_task_tools.py:1597-1602`），REST 面即如此，不算过时。注释已于 2026-12-12 按此修改，未提交；代码零改动 |
 | L-3a | GS 计划 §8.4（:188-190） | 「GS-E（待环境）…R-1~R-5 真实平台验收待执行」 | GS-E R2 已收口（2026-12-04，r2t 10/10 PASS，报告 acceptance-taiyiflowJavaSdk-gs-real-platform.prompt.md；R1/R3/R4a/R4b/R5 同夹具通过）；保留「全矩阵复跑」备注 |
 | L-3b | roadmap §9.9（:742-755） | 表尾「全模块 345 项测试」；Phase T/V 等「待平台联调」未更新 | 测试数更新为当前基线（XD 收口 1195+，以实施时实测为准）；已被 R4/R5/GS/XD 真实验收覆盖的项逐行标注报告引用；未覆盖项（跨进程补传/死信、跨实例接管、生产压测）保留待验收表述 |
 | L-3c | M2 提案状态行（:5 末句） | 「Electron M2 同步待桌面团队排期」 | Electron 已落地（`security.js:920` indirectExecutionMessage，含嵌套递归）——改为已闭环表述 |
@@ -178,7 +178,7 @@
 - 测试：BrowserLoginGateTest 5（ticket 反证/声明 patterns 关闭兜底反证——/login-records 不误伤/ssoLoginUrl 匹配/兜底三片段）+ BrowserRuntimeTest +3（文案逐字+完整 URL/关闭开关与探测异常零提示/声明 patterns 与 config ssoLoginUrl）+ WorkerConfigLoaderTest +1 + TaiyiFlowPropertiesTest 断言扩展。
 - 实施中发现并修正测试自身两处问题：SessionPages 构造器测试可见性（改包级）、ssoLoginUrl 反例 URL 含 /login 片段误触兜底（改用 /xeai/sso-portal）；主代码零缺陷。
 
-**AT-C（文档卫生）**：A-5 digital-worker.md assistant 行改「名单准入+恒需审批」（后端 40b1ad32e1 口径）；A-6 PrincipalClient.createTodo javadoc 改 contact-list denied / cross-account approval pending；L-3a GS §8.4 GS-E 已收口回填；L-3b roadmap §9.9 测试数 345→1250（实测）+ 联调项覆盖说明；L-3c M2 提案状态行 Electron 已落地闭环；L-3d SC 计划 §6 补 N-5 冗余帧口径备注（D3=B）；digital-worker.md 增「介入事项（attention）边界」章节（形态不变量+跟随范围+知会类不跟随）；docs/plugins.md 增 request_user_action 小节与 AT-B 探测说明；deployment.md/spring-boot.md 配置树同步。
+**AT-C（文档卫生）**：A-5 digital-worker.md assistant 行改「名单准入+恒需审批」（后端 40b1ad32e1 口径）；A-6 PrincipalClient.createTodo javadoc 的 403 改为终态表述（2026-12-12 更正，见上表 A-6；原定的「cross-account approval pending」已作废）；L-3a GS §8.4 GS-E 已收口回填；L-3b roadmap §9.9 测试数 345→1250（实测）+ 联调项覆盖说明；L-3c M2 提案状态行 Electron 已落地闭环；L-3d SC 计划 §6 补 N-5 冗余帧口径备注（D3=B）；digital-worker.md 增「介入事项（attention）边界」章节（形态不变量+跟随范围+知会类不跟随）；docs/plugins.md 增 request_user_action 小节与 AT-B 探测说明；deployment.md/spring-boot.md 配置树同步。
 
 **AT-D（N-6 对照测试）**：AgentSessionNetworkFreezeTest +2（AT-D8）——①冻结→恢复→再冻结→恢复→error 帧：ERROR 终态、恰两次 resume（同 run_id、零 start 重放）；②反证：error 帧前冻结观测不掩盖确定性失败，ERROR 后恢复阶梯停止（500ms 观察窗零续跑零探测）。流序列模拟，不伪造 model_failure_freezes 字段。**零主代码改动，零缺陷结论**（16/16 全绿）。
 

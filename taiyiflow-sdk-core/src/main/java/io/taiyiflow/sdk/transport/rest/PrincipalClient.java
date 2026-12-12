@@ -222,9 +222,12 @@ public class PrincipalClient {
      * ({@code id} is the collaboration taskId). Error semantics (backend detail passed through
      * via {@link RestClient.RestException#getDetail()}, never invented):
      * 409 = idempotency conflict (same key, different canonical payload);
-     * 403 = dispatch admission denied (contact-list denied / cross-account approval pending;
-     *       backend 40b1ad32e1 replaced the former assistant owner-only hard rule with
-     *       allow_from/deny_from admission plus mandatory target-side human approval);
+     * 403 = terminal rejection, nothing is left pending for approval: assistant owned by
+     *       another account, contact-list denied, cross-account target that needs
+     *       target-side human approval, task kind rejected, or principal disabled.
+     *       Backend 40b1ad32e1 applies allow_from/deny_from admission here; its suspended
+     *       approval is reachable only from the tool face (send_todo, assistant source),
+     *       never from this account-credential REST face;
      * 400 = invalid target, never-connected principal, offline target under fail_if_offline,
      *       or invalid flow.
      */
@@ -238,7 +241,8 @@ public class PrincipalClient {
      * Cross-account admission/approval, quiet hours, target rate limits and dedup idempotency
      * are adjudicated by the backend notice service — the SDK adds no local policy on top.
      * Error semantics (backend detail passed through, never invented):
-     * 403 = cross-account approval pending / contact-list denied / principal disabled;
+     * 403 = terminal rejection (cross-account target that needs target-side human approval,
+     *       contact-list denied, or principal disabled); no approval is pending;
      * 400 = empty text, unsupported intent/channel, ttl out of range, rate limited;
      * 404 = target principal missing.
      */

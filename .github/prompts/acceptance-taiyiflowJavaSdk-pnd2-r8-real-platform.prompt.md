@@ -71,6 +71,6 @@ R-4 报告记载专用 agentbot「验收后已停用并删除」，本次平台�
 - **回归**：`./mvnw test -pl taiyiflow-sdk-core,taiyiflow-sdk-worker -am` → 205 tests（worker 模块），Failures 0，BUILD SUCCESS；含 PrincipalClientTest（NoticeCreate 字段对照/预检/错误映射/dedup）与 DigitalWorkerTodoDispatchTest 4 项（含 sendNotice 账号凭证面 + tyac- 反证）。
 - **遗留**：
   1. ~~PN-D2 真实平台验收~~ **本报告收口（16/16 × 2 轮）**。
-  2. 档 b 真实可达性：REST 通知面无 payload 字段（§3-1），本机网关形态组合下不可达，维持单测覆盖；如需 REST 面结构化 payload 需后端扩展 `ClientNoticeCreate`（新外部确认项，待产品决策，非阻塞）。
+  2. 档 b 真实可达性：REST 通知面无 payload 字段（§3-1），本机网关形态组合下不可达，维持单测覆盖；如需 REST 面结构化 payload 需后端扩展 `ClientNoticeCreate`（~~新外部确认项，待产品决策，非阻塞~~ 2026-12-12 用户确认不扩展，本遗留项关闭；档 b 以生产网关下的内部终态通知为正式输入，维持单测覆盖收口）。
   3. PN-C 增补同账号 actor 转发真实验收仍待执行（与本报告无关，沿用 PN 计划 §4 登记）。
   4. C-2 最终排期确认（后端倾向维持不扩展，设计原则口径，非阻塞）。

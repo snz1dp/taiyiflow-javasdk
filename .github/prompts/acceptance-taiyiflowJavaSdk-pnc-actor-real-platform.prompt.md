@@ -96,5 +96,5 @@ C 轮出现 PN-A 只读对账告警：`Platform terminal status success differs 
 ## 6. 遗留（均非阻塞）
 
 - C-2 最终排期确认（后端倾向维持不扩展，设计原则口径）。
-- C-6a/C-6b 后端答复（跨账号审批链执行端真实验收待答复后另行安排）。
-- REST 通知面结构化 payload 扩展（ClientNoticeCreate，待产品决策）。
+- C-6b 后端答复（跨账号审批链执行端真实验收待答复后另行安排）；C-6a 已于 2026-12-12 确认为终态口径（REST 派发面跨账号 403，不补挂起审批）。
+- REST 通知面结构化 payload 扩展（ClientNoticeCreate，2026-12-12 用户确认不扩展，已关闭）。

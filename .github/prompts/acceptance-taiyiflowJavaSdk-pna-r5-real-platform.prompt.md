@@ -71,6 +71,6 @@
 ## 5. 遗留与后续
 
 - **R-6（凭证重置踢线）**：P 系列真实验收矩阵最后一项，待执行。
-- **档 b 真实可达性**：~~依赖 PN-D2 通知发送（C-1 后端确认）或后端开放 tyac- 派发白名单（C-2）~~ **后续进展（2026-12-10）**：C-1 已收口、PN-D2 已实施并随 R-8 真实验收收口（16/16 × 2 轮）；**口径修正**：后端 `ClientNoticeCreate` 无 payload 字段，REST sendNotice 的 task_result 通知 payload={} 不触发档 b（R8-8c/d 实证）；携带结构化 payload 的通知仅 S-14 调度 notice 与后端内部终态通知两条通道，本机网关下账号凭证来源方 REST-only 无 WS（R-1b）+ tyac- 派发被 C-2 本地拒绝（设计原则终态）→ 档 b 真实全链路在本机网关形态组合下不可达，维持单测覆盖收口（生产网关有身份头注入时成立）；如需 REST 面结构化 payload 需后端扩展 `ClientNoticeCreate`（新外部确认项，非阻塞）。本报告结论不变：单测覆盖 + 边界反证已收口，不阻塞 PN-A。
+- **档 b 真实可达性**：~~依赖 PN-D2 通知发送（C-1 后端确认）或后端开放 tyac- 派发白名单（C-2）~~ **后续进展（2026-12-10）**：C-1 已收口、PN-D2 已实施并随 R-8 真实验收收口（16/16 × 2 轮）；**口径修正**：后端 `ClientNoticeCreate` 无 payload 字段，REST sendNotice 的 task_result 通知 payload={} 不触发档 b（R8-8c/d 实证）；携带结构化 payload 的通知仅 S-14 调度 notice 与后端内部终态通知两条通道，本机网关下账号凭证来源方 REST-only 无 WS（R-1b）+ tyac- 派发被 C-2 本地拒绝（设计原则终态）→ 档 b 真实全链路在本机网关形态组合下不可达，维持单测覆盖收口（生产网关有身份头注入时成立）；如需 REST 面结构化 payload 需后端扩展 `ClientNoticeCreate`（新外部确认项；2026-12-12 用户确认不扩展）。本报告结论不变：单测覆盖 + 边界反证已收口，不阻塞 PN-A。
 - **D-TOOLREC-DICT**（后端缺陷，R-3 登记）：本轮继续以协同任务列表 REST 权威提取 taskId 规避，提案已提交后端团队待评审。**【2026-12-05 更新：后端已修复（taiyiflow-dev `d03ccdaa98`），SDK 侧复验 10/10 PASS，缺陷闭环，见 `acceptance-taiyiflowJavaSdk-toolrec-dict-fix-verify.prompt.md`】**
 - 观察项：`notification.read_sync` 事件 SDK 未处理（DEBUG "Unhandled collaboration event"），不影响 PN-A 语义；如需已读同步可另立差距项。

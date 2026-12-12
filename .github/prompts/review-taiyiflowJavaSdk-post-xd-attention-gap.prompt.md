@@ -21,7 +21,7 @@
 | L-1 | PN-C actor 转发真实验收仍悬空（P 系列唯一遗留验收项） | P1 carry-over | ~~与 C-6b 可同轮覆盖~~ **已于 2026-12-12 独立收口（28/28 × 2 轮）** |
 | L-2 | N-6 冻结计次上限对照测试未补 | P2 carry-over | `model_failure_freezes`/LIMIT=3 无 Java 对照用例 |
 | L-3 | GS §8.4 / roadmap §9.9 / M2 提案状态行 / SC 计划 N-5 备注四处文档回填未落地 | P2 carry-over | 纯文档卫生 |
-| L-4 | C-6a/b 外部确认未答复 | 非阻塞 carry-over | C-6a 大概率设计原则口径；C-6b 搭 L-1 顺带 |
+| L-4 | C-6a/b 外部确认未答复 | 非阻塞 carry-over | C-6a 已于 2026-12-12 确认为终态口径（不补挂起审批）；C-6b 仍待答复 |
 
 **Java 侧无需跟随的项（负面清单）见 §3。**
 
@@ -85,7 +85,7 @@ Electron Phase 1（`426ee646`）：后台会话一轮终态按 `session-outcome-
 
 ### A-6｜PrincipalClient.createTodo javadoc 过时
 
-`PrincipalClient.java:225` 注释「403 = dispatch admission denied (**assistant owner-only** / cross-account approval)」——owner-only 表述同 A-5 过时，应改为「contact-list denied / cross-account approval pending」。代码零改动。
+`PrincipalClient.java:225` 注释「403 = dispatch admission denied (**assistant owner-only** / cross-account approval)」——当时建议改为「contact-list denied / cross-account approval pending」。**2026-12-12 更正**：该建议已作废。C-6a 确认 403 为终态口径，注释应写成终态拒绝，不留待审批；账号凭证的 REST 接口不进入挂起审批，挂起审批只在工具面的 `send_todo`（助理来源）中发生。另外「owner-only 过时」的说法不准确：「助理仅所有者可派发」对非助理来源仍在后端生效（`client_task_tools.py:1597-1602`），REST 面即如此。注释已按终态口径修改，未提交。代码零改动。
 
 ## 2. 上次审查遗留项闭环核对（L 系列）
 
@@ -97,7 +97,7 @@ Electron Phase 1（`426ee646`）：后台会话一轮终态按 `session-outcome-
 | L-3b roadmap §9.9 回填 | 待回填 | 表尾仍写「全模块 345 项测试」（当前全仓 1195+）；Phase S–Y「待平台联调」项部分已被 R4/R5/XD 覆盖未更新 | **未回填** |
 | L-3c M2 提案状态行 | 待更新 | 提案仍写「Electron M2 同步待桌面团队排期」；实际 Electron `security.js:920` `indirectExecutionMessage` 已落地（含嵌套递归） | **未更新**，Electron 已闭环 |
 | L-3d SC 计划 N-5 口径备注 | D3=B 定案待补 | SC 计划 grep 无 N-5/冗余帧备注 | **未补** |
-| L-4 C-6a/b | 已登记待答复 | 无答复记录 | **仍开放**，非阻塞 |
+| L-4 C-6a/b | 已登记待答复 | C-6a 已确认（2026-12-12，终态口径）；C-6b 无答复记录 | **部分关闭**：C-6a 关闭，C-6b 仍开放，非阻塞 |
 | N-3/N-4（device-name/read_sync） | XD 期已实施 | AGENTS.md 已登记闭环 | 已闭环，无需动作 |
 | XD-A/XD-B1/XD-B2/XD-C | 已收口 | 7b40c8f 在 main，报告齐全 | 已闭环 |
 

@@ -26,9 +26,9 @@
 | # | 遗留项 | 出处 | 2026-12-10 核实结果 | 阻塞性 |
 |---|--------|------|---------------------|--------|
 | 1-1 | **PN-C 增补「同账号 actor_principal_id 转发」真实验收** | PN 计划 §4；R-8 报告遗留项 | SDK 侧 2026-12-08 已落地（`d50854c` 前置增补：taskFromPayload 解析 source_principal_*、todoChatRequest 条件转发、sameOwnerProbe 两步只读探针，8 项单测含 3 反证）；**真实平台验收从未执行**，是 P 系列唯一悬空验收项 | ~~非阻塞，但应尽快收口~~ **已于 2026-12-12 收口（28/28 PASS × 2 轮，报告 acceptance-taiyiflowJavaSdk-pnc-actor-real-platform.prompt.md，SDK 零改动零缺陷）** |
-| 1-2 | **REST 通知面结构化 payload 扩展（档 b 真实可达性）** | R-8 报告 §3-1/§5 | 后端 `ClientNoticeCreate`（agent_principal_client.py）**仍无 payload 字段**——REST `sendNotice` 的 task_result 通知 payload={} 不触发档 b 对账；携带结构化 payload 的通知仅 S-14 调度 notice 与后端内部终态通知两条通道。待产品决策是否扩展，SDK 维持单测覆盖收口口径不变 | 非阻塞（外部确认项） |
+| 1-2 | **REST 通知面结构化 payload 扩展（档 b 真实可达性）** | R-8 报告 §3-1/§5 | 后端 `ClientNoticeCreate`（agent_principal_client.py）**仍无 payload 字段**——REST `sendNotice` 的 task_result 通知 payload={} 不触发档 b 对账；携带结构化 payload 的通知仅 S-14 调度 notice 与后端内部终态通知两条通道。~~待产品决策是否扩展~~ **2026-12-12 用户确认：不扩展**（档 b 的正式输入是后端内部终态通知；开放自由 payload 会让「通知内容即权威」的 b 档可被伪造），SDK 维持单测覆盖收口口径不变 | 已关闭（不扩展） |
 | 1-3 | **C-2 tyac- 白名单最终排期确认** | PN 确认清单 §三 | `PRINCIPAL_CREDENTIAL_ALLOWED_PREFIXES` 未扩展；后端已答复倾向维持不扩展且为设计原则口径（授权动作用账号凭证、主体凭证只做执行）。SDK 本地拒绝口径正确，仅剩排期确认 | 非阻塞 |
-| 1-4 | **SC「派发重放」独立议题未立项** | SC 确认清单 Q3=B | 后端明确「本期只补投取消，派发重放另行立项」：`dispatch_schedule_task` 无 presence 时事件丢失→执行记录直接 failed 的既有缺口**至今未立项**（后端侧议题，SDK 无需改动，但跨 SDK 对齐时应跟踪） | 非阻塞（后端议题） |
+| 1-4 | **SC「派发重放」独立议题未立项** | SC 确认清单 Q3=B | 后端明确「本期只补投取消，派发重放另行立项」：`dispatch_schedule_task` 无 presence 时事件丢失→执行记录直接 failed 的既有缺口~~至今未立项~~ **2026-12-12 已立项**：后端方案选「离线排队、上线补投」，计划见 `taiyiflow-dev/.github/prompts/plan-scheduleDispatchReplay.prompt.md`（待确认，未实施）。按该计划 D1，补投复用 `schedule_task.dispatch`，SDK 预计无需新增接收逻辑 | 跟踪中（后端计划待确认） |
 | 1-5 | **roadmap §9.9 真实平台联调残留未逐项回填** | roadmap Phase S/T/U/V/W/X/Y/Z | 表内「跨进程补传与死信联调（T）」「跨实例接管与取消竞态（V）」「产物上传元数据真实性（W）」「MCP 后端配置下发联调（Y）」「生产压测（S）」部分已被 R4/R5/GS 验收覆盖，但计划表未逐项回填，哪些真正闭环已不可辨认 | 文档卫生 |
 | 1-6 | **GS 计划 §8.4 状态过时** | GS 计划 §8.4 仍写「待环境」 | GS-E R2 已于 2026-12-04 真实收口（10/10 PASS，报告 acceptance-taiyiflowJavaSdk-gs-real-platform.prompt.md 在库），后端排空分支已合并部署（`0bc959ca29`）。计划 §8.4 与执行清单未回填 | 文档卫生 |
 | 1-7 | 观察项未关闭：OBS-GS-1（排空日志缺失）、OBS-1/OBS-2（R5）、SchedulePlugin 本地定时器与平台 report 契约核对（worker-disconnect 审查备注） | 各报告 | 均未复现/未阻塞，但也无关闭记录 | 观察项 |
@@ -180,10 +180,12 @@ service.py:3276     后续 task.ack → 也映射 running（幂等，无副作�
 
 | 问 | 内容 | 预期 |
 |----|------|------|
-| C-6a | REST 派发面跨账号 403 是否为终态口径（不补挂起审批）？ | 大概率「是，设计原则」；确认后 SDK 异常指引文案对齐 C-2 表述即可，零代码改动 |
+| C-6a | REST 派发面跨账号 403 是否为终态口径（不补挂起审批）？ | **已确认（2026-12-12 用户确认）：是，终态口径，设计原则，不补挂起审批。** 账号凭证的 REST 接口要么有权直接成功，要么返回 403，不进入挂起审批；挂起审批只在工具面的 `send_todo` 中发生。后端取证：`create_client_todo` 把发起人固定为人类桌面默认主体并把 `PermissionError` 转成 403（`agent_principal_client.py:257`、`:284`）；`dispatch_todo_task` 在需要审批且发起人不是助理时直接抛出「跨账号待办需要目标账号审批。」（`client_task_tools.py:1610-1612`），挂起审批分支（同文件 `:1647` 起）只有工具面走得到；通知面同口径（`notifications.py:569`）。SDK 侧的注释文案对齐已实施（见表后说明），未提交 | 已关闭 |
 | C-6b | 「助理跨账号 send_todo → 目标侧人审批 → Java worker 在 child 标识下执行」全链路是否需要 Java worker 参与真实验收？审批人反查（fb60ad7729）依赖 child_session_id/child_run_id，Java `d50854c` 已消费，但审批通过后派发落到 Java worker 的路径未验过 | 若需要，搭 PN-C actor 转发真实验收（§1-1）同一轮环境顺带覆盖 |
 
-> **2026-12-11 责任口径登记（用户确认）**：后端议题的对外确认统一由用户本人与后端团队推进，SDK 侧不再代为发起确认，仅在答复到达后回填文档与实施。当前归口用户确认的清单：①C-6a/b（本表）；②C-2 tyac- 白名单最终排期（PN 计划 §6，倾向维持不扩展已登记）；③REST 通知面 `ClientNoticeCreate` payload 扩展（PN-D2/R-8 遗留，待产品决策）；④SC 派发重放（无 presence 时事件丢失→failed，后端议题另行立项）；⑤N-8 Electron tasks.recent 未翻页（知会桌面团队）。
+> **2026-12-12 C-6a 确认后的 SDK 后续（已实施，未提交）**：`taiyiflow-sdk-core` 的 `PrincipalClient.java`（派发待办、发通知两处 javadoc）原先把 403 写成「cross-account approval pending」，容易被读成「审批中、可以等待」。已改为终态表述：账号凭证的 REST 接口要么有权直接成功，要么返回 403，不进入挂起审批；挂起审批只在工具面的 `send_todo`（助理来源）中发生。派发待办的 403 列出了跨账号派给助理、联系人名单拒绝、跨账号需目标侧人审批、任务类型不接受、主体被停用。只改注释，SDK 没有自己生成的 403 用户可见文案（后端说明原样透传），行为不变。
+
+> **2026-12-11 责任口径登记（用户确认）**：后端议题的对外确认统一由用户本人与后端团队推进，SDK 侧不再代为发起确认，仅在答复到达后回填文档与实施。当前归口用户确认的清单：①C-6b（本表；C-6a 已于 2026-12-12 确认为终态口径）；②C-2 tyac- 白名单最终排期（PN 计划 §6，倾向维持不扩展已登记）；③REST 通知面 `ClientNoticeCreate` payload 扩展（PN-D2/R-8 遗留，~~待产品决策~~ 2026-12-12 确认不扩展，已关闭）；④SC 派发重放（无 presence 时事件丢失→failed，2026-12-12 已立项，见本表 1-4）；⑤N-8 Electron tasks.recent 未翻页（知会桌面团队）。
 
 ## 6. 变更记录
 
