@@ -341,6 +341,60 @@ class CollaborationPluginTest {
         return field.get(target);
     }
 
+    @Test
+    void runtimeConnectionErrorDeliveredToObserver() throws Exception {
+        CollaborationPlugin plugin = new CollaborationPlugin("http://127.0.0.1:1", "key");
+        List<CollaborationPlugin.RuntimeConnectionError> received = new CopyOnWriteArrayList<>();
+        plugin.onRuntimeConnectionError(received::add);
+        try {
+            plugin.handleMessage("{\"event\":\"connection.error\",\"payload\":{"
+                    + "\"error_code\":\"permission_denied\","
+                    + "\"message\":\"当前终端无权确认该恢复通知\","
+                    + "\"message_id\":\"m-1\",\"correlation_id\":\"c-1\"}}");
+
+            assertEquals(1, received.size(), "runtime connection-error observer must fire once");
+            CollaborationPlugin.RuntimeConnectionError error = received.get(0);
+            assertEquals("permission_denied", error.errorCode);
+            assertEquals("当前终端无权确认该恢复通知", error.message);
+            assertEquals("m-1", error.messageId);
+            assertEquals("c-1", error.correlationId);
+            assertNotNull(error.payload);
+            assertEquals("permission_denied", error.payload.get("error_code").asText());
+        } finally {
+            plugin.stop();
+        }
+    }
+
+    @Test
+    void runtimeConnectionErrorWithoutObserverDoesNotBreakLoop() throws Exception {
+        CollaborationPlugin plugin = new CollaborationPlugin("http://127.0.0.1:1", "key");
+        prepareActiveConnection(plugin, socket(new AtomicBoolean()));
+        // No onRuntimeConnectionError registered: the event must be logged and dropped without
+        // throwing, and a subsequent event must still be processed (loop stays alive).
+        try {
+            plugin.handleMessage("{\"event\":\"connection.error\",\"payload\":{\"error_code\":\"invalid_envelope\",\"message\":\"不支持的消息类型\"}}");
+            plugin.handleMessage("{\"event\":\"connection.pong\",\"payload\":{}}");
+            assertTrue(plugin.isRunning(), "plugin must stay running after an unobserved connection.error");
+        } finally {
+            plugin.stop();
+        }
+    }
+
+    @Test
+    void runtimeConnectionErrorHandlerFailureIsSwallowed() throws Exception {
+        CollaborationPlugin plugin = new CollaborationPlugin("http://127.0.0.1:1", "key");
+        prepareActiveConnection(plugin, socket(new AtomicBoolean()));
+        plugin.onRuntimeConnectionError(error -> {
+            throw new IllegalStateException("handler must not break the receive loop");
+        });
+        try {
+            plugin.handleMessage("{\"event\":\"connection.error\",\"payload\":{\"error_code\":\"task_state_conflict\",\"message\":\"恢复通知版本已变化\"}}");
+            assertTrue(plugin.isRunning(), "plugin must stay running despite observer failure");
+        } finally {
+            plugin.stop();
+        }
+    }
+
     private static final class AckRecordingPlugin extends CollaborationPlugin {
         private final List<String> acknowledgedTaskIds = new ArrayList<>();
 

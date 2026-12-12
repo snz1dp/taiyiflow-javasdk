@@ -140,7 +140,8 @@ plugin.onTaskSnapshot(snapshot -> { ... });         // Consumer<JsonNode>：平�
 plugin.onRelease(push -> { ... });                  // Consumer<ReleasePush>：版本发布推送
 plugin.onConnectionReady(payload -> { ... });       // Consumer<JsonNode>：连接就绪
 plugin.onKicked(reason -> { ... });                 // Consumer<String>：被平台踢下线
-plugin.onConnectionError(summary -> { ... });       // Consumer<String>：建连失败摘要
+plugin.onConnectionError(summary -> { ... });       // Consumer<String>：建连失败摘要（OBS-XD-2，本地握手/建连阶段）
+plugin.onRuntimeConnectionError(error -> { ... });  // Consumer<RuntimeConnectionError>：平台推送的运行时连接错误（connection.error）
 
 plugin.onNotification(payload -> { ... });          // Consumer<JsonNode>：通知投递
 plugin.onResumeRequested(request -> { ... });       // Consumer<ResumeRequest>：平台驱动的恢复请求
@@ -210,6 +211,7 @@ plugin.sendResumeNotificationAck(notificationId, checkpointId, checkpointVersion
 | `tasks.recent` | 离线期间的任务快照，按偏移量分页消费，见「补投与去重」 |
 | `schedule_runs.recent` | 定时任务的离线取消补投快照，按 `cancel_request_id` 去重 |
 | `connection.kicked` | 停止插件并回调 `onKicked`，不再重连 |
+| `connection.error` | 平台在已建立的协同连接上推送的运行时错误（`error_code` 为 `invalid_envelope` / `permission_denied` / `task_state_conflict`，`message` 为人类可读原因）；记录 WARN 日志并回调 `onRuntimeConnectionError`，不停止连接、不重连。与 `onConnectionError`（OBS-XD-2，覆盖本地握手/建连失败）互补 |
 | `release.push` | 回调 `onRelease` |
 | `notification.deliver` | 回调 `onNotification`，并自动回执 `notification.ack` |
 | `notification.recent` | 未读通知快照，逐条重投并自动回执，见「通知的历史补投」 |
@@ -272,6 +274,8 @@ sequenceDiagram
 **重连。** 连接失败、服务端关闭或静默超时都会触发重连，延迟从 5 秒起按指数增长，上限 60 秒，并在上限的一半到上限之间随机取值以避免同时重连。收到 `connection.ready` 后重连计数归零，下一次断开又从 5 秒开始。服务端在优雅停机时会以关闭码 1012「service restart」断开协同连接，这属于可恢复事件。
 
 **被踢。** 收到 `connection.kicked` 时，插件读取载荷中的 `reason`（缺省为 `Kicked by platform`），记录日志 `Kicked from collaboration connection: {reason}`，调用 `stop()`，再回调 `onKicked`。被踢不是网络故障，所以不重连。数字人运行时叠加了主体凭证时，若 reason 包含「凭证」二字，会额外触发 `onError("credential", ...)`，提示更换凭证后重启进程。
+
+**运行时连接错误。** 平台在已建立的协同连接上推送 `connection.error` 时，插件读取载荷中的 `error_code`（`invalid_envelope` / `permission_denied` / `task_state_conflict`）与 `message`（人类可读原因），记录 WARN 日志 `Collaboration connection error from platform: error_code=..., message=...`，再回调 `onRuntimeConnectionError` 投递一个 `RuntimeConnectionError`（含 `errorCode`/`message`/`messageId`/`correlationId`）。该事件不停止连接、不触发重连，仅用于运行时诊断。它与 `onConnectionError`（OBS-XD-2）互补：后者覆盖本地握手/建连阶段的失败（如 HTTP 401/403），前者覆盖连接建立后平台推送的业务错误。未注册回调时事件只记日志即丢弃；回调抛出的异常被吞掉，不影响接收循环。
 
 **发送。** 所有出站帧在内部串行化，业务线程与心跳线程同时发送不会冲突。发送失败只记录 `Failed to send collaboration message`，不向调用方抛异常。
 

@@ -104,6 +104,12 @@ public class CollaborationPlugin {
     // OBS-XD-2: connection-error observer (handshake/connect failures). Consumers use the
     // sanitized summary for startup diagnostics; the raw Throwable is never exposed.
     private volatile Consumer<String> connectionErrorHandler;
+    // OBS-2: runtime connection-error observer. Distinct from OBS-XD-2 (which covers local
+    // handshake/connect failures): this fires on the server-pushed connection.error envelope
+    // received over an established collaboration socket, carrying the platform's error_code
+    // and human-readable message. Consumers use it for runtime diagnostics; registration is
+    // optional and the raw payload is never exposed beyond the sanitized RuntimeConnectionError.
+    private volatile Consumer<RuntimeConnectionError> runtimeConnectionErrorHandler;
     private volatile Consumer<JsonNode> notificationHandler;
     private final Set<String> seenNotificationDeliveries = Collections.newSetFromMap(
             Collections.synchronizedMap(new LinkedHashMap<>(128, 0.75f, false) {
@@ -256,6 +262,20 @@ public class CollaborationPlugin {
      */
     public CollaborationPlugin onConnectionError(Consumer<String> handler) {
         this.connectionErrorHandler = handler;
+        return this;
+    }
+
+    /**
+     * OBS-2: observer for the server-pushed {@code connection.error} envelope received over an
+     * established collaboration socket. Distinct from {@link #onConnectionError} (OBS-XD-2),
+     * which covers local handshake/connect failures: this fires when the platform reports a
+     * runtime error (invalid envelope, permission denied, task state conflict) carrying an
+     * {@code error_code} and human-readable {@code message}. The handler receives a sanitized
+     * {@link RuntimeConnectionError}; registration is optional and the raw payload is never
+     * exposed. Handler failures are swallowed so diagnostics never break the receive loop.
+     */
+    public CollaborationPlugin onRuntimeConnectionError(Consumer<RuntimeConnectionError> handler) {
+        this.runtimeConnectionErrorHandler = handler;
         return this;
     }
 
@@ -979,6 +999,10 @@ public class CollaborationPlugin {
                         kickedHandler.accept(reason);
                     }
                 }
+                // OBS-2: server-pushed runtime connection error (invalid envelope / permission
+                // denied / task state conflict). Surface error_code + message instead of dropping
+                // the payload in the default branch; observe-and-log, never breaks the loop.
+                case "connection.error" -> handleRuntimeConnectionError(payload);
                 case "release.push" -> handleReleasePush(payload);
                 case "notification.deliver" -> handleNotificationDeliver(payload);
                 case "notification.recent" -> handleNotificationRecent(payload);
@@ -1346,6 +1370,35 @@ public class CollaborationPlugin {
         handler.accept(release);
     }
 
+    /**
+     * OBS-2: handle the server-pushed {@code connection.error} envelope. Extracts the platform's
+     * {@code error_code} and human-readable {@code message}, logs at WARN so the reason is no
+     * longer swallowed by the default branch, and forwards a sanitized {@link RuntimeConnectionError}
+     * to the optional observer. Handler failures are swallowed: diagnostics must never break the
+     * receive loop. The raw payload is never exposed beyond the sanitized record.
+     */
+    private void handleRuntimeConnectionError(JsonNode payload) {
+        String errorCode = text(payload, "error_code");
+        String message = text(payload, "message");
+        log.warn("Collaboration connection error from platform: error_code={}, message={}",
+                errorCode.isBlank() ? "(none)" : errorCode, message.isBlank() ? "(none)" : message);
+        Consumer<RuntimeConnectionError> handler = runtimeConnectionErrorHandler;
+        if (handler == null) {
+            return;
+        }
+        try {
+            RuntimeConnectionError error = new RuntimeConnectionError();
+            error.errorCode = errorCode;
+            error.message = message;
+            error.messageId = text(payload, "message_id");
+            error.correlationId = text(payload, "correlation_id");
+            error.payload = payload;
+            handler.accept(error);
+        } catch (RuntimeException ignored) {
+            log.debug("Collaboration runtime connection-error handler failed", ignored);
+        }
+    }
+
     private void handleNotificationDeliver(JsonNode payload) {
         String deliveryId = text(payload, "delivery_id");
         if (deliveryId.isBlank()) {
@@ -1586,6 +1639,21 @@ public class CollaborationPlugin {
         public String resumeStage;
         public String reason;
         public String expiresAt;
+        public JsonNode payload;
+    }
+
+    /**
+     * OBS-2: connection.error envelope payload pushed by the platform over an established
+     * collaboration socket. {@code errorCode} is one of {@code invalid_envelope} /
+     * {@code permission_denied} / {@code task_state_conflict}; {@code message} is the
+     * human-readable reason. {@code messageId}/{@code correlationId} are optional correlation
+     * identifiers and may be empty.
+     */
+    public static class RuntimeConnectionError {
+        public String errorCode;
+        public String message;
+        public String messageId;
+        public String correlationId;
         public JsonNode payload;
     }
 }
