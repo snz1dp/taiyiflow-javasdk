@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.taiyiflow.sdk.core.dispatch.ToolExecutionContext;
 import io.taiyiflow.sdk.core.plugin.PluginManager;
+import io.taiyiflow.sdk.plugins.FileSearchSkipDirs;
 import io.taiyiflow.sdk.plugins.workspace.WorkspaceAudit;
 import io.taiyiflow.sdk.transport.envelope.ToolCall;
 import io.taiyiflow.sdk.transport.envelope.ToolResult;
@@ -83,6 +84,62 @@ class ShellPluginTest {
         ToolResult result = plugin.execute(makeCall("rm -rf /"));
         assertFalse(result.isSuccess());
         assertTrue(result.getError().contains("not in whitelist"));
+    }
+
+    @Test
+    void recursiveGrepGetsTheDefaultExcludeDirs() {
+        List<String> rewritten = ShellPlugin.withDefaultGrepExcludes(List.of("grep", "-rl", "needle", "."));
+
+        int excludes = FileSearchSkipDirs.DEFAULT.size();
+        assertEquals(1 + excludes + 3, rewritten.size());
+        assertEquals("grep", rewritten.get(0));
+        var excludeArgs = rewritten.subList(1, 1 + excludes);
+        assertTrue(excludeArgs.stream().allMatch(arg -> arg.startsWith("--exclude-dir=")));
+        assertEquals(FileSearchSkipDirs.DEFAULT, excludeArgs.stream()
+                .map(arg -> arg.substring("--exclude-dir=".length())).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(List.of("-rl", "needle", "."), rewritten.subList(1 + excludes, rewritten.size()));
+    }
+
+    @Test
+    void grepExcludeArgsFollowTheRecursiveFlagWhereverItIsSpelled() {
+        assertTrue(ShellPlugin.withDefaultGrepExcludes(List.of("grep", "-R", "-i", "needle")).size() > 4);
+        assertTrue(ShellPlugin.withDefaultGrepExcludes(List.of("grep", "--dereference-recursive", "needle")).size() > 3);
+        assertTrue(ShellPlugin.withDefaultGrepExcludes(List.of("/usr/bin/GREP.exe", "-r", "needle")).size() > 3);
+    }
+
+    @Test
+    void grepWithoutRecursionOrWithOwnExcludesIsLeftUntouched() {
+        List<List<String>> untouched = List.of(
+                List.of("grep", "needle", "a.txt"),
+                List.of("grep", "-r", "--exclude-dir=dist", "needle"),
+                List.of("grep", "-r", "--no-exclude-dir=dist", "needle"),
+                List.of("grep", "--", "-r"),
+                List.of("find", "-r", "."),
+                List.of("egrep", "-r", "needle"));
+
+        for (List<String> arguments : untouched) {
+            assertEquals(arguments, ShellPlugin.withDefaultGrepExcludes(arguments), arguments.toString());
+        }
+    }
+
+    @Test
+    void recursiveGrepSkipsHeavyDirectoriesUnlessTheCallerExcludesOthers() throws Exception {
+        Files.createDirectories(tempDir.resolve("node_modules/dep"));
+        Files.writeString(tempDir.resolve("node_modules/dep/dep.txt"), "needle");
+        Files.createDirectories(tempDir.resolve("src"));
+        Files.writeString(tempDir.resolve("src/main.txt"), "needle");
+        ShellPlugin plugin = new ShellPlugin(tempDir, List.of("grep"), 10);
+
+        ToolResult result = plugin.execute(makeCall("grep -rl needle ."));
+        assertTrue(result.isSuccess(), result::getError);
+        assertEquals(0, result.getResult().get("exitCode").asInt());
+        assertTrue(result.getResult().get("output").asText().contains("main.txt"));
+        assertFalse(result.getResult().get("output").asText().contains("dep.txt"));
+
+        ToolResult ownExcludes = plugin.execute(makeCall("grep -rl --exclude-dir=src needle ."));
+        assertEquals(0, ownExcludes.getResult().get("exitCode").asInt());
+        assertTrue(ownExcludes.getResult().get("output").asText().contains("dep.txt"));
+        assertFalse(ownExcludes.getResult().get("output").asText().contains("main.txt"));
     }
 
     @Test

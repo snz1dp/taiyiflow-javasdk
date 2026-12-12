@@ -105,6 +105,35 @@ class SearchPluginTest {
     }
 
     @Test
+    void searchSkipsHeavyDirectoriesUnlessTheSearchRootIsInsideOne() throws Exception {
+        Files.writeString(tempDir.resolve("root.txt"), "needle");
+        Files.createDirectory(tempDir.resolve("node_modules"));
+        Files.writeString(tempDir.resolve("node_modules/dep.txt"), "needle");
+        SearchPlugin plugin = new SearchPlugin(tempDir);
+
+        var scan = plugin.search(makeCall("{\"pattern\":\"needle\"}")).getResult();
+        assertEquals(1, scan.get("totalMatches").asInt());
+        assertEquals("root.txt", scan.get("matches").get(0).get("file").asText());
+
+        var scoped = plugin.search(makeCall("{\"pattern\":\"needle\",\"path\":\"node_modules\"}")).getResult();
+        assertEquals(1, scoped.get("totalMatches").asInt());
+        assertEquals("node_modules/dep.txt", scoped.get("matches").get(0).get("file").asText());
+    }
+
+    @Test
+    void searchStopsAtTheResultCap() throws Exception {
+        for (int i = 0; i < 150; i++) {
+            Files.writeString(tempDir.resolve("file-" + i + ".txt"), "needle");
+        }
+
+        var result = new SearchPlugin(tempDir).search(makeCall("{\"pattern\":\"needle\"}")).getResult();
+
+        assertEquals(100, result.get("totalMatches").asInt());
+        assertEquals(100, result.get("matches").size());
+        assertTrue(result.get("truncated").asBoolean());
+    }
+
+    @Test
     void globReturnsOnlyRelativeSandboxFilesAndDoesNotFollowLinks() throws Exception {
         Files.createDirectory(tempDir.resolve("sub"));
         Files.writeString(tempDir.resolve("root.txt"), "root");
@@ -257,6 +286,47 @@ class SearchPluginTest {
     }
 
     @Test
+    void searchFilesSearchesExcludedDirsOnlyWhenAsked() throws Exception {
+        Files.writeString(tempDir.resolve("visible.txt"), "needle");
+        Files.createDirectory(tempDir.resolve("node_modules"));
+        Files.writeString(tempDir.resolve("node_modules/dep.txt"), "needle");
+
+        var skipped = searchFiles("{\"pattern\":\"needle\"}").getResult();
+        assertEquals(1, skipped.get("total_matches").asInt());
+        assertEquals("visible.txt", skipped.get("matches").get(0).get("relative_path").asText());
+
+        var included = searchFiles("{\"pattern\":\"needle\",\"includeExcludedDirs\":true}").getResult();
+        assertEquals(2, included.get("total_matches").asInt());
+        assertTrue(included.get("matches").toString().contains("node_modules/dep.txt"));
+    }
+
+    @Test
+    void searchFilesSlashlessPatternsMatchFileNamesAndAncestorDirectories() throws Exception {
+        Files.createDirectories(tempDir.resolve("node_modules/dep"));
+        Files.writeString(tempDir.resolve("node_modules/dep/dep.js"), "needle");
+        Files.createDirectory(tempDir.resolve("src"));
+        Files.writeString(tempDir.resolve("src/deep.js"), "needle");
+        Files.writeString(tempDir.resolve("root.java"), "needle");
+
+        // "*.js" used to match root-level files only; it now matches the file name at any depth.
+        var byFileName = searchFiles("{\"pattern\":\"needle\",\"includePatterns\":[\"*.js\"]}").getResult();
+        assertEquals(1, byFileName.get("total_matches").asInt());
+        assertEquals("src/deep.js", byFileName.get("matches").get(0).get("relative_path").asText());
+
+        // "src" used to match the root-level file named src only; it now excludes the directory.
+        var byAncestor = searchFiles(
+                "{\"pattern\":\"needle\",\"excludePatterns\":[\"src\"],\"includeExcludedDirs\":true}").getResult();
+        assertEquals(2, byAncestor.get("total_matches").asInt());
+        assertFalse(byAncestor.get("matches").toString().contains("src/deep.js"));
+
+        var withSlash = searchFiles(
+                "{\"pattern\":\"needle\",\"excludePatterns\":[\"node_modules/dep\"],\"includeExcludedDirs\":true}")
+                .getResult();
+        assertEquals(2, withSlash.get("total_matches").asInt());
+        assertFalse(withSlash.get("matches").toString().contains("dep.js"));
+    }
+
+    @Test
     void searchFilesSingleFilePathAndSubdirectoryRoot() throws Exception {
         Files.createDirectory(tempDir.resolve("sub"));
         Files.writeString(tempDir.resolve("sub/target.txt"), "needle");
@@ -317,7 +387,8 @@ class SearchPluginTest {
                 .filter(tool -> tool.getName().equals("search_files")).findFirst().orElseThrow();
         var properties = definition.getInputSchema().path("properties");
         for (String key : new String[]{"pattern", "path", "glob", "includePatterns", "excludePatterns",
-                "caseSensitive", "isRegexp", "includeHidden", "outputMode", "offset", "maxResults"}) {
+                "caseSensitive", "isRegexp", "includeHidden", "includeExcludedDirs", "outputMode", "offset",
+                "maxResults"}) {
             assertTrue(properties.has(key), "missing schema property " + key);
         }
         assertEquals("array", properties.path("includePatterns").path("type").asText());

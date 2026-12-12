@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.taiyiflow.sdk.core.dispatch.ToolExecutionContext;
 import io.taiyiflow.sdk.core.plugin.PluginManager;
 import io.taiyiflow.sdk.core.process.ManagedProcess;
+import io.taiyiflow.sdk.plugins.FileSearchSkipDirs;
 import io.taiyiflow.sdk.plugins.workspace.WorkspaceAudit;
 import io.taiyiflow.sdk.transport.envelope.ToolCall;
 import io.taiyiflow.sdk.transport.envelope.ToolResult;
@@ -35,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /** Shell execution with an executable whitelist and bounded workspace change auditing. */
 public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoCloseable {
@@ -103,6 +105,7 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
         if (!isAllowed(arguments)) {
             return ToolResult.error(toolCall.getId(), "Command not in whitelist: " + command);
         }
+        arguments = withDefaultGrepExcludes(arguments);
 
         Path commandDirectory;
         try {
@@ -676,6 +679,47 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
         return !arguments.isEmpty() && allowedCommands.contains(arguments.get(0));
     }
 
+    private static final Pattern GREP_SHORT_OPTIONS = Pattern.compile("^-[A-Za-z]*[rR][A-Za-z]*$");
+
+    /**
+     * A recursive grep otherwise walks dependency and build directories, which can hold
+     * 100k+ files; it gets the same default excludes as search_files. The caller's own
+     * --exclude-dir/--no-exclude-dir is left untouched.
+     */
+    static List<String> withDefaultGrepExcludes(List<String> arguments) {
+        if (arguments.isEmpty() || !"grep".equals(baseExecutableName(arguments.get(0)))) {
+            return arguments;
+        }
+        boolean recursive = false;
+        for (int i = 1; i < arguments.size(); i++) {
+            String token = arguments.get(i);
+            if (token.equals("--")) {
+                break;
+            } else if (token.equals("--recursive") || token.equals("--dereference-recursive")
+                    || GREP_SHORT_OPTIONS.matcher(token).matches()) {
+                recursive = true;
+            } else if (token.startsWith("--exclude-dir") || token.startsWith("--no-exclude-dir")) {
+                return arguments;
+            }
+        }
+        if (!recursive) {
+            return arguments;
+        }
+        List<String> withExcludes = new ArrayList<>();
+        withExcludes.add(arguments.get(0));
+        for (String dir : FileSearchSkipDirs.DEFAULT) {
+            withExcludes.add("--exclude-dir=" + dir);
+        }
+        withExcludes.addAll(arguments.subList(1, arguments.size()));
+        return withExcludes;
+    }
+
+    private static String baseExecutableName(String executable) {
+        String name = executable.substring(Math.max(executable.lastIndexOf('/'), executable.lastIndexOf('\\')) + 1);
+        name = name.toLowerCase(Locale.ROOT);
+        return name.endsWith(".exe") ? name.substring(0, name.length() - 4) : name;
+    }
+
     private static List<String> tokenize(String command) {
         List<String> arguments = new ArrayList<>();
         StringBuilder current = new StringBuilder();
@@ -749,7 +793,9 @@ public class ShellPlugin implements PluginManager.ContextualToolHandler, AutoClo
                 + "示例：{\"command\":\"python3\",\"scan_workspace\":true,"
                 + "\"fileOperations\":[{\"type\":\"edit\",\"path\":\"报告.xlsx\"}]}；"
                 + "构建或批量输出落在某个目录时声明目录路径（不存在的目录以 / 结尾）："
-                + "{\"command\":\"npm run build\",\"fileOperations\":[{\"type\":\"create\",\"path\":\"dist/\"}]}。";
+                + "{\"command\":\"npm run build\",\"fileOperations\":[{\"type\":\"create\",\"path\":\"dist/\"}]}。"
+                + "递归 grep（带 -r/-R）会自动追加 --exclude-dir，跳过与 search_files 相同的默认排除目录"
+                + "（node_modules、.git、dist、build 等）；需要搜索这些目录时显式传入 --exclude-dir 或 --no-exclude-dir。";
         String commandSchema = "{\"command\":{\"type\":\"string\","
                 + "\"description\":\"可执行文件与参数组成的命令字符串；经分词器解析引号与转义，不经系统 shell，"
                 + "管道/重定向等 shell 语法不生效\"},"

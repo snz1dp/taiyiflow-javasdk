@@ -56,6 +56,8 @@ new ShellPlugin(Path workingDirectory, List<String> allowedCommands, long timeou
 
 **白名单校验**：对分词后的第一个词元（token）精确匹配（不做路径归一化），不在白名单返回 `Command not in whitelist: ...`。
 
+**递归 grep 的默认排除目录**：命令为 `grep` 且带 `-r`/`-R`/`--recursive`/`--dereference-recursive` 时，自动在最前面追加 `--exclude-dir=<目录>`，跳过与 `search_files` 相同的默认排除目录（`FileSearchSkipDirs.DEFAULT`：node_modules、.git、dist、build 等）。调用方已显式传入 `--exclude-dir` 或 `--no-exclude-dir` 时不追加，`--` 之后的词元不参与判断；非递归 grep 与其他命令不受影响。
+
 **自动扫描判定**：解释器命令（python/python3/node/deno/bun/bash/sh/zsh）自动扫描；构建命令（npm/yarn/pnpm/mvn/mvnw/gradle/gradlew/cargo/go/make）且子命令含 run/build/install/test/generate/compile/package 之一时自动扫描。
 
 前台返回：`{output, outputTruncated, exitCode}`，附 `file_operations`（声明 + 扫描合并去重）与 `workspace_audit` 节点。
@@ -142,7 +144,7 @@ new SearchPlugin(Path sandboxRoot);
 | `regex` | boolean | 否 | false | false 按字面量，true 编译为正则 |
 | `path` | string | 否 | `.` | 搜索根目录（沙盒内） |
 
-返回 `{matches:[{file, line, content}], totalMatches, truncated}`；最多 **100** 条，达到即截断；仅遍历常规文件（不跟随符号链接），不可读文件静默跳过。
+返回 `{matches:[{file, line, content}], totalMatches, truncated}`；最多 **100** 条，达到即截断；仅遍历常规文件（不跟随符号链接），不可读文件静默跳过；跳过与 `search_files` 相同的默认排除目录（搜索根本身位于排除目录内时照常搜索，无开关可关闭）。
 
 `glob_files` 按 glob 匹配相对路径：`pattern` 默认 `**/*`、`path` 默认 `.`，返回 `{files, count, truncated}`，最多 1000 个排序后的常规文件。
 
@@ -155,11 +157,12 @@ new SearchPlugin(Path sandboxRoot);
 | `pattern` | string | 是 | — | 文本或正则 |
 | `path` | string | 否 | `.` | 搜索根（沙盒内），可指向单个文件 |
 | `glob` | string | 否 | — | 文件 glob 过滤，如 `**/*.js` |
-| `includePatterns` | string[] | 否 | 空 | 仅搜索命中任一模式的文件 |
-| `excludePatterns` | string[] | 否 | 空 | 命中任一模式的文件跳过 |
+| `includePatterns` | string[] | 否 | 空 | 仅搜索命中任一模式的文件；不含 `/` 的模式按文件名匹配任意层级 |
+| `excludePatterns` | string[] | 否 | 空 | 命中任一模式的文件跳过；不含 `/` 的模式同时排除任意层级的同名上级目录 |
 | `caseSensitive` | boolean | 否 | **true** | 与 Electron 一致（`search`/`grep` 无此参数，恒大小写敏感） |
 | `isRegexp` | boolean | 否 | false | false 按字面量（`Pattern.quote`） |
 | `includeHidden` | boolean | 否 | false | 是否搜索隐藏文件/目录 |
+| `includeExcludedDirs` | boolean | 否 | false | 是否搜索默认排除目录（node_modules、dist、.git 等）；隐藏目录仍受 `includeHidden` 约束 |
 | `outputMode` | string | 否 | `content` | `content` / `files_with_matches` / `count` |
 | `offset` | integer | 否 | 0 | 分页偏移，仅 `content` 模式生效 |
 | `maxResults` | integer | 否 | 200 | 上限 200（超出收紧，≤0 回落 200） |
@@ -170,7 +173,7 @@ new SearchPlugin(Path sandboxRoot);
 - `files_with_matches`：`{files:[{relative_path, count}]（按路径排序）, count, total_matches, ...}`。
 - `count`：`{count, matches:[], total_matches, ...}`，全量扫描计数。
 
-遍历语义对齐 Electron Node 回退实现：跳过 `SKIP_DIRS` 重目录（node_modules/.git/dist/target 等）与隐藏项（除非 `includeHidden`）、按扩展名集合 + 文件头 512 字节 NUL 检测跳过二进制、不跟随符号链接、不可读文件静默跳过；glob 支持花括号展开且 `**/` 匹配零或多层目录。`total_matches` 与 Electron 一致为**扫描停止前**的计数（content/files 模式窗口满即停，count 模式全量），不是穷尽总数。**不解析 .gitignore**（Electron Node 回退会解析，Java 侧以 SKIP_DIRS + 显式 excludePatterns 覆盖）。
+遍历语义对齐 Electron Node 回退实现：跳过 `SKIP_DIRS` 重目录（node_modules/.git/dist/target 等，`includeExcludedDirs=true` 时不跳）与隐藏项（除非 `includeHidden`）、按扩展名集合 + 文件头 512 字节 NUL 检测跳过二进制、不跟随符号链接、不可读文件静默跳过；glob 支持花括号展开且 `**/` 匹配零或多层目录；`includePatterns`/`excludePatterns` 语义对齐 ripgrep 的 `-g`——不含 `/` 的模式按文件名匹配任意层级，排除模式命中任意一层上级目录也算命中，含 `/` 的模式按相对搜索根的完整路径匹配。`total_matches` 与 Electron 一致为**扫描停止前**的计数（content/files 模式窗口满即停，count 模式全量），不是穷尽总数。**不解析 .gitignore**（Electron Node 回退会解析，Java 侧以 SKIP_DIRS + 显式 excludePatterns 覆盖）。
 
 ## 媒体理解：MediaUnderstandingPlugin
 

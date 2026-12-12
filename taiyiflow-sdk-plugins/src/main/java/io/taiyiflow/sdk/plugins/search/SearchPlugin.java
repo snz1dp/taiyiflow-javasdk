@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.taiyiflow.sdk.core.plugin.PluginManager;
+import io.taiyiflow.sdk.plugins.FileSearchSkipDirs;
 import io.taiyiflow.sdk.transport.envelope.ToolCall;
 import io.taiyiflow.sdk.transport.envelope.ToolResult;
 import org.slf4j.Logger;
@@ -39,29 +40,7 @@ public class SearchPlugin {
     private static final int MAX_RESULTS = 100;
     private static final int SEARCH_FILES_MAX_RESULTS = 200;
 
-    // Mirrors Electron file-tools.js SKIP_DIRS / BINARY_EXTENSIONS so search_files
-    // skips the same heavy directories and binary files under the same Flow.
-    private static final Set<String> SKIP_DIRS = Set.of(
-            ".git", ".svn", ".hg",
-            "node_modules", "vendor", "bower_components", ".pnpm-store",
-            "venv", ".venv", "env", "__pypackages__", ".bundle", "Pods",
-            "dist", "build", "out", "target", "bin", "obj",
-            ".next", ".nuxt", ".output", ".turbo", ".quasar",
-            ".idea", ".vscode", ".vs", ".eclipse", ".settings",
-            ".cache", "__pycache__", ".parcel-cache", ".pytest_cache",
-            ".mypy_cache", ".ruff_cache", ".tox", ".nox",
-            "tmp", "temp", ".tmp",
-            "coverage", ".nyc_output", "htmlcov",
-            ".docker", ".terraform", ".serverless",
-            ".DS_Store", "Thumbs.db", "desktop.ini",
-            ".gradle", ".m2",
-            ".cocoapods",
-            ".dart_tool", ".pub-cache",
-            ".angular", ".svelte-kit", ".astro",
-            ".snz1dp",
-            ".eggs",
-            ".gotestcache",
-            ".tap");
+    private static final Set<String> SKIP_DIRS = FileSearchSkipDirs.DEFAULT;
 
     private static final Set<String> BINARY_EXTENSIONS = Set.of(
             ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".avif", ".tiff", ".tif",
@@ -109,26 +88,39 @@ public class SearchPlugin {
             var matches = result.putArray("matches");
             int[] count = {0};
 
-            try (Stream<Path> paths = Files.walk(searchRoot)) {
-                paths.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)).forEach(file -> {
-                    if (count[0] >= MAX_RESULTS) return;
-                    try {
-                        String content = Files.readString(file);
-                        String[] lines = content.split("\n");
-                        for (int i = 0; i < lines.length && count[0] < MAX_RESULTS; i++) {
-                            if (compiled.matcher(lines[i]).find()) {
-                                ObjectNode match = matches.addObject();
-                                match.put("file", sandboxRealRoot.relativize(file).toString());
-                                match.put("line", i + 1);
-                                match.put("content", lines[i].strip());
-                                count[0]++;
+            Files.walkFileTree(searchRoot, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    return !dir.equals(searchRoot) && SKIP_DIRS.contains(dir.getFileName().toString())
+                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile()) {
+                        try {
+                            String[] lines = Files.readString(file).split("\n");
+                            for (int i = 0; i < lines.length && count[0] < MAX_RESULTS; i++) {
+                                if (compiled.matcher(lines[i]).find()) {
+                                    ObjectNode match = matches.addObject();
+                                    match.put("file", sandboxRealRoot.relativize(file).toString());
+                                    match.put("line", i + 1);
+                                    match.put("content", lines[i].strip());
+                                    count[0]++;
+                                }
                             }
+                        } catch (Exception e) {
+                            // Skip unreadable files
                         }
-                    } catch (Exception e) {
-                        // Skip unreadable files
                     }
-                });
-            }
+                    return count[0] >= MAX_RESULTS ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
 
             result.put("totalMatches", count[0]);
             result.put("truncated", count[0] >= MAX_RESULTS);
@@ -190,6 +182,8 @@ public class SearchPlugin {
                         + "\"isRegexp\":{\"type\":\"boolean\",\"description\":\"Treat pattern as a regular expression."
                         + " Defaults to false (literal text); set true when pattern contains regex syntax such as | () [].\"},"
                         + "\"includeHidden\":{\"type\":\"boolean\",\"description\":\"Include hidden files/directories, defaults to false.\"},"
+                        + "\"includeExcludedDirs\":{\"type\":\"boolean\",\"description\":\"Search the directories excluded by default"
+                        + " (node_modules, dist, .git, etc.). Defaults to false.\"},"
                         + "\"outputMode\":{\"type\":\"string\",\"enum\":[\"content\",\"files_with_matches\",\"count\"],"
                         + "\"description\":\"Defaults to content.\"},"
                         + "\"offset\":{\"type\":\"integer\",\"minimum\":0,"
@@ -217,6 +211,7 @@ public class SearchPlugin {
         boolean caseSensitive = args.path("caseSensitive").asBoolean(true);
         boolean isRegexp = args.path("isRegexp").asBoolean(false);
         boolean includeHidden = args.path("includeHidden").asBoolean(false);
+        boolean includeExcludedDirs = args.path("includeExcludedDirs").asBoolean(false);
         String outputMode = args.path("outputMode").asText("content");
         if (!outputMode.equals("files_with_matches") && !outputMode.equals("count")) {
             outputMode = "content";
@@ -245,8 +240,8 @@ public class SearchPlugin {
             Pattern compiled = Pattern.compile(isRegexp ? pattern : Pattern.quote(pattern),
                     caseSensitive ? 0 : Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
             Pattern glob = optionalGlob(args.path("glob").asText(null));
-            List<Pattern> includes = globs(args.get("includePatterns"));
-            List<Pattern> excludes = globs(args.get("excludePatterns"));
+            List<GlobFilter> includes = globs(args.get("includePatterns"));
+            List<GlobFilter> excludes = globs(args.get("excludePatterns"));
 
             List<Path> candidates = new ArrayList<>();
             if (Files.isRegularFile(searchRoot, LinkOption.NOFOLLOW_LINKS)) {
@@ -259,7 +254,8 @@ public class SearchPlugin {
                     public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                         if (!dir.equals(searchRoot)) {
                             String name = dir.getFileName().toString();
-                            if (SKIP_DIRS.contains(name) || (!includeHidden && name.startsWith("."))) {
+                            if ((SKIP_DIRS.contains(name) && !includeExcludedDirs)
+                                    || (!includeHidden && name.startsWith("."))) {
                                 return FileVisitResult.SKIP_SUBTREE;
                             }
                         }
@@ -374,14 +370,35 @@ public class SearchPlugin {
     }
 
     private static boolean matchesFilters(String relativePath, Pattern glob,
-                                          List<Pattern> includes, List<Pattern> excludes) {
+                                          List<GlobFilter> includes, List<GlobFilter> excludes) {
         if (glob != null && !glob.matcher(relativePath).matches()) {
             return false;
         }
-        if (!includes.isEmpty() && includes.stream().noneMatch(pattern -> pattern.matcher(relativePath).matches())) {
+        if (!includes.isEmpty() && includes.stream().noneMatch(filter -> filter.matches(relativePath))) {
             return false;
         }
-        return excludes.stream().noneMatch(pattern -> pattern.matcher(relativePath).matches());
+        // A slash-less exclude pattern also hits any ancestor directory, like rg -g.
+        return excludes.stream().noneMatch(filter -> filter.matches(relativePath)
+                || filter.matchesAnyAncestor(relativePath));
+    }
+
+    /** rg -g semantics: a pattern without a slash matches the file name at any depth. */
+    private record GlobFilter(Pattern regex, boolean hasSlash) {
+        boolean matches(String relativePath) {
+            String target = hasSlash ? relativePath
+                    : relativePath.substring(relativePath.lastIndexOf('/') + 1);
+            return regex.matcher(target).matches();
+        }
+
+        boolean matchesAnyAncestor(String relativePath) {
+            for (int index = relativePath.lastIndexOf('/'); index > 0;
+                 index = relativePath.lastIndexOf('/', index - 1)) {
+                if (matches(relativePath.substring(0, index))) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private static Pattern optionalGlob(String pattern) {
@@ -391,14 +408,15 @@ public class SearchPlugin {
         return compileGlob(pattern);
     }
 
-    private static List<Pattern> globs(JsonNode patterns) {
+    private static List<GlobFilter> globs(JsonNode patterns) {
         if (patterns == null || !patterns.isArray()) {
             return List.of();
         }
-        List<Pattern> result = new ArrayList<>();
+        List<GlobFilter> result = new ArrayList<>();
         for (JsonNode item : patterns) {
             if (item.isTextual() && !item.asText().isBlank()) {
-                result.add(compileGlob(item.asText()));
+                String pattern = item.asText();
+                result.add(new GlobFilter(compileGlob(pattern), pattern.contains("/")));
             }
         }
         return result;
