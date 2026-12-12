@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -53,6 +55,11 @@ public class CollaborationPlugin {
     private static final long RECONNECT_DELAY_MS = 5_000;
     private static final long MAX_RECONNECT_DELAY_MS = 60_000;
     private static final long INBOUND_SILENCE_TIMEOUT_MS = 90_000;
+    private static final int DEFAULT_NOTIFICATION_PAGE_LIMIT = 50;
+    // Pages chained for one notification.recent replay burst, so a replay cannot monopolize the
+    // listener thread. Oldest-first: beyond the cap the newest unread deliveries are not replayed.
+    private static final int MAX_NOTIFICATION_PAGES = 20;
+    private static final Duration REST_REQUEST_TIMEOUT = Duration.ofSeconds(10);
     // PN-C: task.todo.v1 is gated by the backend TASK_KIND_CAPABILITIES map (dispatch and
     // queued redelivery both filter on it); coordination.v1 has no backend consumer yet and
     // is declared for forward compatibility with Electron. Unconditional for every client
@@ -125,6 +132,10 @@ public class CollaborationPlugin {
                 }
             }));
     private final Map<String, Integer> checkpointVersions = new ConcurrentHashMap<>();
+    private volatile int recentNotificationsLimit = DEFAULT_NOTIFICATION_PAGE_LIMIT;
+    // Cursor of the latest notification.fetch_recent page request; a response echoing it cannot advance.
+    private volatile String recentNotificationsCursor;
+    private volatile int recentNotificationPages;
     private volatile String sessionId = "";
     // PN-B: handshake client-type self-report. Default "text" keeps the standalone-plugin
     // behavior unchanged; DigitalWorker overrides per auth form (D4).
@@ -375,15 +386,26 @@ public class CollaborationPlugin {
         }
     }
 
-    /** Request recent notifications over WS; the platform replies notification.recent and re-delivers. */
+    /**
+     * Request the terminal's unread notifications over WS; the platform replies notification.recent
+     * (oldest first, one page) and re-delivers the page. Pages are chained by the plugin through
+     * next_cursor until the newest delivery has been replayed.
+     */
     public void fetchRecentNotifications(int limit, String cursor) {
         if (limit < 1 || limit > 100) {
             throw new IllegalArgumentException("limit must be within 1..100");
         }
-        ObjectNode payload = mapper.createObjectNode().put("limit", limit);
+        recentNotificationPages = 0;
+        requestNotificationPage(limit, cursor);
+    }
+
+    private void requestNotificationPage(int limit, String cursor) {
+        ObjectNode payload = mapper.createObjectNode().put("limit", limit).put("unread_only", true);
         if (cursor != null && !cursor.isBlank()) {
             payload.put("cursor", cursor);
         }
+        recentNotificationsLimit = limit;
+        recentNotificationsCursor = cursor;
         sendEnvelope("notification.fetch_recent", payload);
     }
 
@@ -396,26 +418,77 @@ public class CollaborationPlugin {
     }
 
     /**
-     * Acknowledge a resume notification. Backend-required fields are notification_id,
-     * checkpoint_id and checkpoint_version; result mirrors Electron semantics
-     * (accepted / already_running / ignored_stale / ignored_expired / ignored_unsupported).
+     * Acknowledge a resume notification: REST first (the same call as Electron, independent of the
+     * collaboration socket), falling back to the WS agent_loop.resume_notification_ack frame when
+     * REST is unavailable. Only the fallback frame carries a result (accepted / already_running /
+     * ignored_stale / ignored_expired / ignored_unsupported); the backend ignores it either way.
+     *
+     * @return true when the platform accepted the REST call or the frame reached a live socket.
+     *     Redelivery of this notification_id is suppressed only then; otherwise the platform's
+     *     next attempt must reach the handler again.
      */
-    public void sendResumeNotificationAck(String notificationId, String checkpointId,
-                                          int checkpointVersion, String result) {
+    public boolean sendResumeNotificationAck(String notificationId, String checkpointId,
+                                             int checkpointVersion, String result) {
         if (notificationId == null || notificationId.isBlank()
                 || checkpointId == null || checkpointId.isBlank()) {
             throw new IllegalArgumentException("notificationId and checkpointId are required");
         }
-        ObjectNode payload = mapper.createObjectNode()
-                .put("notification_id", notificationId)
-                .put("checkpoint_id", checkpointId)
-                .put("checkpoint_version", checkpointVersion);
-        if (result != null && !result.isBlank()) {
-            payload.put("result", result);
+        boolean settled = postResumeNotificationAck(notificationId, checkpointId, checkpointVersion);
+        if (!settled) {
+            ObjectNode payload = mapper.createObjectNode()
+                    .put("notification_id", notificationId)
+                    .put("checkpoint_id", checkpointId)
+                    .put("checkpoint_version", checkpointVersion);
+            if (result != null && !result.isBlank()) {
+                payload.put("result", result);
+            }
+            settled = sendEnvelope("agent_loop.resume_notification_ack", payload);
         }
-        sendEnvelope("agent_loop.resume_notification_ack", payload);
-        // Terminal settlement: only a sent ack suppresses redelivery of this notification_id.
-        ackedResumeNotifications.add(notificationId);
+        if (settled) {
+            ackedResumeNotifications.add(notificationId);
+        }
+        return settled;
+    }
+
+    private boolean postResumeNotificationAck(String notificationId, String checkpointId,
+                                              int checkpointVersion) {
+        try {
+            ObjectNode body = mapper.createObjectNode()
+                    .put("notification_id", notificationId)
+                    .put("checkpoint_version", checkpointVersion);
+            if (!isBlank(clientId)) {
+                body.put("client_id", clientId);
+            }
+            if (!isBlank(deviceId)) {
+                body.put("device_id", deviceId);
+            }
+            HttpRequest.Builder request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/v1/run/checkpoints/" + encode(checkpointId)
+                            + "/resume-notification-ack"))
+                    .timeout(REST_REQUEST_TIMEOUT)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
+            credentialHeaders.forEach(request::header);
+            String token = accessToken.get();
+            if (token != null && !token.isBlank()
+                    && credentialHeaders.keySet().stream().noneMatch(k -> k.equalsIgnoreCase("Authorization"))) {
+                request.header("Authorization", "Bearer " + token);
+            }
+            int status = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode();
+            if (status < 200 || status >= 300) {
+                log.debug("Resume notification ack REST returned {} for checkpoint {}; falling back to WS",
+                        status, checkpointId);
+                return false;
+            }
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception exception) {
+            log.debug("Resume notification ack REST failed for checkpoint {}; falling back to WS",
+                    checkpointId, exception);
+            return false;
+        }
     }
 
     private void connect() {
@@ -717,26 +790,29 @@ public class CollaborationPlugin {
         sendEnvelope(event, payload);
     }
 
-    private void sendEnvelope(String event, JsonNode payload) {
+    boolean sendEnvelope(String event, JsonNode payload) {
         ObjectNode envelope = mapper.createObjectNode();
         envelope.put("type", ROLE_PRIMARY_CLI.equals(role) ? "primary_cli" : "collaboration");
         envelope.put("event", event);
         envelope.set("payload", payload);
-        send(envelope);
+        return send(envelope);
     }
 
-    void send(JsonNode envelope) {
+    /** @return false when no socket is attached or the frame could not be handed to it. */
+    boolean send(JsonNode envelope) {
         WebSocket current = webSocket;
         if (current == null) {
-            return;
+            return false;
         }
         try {
             String text = mapper.writeValueAsString(envelope);
             synchronized (sendLock) {
                 current.sendText(text, true).join();
             }
+            return true;
         } catch (Exception e) {
             log.error("Failed to send collaboration message", e);
+            return false;
         }
     }
 
@@ -1266,6 +1342,18 @@ public class CollaborationPlugin {
                 sendEnvelope("notification.ack", mapper.createObjectNode().put("delivery_id", deliveryId));
             }
         }
+        // Pages are oldest-first: stop following only when the page is the last one or the cursor
+        // does not advance, otherwise the newest deliveries are never replayed.
+        String nextCursor = payload.path("next_cursor").asText("");
+        if (nextCursor.isBlank() || nextCursor.equals(recentNotificationsCursor)) {
+            return;
+        }
+        if (++recentNotificationPages < MAX_NOTIFICATION_PAGES) {
+            requestNotificationPage(recentNotificationsLimit, nextCursor);
+        } else {
+            log.warn("Notification replay stopped after {} pages; the newest unread deliveries were not replayed",
+                    MAX_NOTIFICATION_PAGES);
+        }
     }
 
     private void dispatchNotification(JsonNode payload, String deliveryId) {
@@ -1300,18 +1388,18 @@ public class CollaborationPlugin {
         }
         String expiresAt = text(payload, "expires_at");
         if (!expiresAt.isBlank() && isExpired(expiresAt)) {
-            sendResumeNotificationAck(notificationId, checkpointId, checkpointVersion, "ignored_expired");
+            acknowledgeResumeAsync(notificationId, checkpointId, checkpointVersion, "ignored_expired");
             return;
         }
         Integer knownVersion = checkpointVersions.get(checkpointId);
         if (knownVersion != null && checkpointVersion < knownVersion) {
-            sendResumeNotificationAck(notificationId, checkpointId, checkpointVersion, "ignored_stale");
+            acknowledgeResumeAsync(notificationId, checkpointId, checkpointVersion, "ignored_stale");
             return;
         }
         checkpointVersions.put(checkpointId, checkpointVersion);
         Consumer<ResumeRequest> handler = resumeRequestedHandler;
         if (handler == null) {
-            sendResumeNotificationAck(notificationId, checkpointId, checkpointVersion, "ignored_unsupported");
+            acknowledgeResumeAsync(notificationId, checkpointId, checkpointVersion, "ignored_unsupported");
             return;
         }
         ResumeRequest request = new ResumeRequest();
@@ -1330,6 +1418,17 @@ public class CollaborationPlugin {
         } catch (RuntimeException exception) {
             // No terminal ack was sent; the platform's redelivery must reach the handler again.
             log.error("Resume request handler failed for checkpoint {}", checkpointId, exception);
+        }
+    }
+
+    /** The REST ack blocks; keep it off the WS listener thread so inbound frames keep flowing. */
+    private void acknowledgeResumeAsync(String notificationId, String checkpointId,
+                                        int checkpointVersion, String result) {
+        try {
+            taskExecutor.execute(() -> sendResumeNotificationAck(
+                    notificationId, checkpointId, checkpointVersion, result));
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // Plugin already stopped; the platform redelivers after the next connection.
         }
     }
 

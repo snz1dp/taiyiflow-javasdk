@@ -28,7 +28,7 @@
 | 1-1 | **PN-C 增补「同账号 actor_principal_id 转发」真实验收** | PN 计划 §4；R-8 报告遗留项 | SDK 侧 2026-12-08 已落地（`d50854c` 前置增补：taskFromPayload 解析 source_principal_*、todoChatRequest 条件转发、sameOwnerProbe 两步只读探针，8 项单测含 3 反证）；**真实平台验收从未执行**，是 P 系列唯一悬空验收项 | ~~非阻塞，但应尽快收口~~ **已于 2026-12-12 收口（28/28 PASS × 2 轮，报告 acceptance-taiyiflowJavaSdk-pnc-actor-real-platform.prompt.md，SDK 零改动零缺陷）** |
 | 1-2 | **REST 通知面结构化 payload 扩展（档 b 真实可达性）** | R-8 报告 §3-1/§5 | 后端 `ClientNoticeCreate`（agent_principal_client.py）**仍无 payload 字段**——REST `sendNotice` 的 task_result 通知 payload={} 不触发档 b 对账；携带结构化 payload 的通知仅 S-14 调度 notice 与后端内部终态通知两条通道。~~待产品决策是否扩展~~ **2026-12-12 用户确认：不扩展**（档 b 的正式输入是后端内部终态通知；开放自由 payload 会让「通知内容即权威」的 b 档可被伪造），SDK 维持单测覆盖收口口径不变 | 已关闭（不扩展） |
 | 1-3 | **C-2 tyac- 白名单最终排期确认** | PN 确认清单 §三 | `PRINCIPAL_CREDENTIAL_ALLOWED_PREFIXES` 未扩展；后端已答复倾向维持不扩展且为设计原则口径（授权动作用账号凭证、主体凭证只做执行）。SDK 本地拒绝口径正确，仅剩排期确认 | 非阻塞 |
-| 1-4 | **SC「派发重放」独立议题未立项** | SC 确认清单 Q3=B | 后端明确「本期只补投取消，派发重放另行立项」：`dispatch_schedule_task` 无 presence 时事件丢失→执行记录直接 failed 的既有缺口~~至今未立项~~ **2026-12-12 已立项**：后端方案选「离线排队、上线补投」，计划见 `taiyiflow-dev/.github/prompts/plan-scheduleDispatchReplay.prompt.md`（待确认，未实施）。按该计划 D1，补投复用 `schedule_task.dispatch`，SDK 预计无需新增接收逻辑 | 跟踪中（后端计划待确认） |
+| 1-4 | **SC「派发重放」独立议题未立项** | SC 确认清单 Q3=B | 后端明确「本期只补投取消，派发重放另行立项」：`dispatch_schedule_task` 无 presence 时事件丢失→执行记录直接 failed 的既有缺口~~至今未立项~~ **2026-12-12 已立项**：后端方案选「离线排队、上线补投」，计划见 `taiyiflow-dev/.github/prompts/plan-scheduleDispatchReplay.prompt.md`（~~待确认，未实施~~ **2026-12-12 后端已实施入库**：`381a3599bb` 执行记录增加离线排队时间字段 / `3bccd0dd85` 离线派发改为排队、到期或被新一轮取代时置失败 / `3ed970de3a` 终端上线后补投排队记录；补投复用 `schedule_task.dispatch`，SDK 既有接收链路直接兼容、零改动）。真实平台验收未执行 | 后端已实施，SDK 零改动（真实验收待执行） |
 | 1-5 | **roadmap §9.9 真实平台联调残留未逐项回填** | roadmap Phase S/T/U/V/W/X/Y/Z | 表内「跨进程补传与死信联调（T）」「跨实例接管与取消竞态（V）」「产物上传元数据真实性（W）」「MCP 后端配置下发联调（Y）」「生产压测（S）」部分已被 R4/R5/GS 验收覆盖，但计划表未逐项回填，哪些真正闭环已不可辨认 | 文档卫生 |
 | 1-6 | **GS 计划 §8.4 状态过时** | GS 计划 §8.4 仍写「待环境」 | GS-E R2 已于 2026-12-04 真实收口（10/10 PASS，报告 acceptance-taiyiflowJavaSdk-gs-real-platform.prompt.md 在库），后端排空分支已合并部署（`0bc959ca29`）。计划 §8.4 与执行清单未回填 | 文档卫生 |
 | 1-7 | 观察项未关闭：OBS-GS-1（排空日志缺失）、OBS-1/OBS-2（R5）、SchedulePlugin 本地定时器与平台 report 契约核对（worker-disconnect 审查备注） | 各报告 | 均未复现/未阻塞，但也无关闭记录 | 观察项 |
@@ -108,6 +108,20 @@
 - 后端 `4dd19feebd`（SC 阶段 3）把 tasks.recent 改 offset/limit/total 分页；Java 已改翻页消费✅（SC-C 附带变更）。
 - Electron `_onTasksRecent`（client-collab.js:1881-1888）仍单页消费、`fetchRecentTasks` 只传 limit（:635）——**>20 条未终态任务会漏**。
 - 定性：Electron 侧缺陷，非 Java 问题；跨 SDK 对齐时应知会桌面团队。
+- **2026-12-12 关闭**：Electron `5628bb3f` 已改为「最近任务未拉完时按偏移量续拉」，两端一致，知会项撤销。
+
+### 2026-12-12 复核新增漂移（对照后端 `8006605956` / Electron `5628bb3f`，均已于同日实施收口）
+
+| 编号 | 差距 | 来源 | SDK 处置 |
+|------|------|------|----------|
+| N-9 | 重连通知补投只消费一页：后端 `notification.recent` 按 `created_at ASC` 最旧优先分页，离线通知超过一页时最新投递被漏掉 | 后端 `8006605956`（`unread_only` 过滤）/ Electron `5628bb3f`（跟随游标翻页） | `fetchRecentNotifications` 请求补 `unread_only=true`（旧后端按必填字段校验、忽略未知字段）；`notification.recent` 响应 `next_cursor` 非空且相对本次请求游标前进时自动续拉，游标停滞即停止；单次补投最多串接 20 页（约 1000 条），超限停止并告警 |
+| N-10 | 恢复通知回执在 WS 掉线时静默丢失，但本地仍登记为已回执，检查点被搁置到下次重启 | 后端 `a203a4222e` 新增 `POST /run/checkpoints/{checkpoint_id}/resume-notification-ack` / Electron `d9857101` | `sendResumeNotificationAck` 改为 REST 优先、WS 帧 `agent_loop.resume_notification_ack` 兜底，**仅当任一通道确认送达才抑制平台重投**；`ignored_*` 类回执移到执行线程，避免阻塞 REST 调用卡住 WS 监听线程 |
+| N-11 | cancelled 终态确认只依赖协同 WS（D-AI4-CANCEL 遗留），WS 未连接即进入 `REPORT_UNKNOWN` 等重连补传 | 后端 `a203a4222e` 新增 `POST /agents/client/collaborations/{task_id}/feedback`（与 WS 校验同源、允许 cancelled、路径在 tyac- 白名单内） | `PlatformTaskReporter.cancelled` 改为 REST 反馈优先、WS `task.status` 兜底；反馈接口不可用（非 2xx 或连接失败）或受理后快照未变 cancelled（后端对归属/目标终端不匹配静默丢弃但仍答 accepted）时回落 WS；执行终端 `client_id/device_id` 由 `DigitalWorker.start()` 解析后接线 |
+
+- **N-9 为何不改走 REST**：后端本轮未提供「按终端拉取未读通知」的 REST 接口，Electron 自身仍走 WS `notification.fetch_recent`；既有 REST `GET /client/notifications/recent` 不在 tyac- 白名单内，且语义为用户级、最新优先，与终端补投不同源。
+- **未做**：两项新 REST 接口在 tyac- 凭证形态下的真实平台可达性尚未验收（白名单命中为读代码推断）。
+- **观察项（未处置，待定）**：worker 不标记通知已读（已读状态跨终端共享，代人类标记会隐藏桌面端通知），未读集合只增不减；未读超过单次补投上限（约 1000 条）后最新的通知在重连时不会被重放。
+- 验证：collaboration 模块新增单测 6 项、worker 新增 7 项（含 WS 回落、连接级失败回落、受理未流转、两通道皆丢不抑制重投、翻页上限、异步回执不阻塞监听线程等反证），全仓 1293 tests BUILD SUCCESS（0 失败 / 0 错误 / 1 跳过）。
 
 ## 3. 已核实无需再做的项（避免误判，负面清单）
 
@@ -198,6 +212,7 @@ service.py:3276     后续 task.ack → 也映射 running（幂等，无副作�
 
 ## 6. 变更记录
 
+- 2026-12-12：**复核新增漂移 N-9～N-11 并于同日实施收口**（对照后端 `8006605956` / Electron `5628bb3f`，见 §2 末表）——重连通知补投补 `unread_only` + 游标翻页、恢复通知回执 REST 优先且送达后才抑制重投、cancelled 终态确认 REST 反馈优先；全仓 1293 tests BUILD SUCCESS；两项新 REST 接口的 tyac- 真实可达性未验收。§1-4 派发重放回填为后端已实施（SDK 零改动，真实验收待执行）；N-8 随 Electron `5628bb3f` 关闭。
 - 2026-12-10：立项。完成 36 份计划/报告/提案盘点 + 两仓代码逐项比对；登记计划内遗留 7 项（§1）、新发现漂移 8 项（§2 N-1～N-8）、负面清单 7 项（§3）；决策点 D1–D4 待定案。本报告为审查报告，未改动任何代码。
 - 2026-12-10（同日二）：XD 系列实施计划立项（`plan-taiyiflowJavaSdk-xd-execution-alignment.prompt.md`），§5.1 标注指向；N-1/N-2 进入实施轨道（计划未实施）。
 - 2026-12-10（同日三）：XD-A/XD-B1/XD-B2 SDK 侧实施收口——N-1 标注闭环（XD-A，38/38 + 161 tests）；N-2 标注闭环并**定性更正**（XD-B1 取证：本机网关无 302 形态、Accept 协商决定失效形态、主链路既有 401 换牌已覆盖；XD-B2 方向 A 用户定案：RestClient 登录页防御判定转 401，WorkerAuth 零改动，7/7 + 15/15 + 全仓 BUILD SUCCESS）；302+Location 判定不实施待生产网关取证；剩 XD-C 真实验收（XD-1~6，XD-4/5 口径按取证修订）。详见 XD 计划 §7.1–7.3。

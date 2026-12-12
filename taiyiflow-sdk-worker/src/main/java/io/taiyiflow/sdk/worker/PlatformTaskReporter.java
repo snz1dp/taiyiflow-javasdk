@@ -9,6 +9,7 @@ import io.taiyiflow.sdk.transport.rest.RestClient;
 import io.taiyiflow.sdk.transport.rest.ScheduleClient;
 import io.taiyiflow.sdk.worker.auth.WorkerAuth;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
@@ -23,11 +24,13 @@ public final class PlatformTaskReporter implements TaskReporter {
     private final ScheduleClient schedules;
     // R5 缺陷修复（D-AI4-CANCEL）：后端 REST PATCH 的 status 枚举不含 cancelled
     // （ClientCollaborationTaskUpdate 仅 acknowledged/running/success/failed/offline），
-    // 取消终态确认的权威通道是协同 WS task.status(status=cancelled)
-    // （后端 _resolve_feedback_status 允许 cancelled）。非 schedule 任务的 cancelled
-    // 回报必须经此发送器走 WS；未接线或 WS 未连接时抛异常进入 REPORT_UNKNOWN，
-    // 由 connection.ready 后 flushUnknownReports 补传，绝不静默丢弃。
+    // 所以非 schedule 任务的 cancelled 优先走 REST feedback 接口（与 WS task.* 共用校验、
+    // 允许 cancelled），接口不可用时回落协同 WS task.status(status=cancelled)。两条通道都
+    // 不可用时抛异常进入 REPORT_UNKNOWN，由 connection.ready 后 flushUnknownReports 补传，绝不静默丢弃。
     private volatile CancelledStatusSender cancelledStatusSender;
+    // Executing terminal identity for the REST feedback route; null keeps cancelled on the WS channel only.
+    private volatile String feedbackClientId;
+    private volatile String feedbackDeviceId;
     // S-7 双凭证验收：worker 通过协同 WS（tyac- 接入凭证）接收 schedule 任务时，执行回报
     // 必须走 WS task.* 事件而非 REST /client/schedules/runs/{id}/report——后者不在后端
     // tyac- 白名单（auth/utils.py PRINCIPAL_CREDENTIAL_ALLOWED_PREFIXES）内，tyac- 调用必 403。
@@ -73,6 +76,13 @@ public final class PlatformTaskReporter implements TaskReporter {
     /** Wires the collaboration-WS sender for cancelled terminal confirmation (D-AI4-CANCEL). */
     public PlatformTaskReporter cancelledStatusSender(CancelledStatusSender sender) {
         this.cancelledStatusSender = sender;
+        return this;
+    }
+
+    /** Wires the executing terminal so cancelled terminal confirmation can take the REST feedback route. */
+    public PlatformTaskReporter cancelledFeedbackIdentity(String clientId, String deviceId) {
+        this.feedbackClientId = clientId;
+        this.feedbackDeviceId = deviceId;
         return this;
     }
 
@@ -143,17 +153,34 @@ public final class PlatformTaskReporter implements TaskReporter {
             reportSchedule(task, "cancelled", null, null, report);
             return;
         }
-        // D-AI4-CANCEL：REST PATCH 不接受 cancelled（422），取消确认走协同 WS task.status。
+        // D-AI4-CANCEL：REST PATCH 不接受 cancelled（422），取消确认走 REST feedback，回落协同 WS task.status。
         // 先按平台快照幂等短路（已 cancelled 且 request_id 一致则不重复发送）；
-        // 发送器未接线或 WS 不可用时抛异常 → TaskExecutor 记 REPORT_UNKNOWN，
+        // REST 接口不可用时回落 WS 发送器，两者都不可用时抛异常 → TaskExecutor 记 REPORT_UNKNOWN，
         // connection.ready 后 flushUnknownReports 补传。
         String taskId = requireTaskId(task);
         auth.executeWithRetry(() -> {
-            JsonNode snapshot = tasks.get(taskId);
-            if (matchesTerminal(snapshot, "cancelled", null, null, cancelRequestId)) {
-                return null;
+            JsonNode snapshot;
+            for (int attempt = 0; ; attempt++) {
+                snapshot = tasks.get(taskId);
+                if (matchesTerminal(snapshot, "cancelled", null, null, cancelRequestId)) {
+                    return null;
+                }
+                requireMutable(snapshot, taskId, "cancelled");
+                if (feedbackClientId == null) {
+                    break;
+                }
+                try {
+                    if (reportCancelledOverRest(taskId, cancelRequestId, version(snapshot))) {
+                        return null;
+                    }
+                    break;
+                } catch (RestClient.RestException exception) {
+                    // 409: the snapshot moved underneath the report; reread once before giving up.
+                    if (exception.getStatusCode() != 409 || attempt == 1) {
+                        throw exception;
+                    }
+                }
             }
-            requireMutable(snapshot, taskId, "cancelled");
             CancelledStatusSender sender = cancelledStatusSender;
             if (sender == null) {
                 throw new IllegalStateException(
@@ -163,6 +190,41 @@ public final class PlatformTaskReporter implements TaskReporter {
             sender.send(taskId, cancelRequestId, version(snapshot));
             return null;
         });
+    }
+
+    /**
+     * Reports status=cancelled through the REST feedback endpoint.
+     *
+     * @return true when the platform snapshot reads cancelled afterwards. False when the endpoint
+     *     is unavailable or answered without transitioning the task, leaving the WS channel to the caller.
+     */
+    private boolean reportCancelledOverRest(String taskId, String cancelRequestId, Long expectedVersion)
+            throws Exception {
+        ObjectNode statusPayload = MAPPER.createObjectNode();
+        if (cancelRequestId != null && !cancelRequestId.isBlank()) {
+            statusPayload.put("cancel_request_id", cancelRequestId);
+        }
+        ObjectNode fields = MAPPER.createObjectNode()
+                .put("status", "cancelled")
+                .put("client_id", feedbackClientId)
+                .put("device_id", feedbackDeviceId);
+        fields.set("status_payload", statusPayload);
+        if (expectedVersion != null) {
+            fields.put("expected_version", expectedVersion);
+        }
+        try {
+            tasks.feedback(taskId, "status", fields);
+        } catch (RestClient.RestException exception) {
+            if (exception.getStatusCode() != 409) {
+                return false;
+            }
+            throw exception;
+        } catch (IOException exception) {
+            // Transport failure on the REST route; the collaboration WS may still be up.
+            return false;
+        }
+        // The endpoint answers accepted even when it dropped the report (other owner or target terminal).
+        return "cancelled".equals(tasks.get(taskId).path("status").asText(""));
     }
 
     @Override

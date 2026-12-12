@@ -64,10 +64,10 @@ plugin.sendScheduleResult(scheduleId, runRecordId, result);
 plugin.sendScheduleError(scheduleId, runRecordId, error);
 
 // 通知与恢复回执
-plugin.fetchRecentNotifications(limit, cursor);              // WS 拉取近期通知，平台回 notification.recent 并重投
+plugin.fetchRecentNotifications(limit, cursor);              // WS 拉取未读通知（unread_only），平台回 notification.recent 并重投
 plugin.markNotificationRead(deliveryId);                     // 标记一条投递已读（notification.read 按 delivery_id）
 plugin.sendResumeNotificationAck(notificationId, checkpointId,
-    checkpointVersion, result);                              // 恢复通知回执，result 见下文
+    checkpointVersion, result);                              // 恢复通知回执，REST 优先、WS 帧兜底；result 见下文
 
 // 定时任务取消（SC-C）
 plugin.onScheduleCancel(cancel -> { ... });                  // Consumer<ScheduleCancel>；以 run_record_id 为取消锚点
@@ -94,7 +94,7 @@ plugin.onScheduleCancel(cancel -> { ... });                  // Consumer<Schedul
 | `connection.kicked` | stop + onKicked 回调 |
 | `release.push` | onRelease 回调 |
 | `notification.deliver` | onNotification 回调 + 自动 `notification.ack`（按 delivery_id） |
-| `notification.recent` | 近期通知快照，逐条重投（同样自动 ack） |
+| `notification.recent` | 未读通知快照（请求带 `unread_only=true`），逐条重投（同样自动 ack）；响应 `next_cursor` 非空且相对本次请求游标前进时自动续拉下一页（平台按最旧优先分页，不续拉会漏掉最新投递；游标停滞即停止；单次补投最多串接 20 页，超限停止并告警，此时最新的未读投递不会被重放） |
 | `notification.read_sync` | N-4（D2=B）：多端已读同步广播，Java worker 不消费（无 snooze/已读同步 UX 需求）；首次 INFO、后续 DEBUG 去重日志，不静默丢弃 |
 | `agent_loop.resume_requested` | onResumeRequested 回调（ResumeRequest） |
 | `agent_loop.checkpoint_state` | onCheckpointState 回调 |
@@ -108,11 +108,11 @@ plugin.onScheduleCancel(cancel -> { ... });                  // Consumer<Schedul
 ## notification.v1 与恢复通知语义
 
 - 通知投递自动回执 `notification.ack`；已读走 `notification.read`（delivery_id）或 REST 兜底。
-- **DigitalWorker 通知装配（PN-A）**：所有 `notification.deliver` / `notification.recent` 投递经 `WorkerHook.onNotification(delivery)` 可观察（平台 payload 原文，含 `sender_kind/sender_display_name/intent/payload/title/content` 等）；`connection.ready` 后自动 `fetchRecentNotifications(50, null)` 补拉离线期间投递（插件按 delivery_id 去重）。Hook 抛错走 `onError("notification", …)`，不影响其余 Hook、对账与 ack。
+- **DigitalWorker 通知装配（PN-A）**：所有 `notification.deliver` / `notification.recent` 投递经 `WorkerHook.onNotification(delivery)` 可观察（平台 payload 原文，含 `sender_kind/sender_display_name/intent/payload/title/content` 等）；`connection.ready` 后自动 `fetchRecentNotifications(50, null)` 补拉离线期间未读投递（`unread_only=true`；插件按 delivery_id 去重，并沿 `next_cursor` 自动翻页到最新一条）。Hook 抛错走 `onError("notification", …)`，不影响其余 Hook、对账与 ack。
 - **task_result 只读对账（PN-A，D2=B）**：`intent=task_result` 且 `payload.task_id` 命中本 worker 执行注册表时，发起且仅发起一次 `GET /api/v1/agents/client/collaborations/{task_id}`（按 task_id+status 去重，失败短冷却 60s）；平台终态与本地不一致仅告警 + `onError("task-result-reconcile", …)` 观察，**不取消、不重放、不改写本地执行**；taskId 命中本 worker 派发登记（PN-D `dispatchTodo`）时以通知 payload 为平台终态权威只更新本地终态缓存（`dispatchedTodoStatus` 观察，零平台调用）；其余未知 taskId 零平台调用。
 - **REST 兜底**：`agent.notifications()`（NotificationClient）提供 `recent([limit])`（`GET /api/v1/client/notifications/recent?limit=`，limit 1–100 默认 100）与 `markRead(notificationId)`（`POST /api/v1/client/notifications/{notification_id}/read`），WS 不可用时对账补拉。后端权威路由为 `api/v1/client_notification.py`（prefix `/client/notifications`），与 Electron 同径。
 - `ResumeRequest` 字段：`notificationId, checkpointId, checkpointVersion, sessionId, runId, flowId, resumeStage, reason, expiresAt, payload`（前三项必填）。
-- 恢复回执 `agent_loop.resume_notification_ack` 携带 `notification_id/checkpoint_id/checkpoint_version`，result 与 Electron 一致：
+- 恢复回执**通道为 REST 优先**：`POST /api/v1/run/checkpoints/{checkpoint_id}/resume-notification-ack`（body `notification_id/checkpoint_version` 与可选 `client_id/device_id`，与后端 WS 校验同源，不依赖协同 WS 在线）；REST 非 2xx 或异常时回落 WS 帧 `agent_loop.resume_notification_ack`（携带 `notification_id/checkpoint_id/checkpoint_version`）。**仅当任一通道确认送达后才本地抑制该通知的重投**，两通道都失败时平台下次重投仍会到达处理链（原实现 WS 掉线时本地已标记已回执，检查点被搁置到重启）。后端对 REST 与 WS 均不消费 result，result 仅 WS 回落帧携带，语义与 Electron 一致：
   - `accepted`：仅在恢复后**收到首个流事件**时回执；
   - `already_running`：原执行仍在运行；
   - `ignored_stale` / `ignored_expired` / `ignored_unsupported` / `ignored_stopped`：检查点过期/版本陈旧/不支持/已停止时忽略。

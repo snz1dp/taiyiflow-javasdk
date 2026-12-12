@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -306,6 +307,38 @@ class DigitalWorkerTest {
                     "summary must carry the HTTP status: " + error.getMessage());
             assertTrue(error.getMessage().contains("check worker credentials"),
                     "message must point at credentials: " + error.getMessage());
+        } finally {
+            worker.stop();
+            server.stop();
+        }
+    }
+
+    @Test
+    void startWiresResolvedTerminalIdentityIntoTheDefaultReporter(@TempDir Path workspace) throws Exception {
+        // The REST feedback route for cancelled reports must carry the client/device ids the
+        // worker actually connects with; they are only known once start() resolves them.
+        TestHandshakeServers.RejectingHandshakeServer server =
+                new TestHandshakeServers.RejectingHandshakeServer(401);
+        server.start();
+        DigitalWorker worker = baseBuilder(workspace)
+                .baseUrl(server.baseUrl())
+                .connectTimeout(Duration.ofMillis(800))
+                .clientId("client-feedback")
+                .deviceId("device-feedback")
+                .identityValidator((identity, role, abilities) -> { })
+                .build();
+        try {
+            assertThrows(IllegalStateException.class, worker::start);
+
+            Field reporterField = DigitalWorker.class.getDeclaredField("platformReporter");
+            reporterField.setAccessible(true);
+            PlatformTaskReporter reporter = (PlatformTaskReporter) reporterField.get(worker);
+            Field clientField = PlatformTaskReporter.class.getDeclaredField("feedbackClientId");
+            Field deviceField = PlatformTaskReporter.class.getDeclaredField("feedbackDeviceId");
+            clientField.setAccessible(true);
+            deviceField.setAccessible(true);
+            assertEquals("client-feedback", clientField.get(reporter));
+            assertEquals("device-feedback", deviceField.get(reporter));
         } finally {
             worker.stop();
             server.stop();

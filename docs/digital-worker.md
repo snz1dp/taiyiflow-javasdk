@@ -272,7 +272,7 @@ public interface TaskReporter {
 
 - **执行中状态前置回报**：先成功回报执行中（running）才执行任务，避免平台未接收状态时产生副作用；running 回报失败进入 `REPORT_UNKNOWN`，不执行任务，也不通过重跑补救。
 - **幂等**：按 `task:<taskId>`（定时任务 `schedule:<runRecordId>`）去重；同版本重复下发不重复执行；注册表容量 1024，满时淘汰最旧终态记录。
-- **终态回报**：success/failed/cancelled 回报失败进入 `REPORT_UNKNOWN`；连接就绪后 `flushUnknownReports()` 只补传回报，不重跑任务。
+- **终态回报**：success/failed/cancelled 回报失败进入 `REPORT_UNKNOWN`；连接就绪后 `flushUnknownReports()` 只补传回报，不重跑任务。cancelled 确认为 REST 反馈优先（`POST /api/v1/agents/client/collaborations/{taskId}/feedback`）、协同 WS `task.status` 兜底，详见 [execution-control.md](execution-control.md)。
 - **对账**：重连后通过 `tasks.fetch_recent` 偏移量分页补拉（offset/limit/total），并经 `schedule_runs.fetch_recent` 补拉 schedule 离线取消（按 `cancel_request_id` 幂等）。只有平台明确为 `pending` 且未取消的任务会自动执行；`dispatched/acknowledged/running` 只对账不重放；平台终态用于校正本地状态；旧版本快照不会覆盖新版本。
 - **取消**：携带版本与 cancelRequestId，旧版本取消拒绝、同请求幂等；未启动的任务直接撤销，已启动的任务经控制接口取消。取消早于任务注册时进入 **pending-cancel 登记**（有界 LRU），任务被接受时立即应用；配合**竞态三查**——本地启动入口、running 回报成功后开流前、执行成功后 success 回报前——覆盖注册与回报窗口内到达的取消（对照 Electron `_cancelRequests` 契约，详见 [execution-control.md](execution-control.md)）。
 - `taskType == "primary"` 的任务直接执行处理器（handler），不经 TaskExecutor、无平台回报。
@@ -287,7 +287,7 @@ public interface TaskReporter {
 
 ### 平台驱动恢复（agent_loop.resume.v1）
 
-DigitalWorker 订阅协同 WS 的 `agent_loop.resume_requested`，在虚拟线程中处理并回执（`agent_loop.resume_notification_ack`）：
+DigitalWorker 订阅协同 WS 的 `agent_loop.resume_requested`，在虚拟线程中处理并回执（REST `POST /api/v1/run/checkpoints/{checkpoint_id}/resume-notification-ack` 优先，WS 帧 `agent_loop.resume_notification_ack` 兜底；回执真正送达后才抑制平台重投）：
 
 1. worker 处于 PAUSED/OFFLINE → 回执 `ignored_stopped`；
 2. 同 flow + session 已有执行在跑 → 回执 `already_running`（**WAITING 例外**：tool_suspend 冻结虽属执行中，但平台 resume 通知正是其唤醒源，继续走检查点匹配恢复）；
@@ -421,7 +421,7 @@ public interface WorkerHook {
 ### 通知接收与 task_result 只读对账（PN-A）
 
 - 所有 `notification.deliver` / `notification.recent` 投递经 `onNotification(delivery)` 观察，入参为平台投递 payload 原文（`notification_id/delivery_id/sender_principal_id/sender_kind/sender_display_name/intent/payload/title/content/...`）；ack 由插件在 Hook 之前自动发出，Hook 抛错走 `onError("notification", …)`，不影响其余 Hook 与对账。
-- `connection.ready` 后自动 `fetchRecentNotifications(50, null)` 补拉离线期间投递（插件按 delivery_id 去重）。
+- `connection.ready` 后自动 `fetchRecentNotifications(50, null)` 补拉离线期间未读投递（`unread_only=true`；插件按 delivery_id 去重，并沿 `next_cursor` 自动翻页到最新一条）。
 - `intent=task_result` 且 `payload.task_id` 命中本 worker 执行注册表时，发起且仅发起一次只读 `GET /api/v1/agents/client/collaborations/{task_id}`（按 task_id+status 去重；GET 失败进入 60s 短冷却，不重试风暴、不影响 ack）。平台终态与本地不一致仅告警 + `onError("task-result-reconcile", …)`，**不取消、不重放、不改写本地执行**（约束 8）；未知 taskId 零平台调用。零 Hook 默认配置下对账仍工作。
 
 ## 记忆、产物与工作区（workspace）边界

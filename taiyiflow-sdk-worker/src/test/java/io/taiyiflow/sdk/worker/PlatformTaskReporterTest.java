@@ -19,6 +19,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlatformTaskReporterTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -31,6 +32,10 @@ class PlatformTaskReporterTest {
     private ObjectNode taskSnapshot;
     private ObjectNode runSnapshot;
     private boolean conflictNextTaskPatch;
+    private Integer feedbackStatus;
+    private boolean feedbackTransitions = true;
+    private boolean feedbackNextConflict;
+    private boolean feedbackDisconnect;
 
     @BeforeEach
     void startServer() throws Exception {
@@ -65,6 +70,23 @@ class PlatformTaskReporterTest {
             } else if (status == 200 && "POST".equals(method) && (RUN_PATH + "/report").equals(path)) {
                 apply(runSnapshot, body);
                 response = runSnapshot;
+            } else if (status == 200 && "POST".equals(method) && (TASK_PATH + "/feedback").equals(path)) {
+                if (feedbackDisconnect) {
+                    // Transport failure: the connection drops before any response.
+                    exchange.close();
+                    return;
+                }
+                // null = backend without the feedback endpoint (older deployment).
+                status = feedbackStatus == null ? 404 : feedbackStatus;
+                if (status == 200 && feedbackTransitions) {
+                    apply(taskSnapshot, body);
+                }
+                if (status == 409 && feedbackNextConflict) {
+                    // The cancellation was confirmed elsewhere in between.
+                    feedbackNextConflict = false;
+                    taskSnapshot.put("status", "cancelled").put("cancel_request_id", "cancel-1");
+                }
+                response = MAPPER.createObjectNode().put("task_id", "task-1").put("accepted", true);
             }
             byte[] bytes = (status == 401 ? "{\"message\":\"unauthorized\"}" : MAPPER.writeValueAsString(response))
                     .getBytes(StandardCharsets.UTF_8);
@@ -161,6 +183,127 @@ class PlatformTaskReporterTest {
             assertEquals("GET", requests.get(2).method);
         }
         assertEquals(List.of("task-1|cancel-1|9"), sent);
+    }
+
+    @Test
+    void cancelledPrefersRestFeedbackAndSkipsTheWsSender() throws Exception {
+        taskSnapshot.put("status", "running").put("version", 9);
+        feedbackStatus = 200;
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.cancelledFeedbackIdentity("client-1", "device-1")
+                .cancelledStatusSender((taskId, requestId, version) -> sent.add(taskId));
+
+        reporter.cancelled(task(), "cancel-1");
+        reporter.cancelled(task(), "cancel-1");
+
+        assertTrue(sent.isEmpty());
+        synchronized (requests) {
+            // 首次 GET 401 触发令牌刷新重读；POST 后只读复核快照；第二次调用按 cancelled 快照幂等短路。
+            assertEquals(List.of("GET", "GET", "POST", "GET", "GET"),
+                    requests.stream().map(request -> request.method).toList());
+            RequestRecord feedback = requests.get(2);
+            assertEquals(TASK_PATH + "/feedback", feedback.path);
+            assertEquals("status", feedback.body.required("event").asText());
+            assertEquals("cancelled", feedback.body.required("status").asText());
+            assertEquals("client-1", feedback.body.required("client_id").asText());
+            assertEquals("device-1", feedback.body.required("device_id").asText());
+            assertEquals(9, feedback.body.required("expected_version").asInt());
+            assertEquals("cancel-1", feedback.body.path("status_payload").path("cancel_request_id").asText());
+        }
+    }
+
+    @Test
+    void cancelledFallsBackToWsWhenRestFeedbackIsUnavailable() throws Exception {
+        taskSnapshot.put("status", "running").put("version", 9);
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.cancelledFeedbackIdentity("client-1", "device-1")
+                .cancelledStatusSender((taskId, requestId, version) -> {
+                    sent.add(taskId + "|" + requestId + "|" + version);
+                    taskSnapshot.put("status", "cancelled").put("version", 10);
+                });
+
+        reporter.cancelled(task(), "cancel-1");
+
+        assertEquals(List.of("task-1|cancel-1|9"), sent);
+        synchronized (requests) {
+            assertEquals(List.of("GET", "GET", "POST"),
+                    requests.stream().map(request -> request.method).toList());
+        }
+    }
+
+    @Test
+    void cancelledFallsBackToWsWhenRestFeedbackTransportFails() throws Exception {
+        // 连接级失败（非 HTTP 状态）：REST 路由不可达而协同 WS 仍在线时仍须送达。
+        taskSnapshot.put("status", "running").put("version", 9);
+        feedbackDisconnect = true;
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.cancelledFeedbackIdentity("client-1", "device-1")
+                .cancelledStatusSender((taskId, requestId, version) -> sent.add(taskId));
+
+        reporter.cancelled(task(), "cancel-1");
+
+        assertEquals(List.of("task-1"), sent);
+        synchronized (requests) {
+            assertEquals(List.of("GET", "GET", "POST"),
+                    requests.stream().map(request -> request.method).toList());
+        }
+    }
+
+    @Test
+    void cancelledFallsBackToWsWhenFeedbackIsAcceptedWithoutTransition() throws Exception {
+        // 后端对归属或目标终端不匹配的回报静默丢弃，但仍答复 accepted。
+        taskSnapshot.put("status", "running").put("version", 9);
+        feedbackStatus = 200;
+        feedbackTransitions = false;
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.cancelledFeedbackIdentity("client-1", "device-1")
+                .cancelledStatusSender((taskId, requestId, version) -> sent.add(taskId));
+
+        reporter.cancelled(task(), "cancel-1");
+
+        assertEquals(List.of("task-1"), sent);
+        synchronized (requests) {
+            assertEquals(List.of("GET", "GET", "POST", "GET"),
+                    requests.stream().map(request -> request.method).toList());
+        }
+    }
+
+    @Test
+    void cancelledFeedbackConflictRereadsAndStopsWhenAlreadyCancelled() throws Exception {
+        taskSnapshot.put("status", "running").put("version", 9);
+        feedbackStatus = 409;
+        feedbackNextConflict = true;
+        PlatformTaskReporter reporter = reporter();
+        List<String> sent = new ArrayList<>();
+        reporter.cancelledFeedbackIdentity("client-1", "device-1")
+                .cancelledStatusSender((taskId, requestId, version) -> sent.add(taskId));
+
+        reporter.cancelled(task(), "cancel-1");
+
+        assertTrue(sent.isEmpty());
+        synchronized (requests) {
+            assertEquals(List.of("GET", "GET", "POST", "GET"),
+                    requests.stream().map(request -> request.method).toList());
+        }
+    }
+
+    @Test
+    void cancelledFeedbackConflictTwicePropagatesForReportUnknownCompensation() throws Exception {
+        taskSnapshot.put("status", "running").put("version", 9);
+        feedbackStatus = 409;
+        PlatformTaskReporter reporter = reporter();
+        reporter.cancelledFeedbackIdentity("client-1", "device-1");
+
+        assertThrows(io.taiyiflow.sdk.transport.rest.RestClient.RestException.class,
+                () -> reporter.cancelled(task(), "cancel-1"));
+        synchronized (requests) {
+            assertEquals(List.of("GET", "GET", "POST", "GET", "POST"),
+                    requests.stream().map(request -> request.method).toList());
+        }
     }
 
     @Test

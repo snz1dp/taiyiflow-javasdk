@@ -1,9 +1,12 @@
 package io.taiyiflow.sdk.collaboration;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CollaborationProtocolTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
     void workerWaitsForReadyThenSyncsSessionAndFetchesTwentyTasks() {
@@ -802,8 +806,7 @@ class CollaborationProtocolTest {
                 {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"n-1","checkpoint_id":"checkpoint-1","checkpoint_version":2}}
                 """);
 
-        assertEquals(1, plugin.sent.size());
-        JsonNode ack = plugin.sent.remove();
+        JsonNode ack = awaitFrame(plugin);
         assertEquals("agent_loop.resume_notification_ack", ack.get("event").asText());
         assertEquals("ignored_unsupported", ack.get("payload").get("result").asText());
     }
@@ -849,7 +852,7 @@ class CollaborationProtocolTest {
         plugin.handleMessage("""
                 {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"n-expired","checkpoint_id":"checkpoint-1","checkpoint_version":2,"expires_at":"2000-01-01T00:00:00+00:00"}}
                 """);
-        assertEquals("ignored_expired", plugin.sent.remove().get("payload").get("result").asText());
+        assertEquals("ignored_expired", awaitFrame(plugin).get("payload").get("result").asText());
 
         plugin.handleMessage("""
                 {"type":"collaboration","event":"agent_loop.checkpoint_state","payload":{"checkpoint_id":"checkpoint-2","checkpoint_version":9,"status":"ready"}}
@@ -858,7 +861,7 @@ class CollaborationProtocolTest {
         plugin.handleMessage("""
                 {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"n-stale","checkpoint_id":"checkpoint-2","checkpoint_version":8}}
                 """);
-        assertEquals("ignored_stale", plugin.sent.remove().get("payload").get("result").asText());
+        assertEquals("ignored_stale", awaitFrame(plugin).get("payload").get("result").asText());
 
         plugin.handleMessage("""
                 {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"n-invalid","checkpoint_id":"checkpoint-3"}}
@@ -945,10 +948,16 @@ class CollaborationProtocolTest {
                 """);
 
         assertEquals(2, received.size());
-        assertEquals(1, plugin.sent.size());
+        // The page carries a cursor: one delivery ack, then the follow-up page request.
+        assertEquals(2, plugin.sent.size());
         JsonNode ack = plugin.sent.remove();
         assertEquals("notification.ack", ack.get("event").asText());
         assertEquals("d-1", ack.get("payload").get("delivery_id").asText());
+        JsonNode nextPage = plugin.sent.remove();
+        assertEquals("notification.fetch_recent", nextPage.get("event").asText());
+        assertEquals("d-2", nextPage.get("payload").get("cursor").asText());
+        assertEquals(50, nextPage.get("payload").get("limit").asInt());
+        assertTrue(nextPage.get("payload").get("unread_only").asBoolean());
 
         plugin.handleMessage("""
                 {"type":"collaboration","event":"notification.deliver","payload":{"notification_id":"n-1","delivery_id":"d-1"}}
@@ -956,6 +965,59 @@ class CollaborationProtocolTest {
         assertEquals(2, received.size());
         assertEquals(1, plugin.sent.size());
         assertEquals("notification.ack", plugin.sent.remove().get("event").asText());
+    }
+
+    @Test
+    void notificationRecentFollowsPagesUntilTheNewestDeliveryAndStopsOnStalledCursor() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        List<String> received = new CopyOnWriteArrayList<>();
+        plugin.onNotification(delivery -> received.add(delivery.path("delivery_id").asText()));
+        plugin.fetchRecentNotifications(20, null);
+        JsonNode first = plugin.sent.remove();
+        assertEquals("notification.fetch_recent", first.get("event").asText());
+        assertTrue(first.get("payload").get("unread_only").asBoolean());
+        assertFalse(first.get("payload").has("cursor"));
+
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"notification.recent","payload":{"notifications":[{"notification_id":"n-1","delivery_id":"d-1","delivery":{"ack_at":"2026-11-21T10:00:00+00:00"}}],"next_cursor":"d-1"}}
+                """);
+        JsonNode second = plugin.sent.remove();
+        assertEquals("d-1", second.get("payload").get("cursor").asText());
+        assertEquals(20, second.get("payload").get("limit").asInt());
+        assertTrue(plugin.sent.isEmpty());
+
+        // Last page: no cursor, no further request.
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"notification.recent","payload":{"notifications":[{"notification_id":"n-2","delivery_id":"d-2","delivery":{"ack_at":"2026-11-21T10:00:00+00:00"}}],"next_cursor":null}}
+                """);
+        assertEquals(List.of("d-1", "d-2"), received);
+        assertTrue(plugin.sent.isEmpty());
+
+        // A cursor equal to the one just requested cannot advance: stop instead of looping.
+        plugin.handleMessage("""
+                {"type":"collaboration","event":"notification.recent","payload":{"notifications":[{"notification_id":"n-3","delivery_id":"d-3","delivery":{"ack_at":"2026-11-21T10:00:00+00:00"}}],"next_cursor":"d-1"}}
+                """);
+        assertEquals(List.of("d-1", "d-2", "d-3"), received);
+        assertTrue(plugin.sent.isEmpty());
+    }
+
+    @Test
+    void notificationRecentStopsChainingPagesAtTheReplayCap() {
+        RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER);
+        plugin.fetchRecentNotifications(50, null);
+        assertEquals("notification.fetch_recent", plugin.sent.remove().get("event").asText());
+
+        int followed = 0;
+        for (int page = 1; page <= 25; page++) {
+            plugin.handleMessage("{\"type\":\"collaboration\",\"event\":\"notification.recent\",\"payload\":"
+                    + "{\"notifications\":[],\"next_cursor\":\"d-" + page + "\"}}");
+            if (plugin.sent.poll() != null) {
+                followed++;
+            }
+        }
+
+        // 20 pages per burst: the first request plus 19 chained ones.
+        assertEquals(19, followed);
     }
 
     @Test
@@ -973,6 +1035,7 @@ class CollaborationProtocolTest {
         assertEquals("notification.fetch_recent", fetch.get("event").asText());
         assertEquals(50, fetch.get("payload").get("limit").asInt());
         assertEquals("d-2", fetch.get("payload").get("cursor").asText());
+        assertTrue(fetch.get("payload").get("unread_only").asBoolean());
 
         plugin.fetchRecentNotifications(100, null);
         JsonNode fetchAll = plugin.sent.remove();
@@ -1015,6 +1078,150 @@ class CollaborationProtocolTest {
         assertEquals("accepted", plugin.sent.remove().get("payload").get("result").asText());
         plugin.handleMessage(message);
         assertEquals(3, attempts.get());
+    }
+
+    @Test
+    void resumeAckGoesOverRestAndSuppressesRedeliveryWithoutAWsFrame() throws Exception {
+        AtomicReference<String> request = new AtomicReference<>();
+        HttpServer server = resumeAckServer(200, request);
+        try {
+            RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER,
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "key");
+            List<CollaborationPlugin.ResumeRequest> received = new CopyOnWriteArrayList<>();
+            plugin.onResumeRequested(received::add);
+            String message = """
+                    {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"checkpoint-1:4","checkpoint_id":"checkpoint-1","checkpoint_version":4}}
+                    """;
+            plugin.handleMessage(message);
+
+            assertTrue(plugin.sendResumeNotificationAck("checkpoint-1:4", "checkpoint-1", 4, "accepted"));
+
+            JsonNode recorded = MAPPER.readTree(request.get());
+            assertEquals("POST", recorded.path("method").asText());
+            assertEquals("/api/v1/run/checkpoints/checkpoint-1/resume-notification-ack", recorded.path("path").asText());
+            assertEquals("Bearer key", recorded.path("authorization").asText());
+            JsonNode body = recorded.path("body");
+            assertEquals("checkpoint-1:4", body.path("notification_id").asText());
+            assertEquals(4, body.path("checkpoint_version").asInt());
+            assertEquals("client-1", body.path("client_id").asText());
+            assertEquals("device-1", body.path("device_id").asText());
+            // The backend never consumes result / checkpoint_id on this call (Electron d9857101).
+            assertFalse(body.has("result"));
+            assertFalse(body.has("checkpoint_id"));
+            assertTrue(plugin.sent.isEmpty());
+
+            plugin.handleMessage(message);
+            assertEquals(1, received.size());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void resumeAckFallsBackToTheWsFrameWhenRestIsUnavailable() throws Exception {
+        AtomicReference<String> request = new AtomicReference<>();
+        HttpServer server = resumeAckServer(404, request);
+        try {
+            RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER,
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "key");
+            List<CollaborationPlugin.ResumeRequest> received = new CopyOnWriteArrayList<>();
+            plugin.onResumeRequested(received::add);
+            String message = """
+                    {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"n-1","checkpoint_id":"checkpoint-1","checkpoint_version":2}}
+                    """;
+            plugin.handleMessage(message);
+
+            assertTrue(plugin.sendResumeNotificationAck("n-1", "checkpoint-1", 2, "accepted"));
+
+            assertEquals("/api/v1/run/checkpoints/checkpoint-1/resume-notification-ack",
+                    MAPPER.readTree(request.get()).path("path").asText());
+            JsonNode ack = plugin.sent.remove();
+            assertEquals("agent_loop.resume_notification_ack", ack.get("event").asText());
+            assertEquals("n-1", ack.get("payload").get("notification_id").asText());
+            assertEquals("accepted", ack.get("payload").get("result").asText());
+            plugin.handleMessage(message);
+            assertEquals(1, received.size());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void resumeAckLostOnBothChannelsDoesNotSuppressPlatformRedelivery() throws Exception {
+        // Regression: the ack used to be marked as sent even when no socket was attached, so the
+        // platform's redelivery after reconnect was dropped and the checkpoint stayed frozen.
+        AtomicReference<String> request = new AtomicReference<>();
+        HttpServer server = resumeAckServer(404, request);
+        try {
+            RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER,
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "key");
+            plugin.socketLive = false;
+            List<CollaborationPlugin.ResumeRequest> received = new CopyOnWriteArrayList<>();
+            plugin.onResumeRequested(received::add);
+            String message = """
+                    {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"n-1","checkpoint_id":"checkpoint-1","checkpoint_version":2}}
+                    """;
+            plugin.handleMessage(message);
+
+            assertFalse(plugin.sendResumeNotificationAck("n-1", "checkpoint-1", 2, "accepted"));
+
+            assertEquals(1, plugin.sent.size());
+            plugin.handleMessage(message);
+            assertEquals(2, received.size());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void ignoredResumeAckDoesNotBlockTheListenerThread() throws Exception {
+        // A slow REST ack must not stall handleMessage: inbound frames keep flowing meanwhile.
+        AtomicReference<String> request = new AtomicReference<>();
+        HttpServer server = resumeAckServer(404, request, 1500);
+        try {
+            RecordingPlugin plugin = new RecordingPlugin(CollaborationPlugin.ROLE_COLLABORATION_WORKER,
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "key");
+            long started = System.nanoTime();
+            plugin.handleMessage("""
+                    {"type":"collaboration","event":"agent_loop.resume_requested","payload":{"notification_id":"n-expired","checkpoint_id":"checkpoint-1","checkpoint_version":2,"expires_at":"2000-01-01T00:00:00+00:00"}}
+                    """);
+
+            assertTrue(System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(1000),
+                    "handleMessage waited for the REST ack");
+            assertEquals("ignored_expired", awaitFrame(plugin).get("payload").get("result").asText());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** One-endpoint REST stub recording the request as JSON; answers the given status for every call. */
+    private static HttpServer resumeAckServer(int status, AtomicReference<String> request) throws Exception {
+        return resumeAckServer(status, request, 0);
+    }
+
+    private static HttpServer resumeAckServer(int status, AtomicReference<String> request,
+                                              long delayMillis) throws Exception {
+        HttpServer server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try {
+                Thread.sleep(delayMillis);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            request.set(MAPPER.createObjectNode()
+                    .put("method", exchange.getRequestMethod())
+                    .put("path", exchange.getRequestURI().getPath())
+                    .put("authorization", exchange.getRequestHeaders().getFirst("Authorization"))
+                    .set("body", MAPPER.readTree(body)).toString());
+            byte[] bytes = "{\"acknowledged\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        return server;
     }
 
     @Test
@@ -1145,15 +1352,40 @@ class CollaborationProtocolTest {
 
     private static final class RecordingPlugin extends CollaborationPlugin {
         private final ConcurrentLinkedQueue<JsonNode> sent = new ConcurrentLinkedQueue<>();
+        // false simulates "no live socket": frames are recorded but reported as undeliverable.
+        private boolean socketLive = true;
 
         private RecordingPlugin(String role) {
-            super("http://localhost", "key", role, "client-1", "device-1",
+            this(role, "http://localhost", "key");
+        }
+
+        private RecordingPlugin(String role, String baseUrl, String apiKey) {
+            super(baseUrl, apiKey, role, "client-1", "device-1",
                     ROLE_PRIMARY_CLI.equals(role) ? "instance-1" : null, Map.of());
         }
 
         @Override
-        void send(JsonNode envelope) {
+        boolean send(JsonNode envelope) {
             sent.add(envelope.deepCopy());
+            return socketLive;
         }
+    }
+
+    /** Waits for the next frame the plugin handed to send(); acks raised inside the listener are asynchronous. */
+    private static JsonNode awaitFrame(RecordingPlugin plugin) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            JsonNode frame = plugin.sent.poll();
+            if (frame != null) {
+                return frame;
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        throw new AssertionError("No outbound collaboration frame arrived");
     }
 }

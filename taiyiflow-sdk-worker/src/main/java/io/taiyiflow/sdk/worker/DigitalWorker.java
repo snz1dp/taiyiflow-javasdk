@@ -124,6 +124,9 @@ public final class DigitalWorker {
     private volatile String instanceId;
     private volatile String clientId;
     private volatile String deviceId;
+    // Null when the Builder supplies its own TaskReporter; otherwise the default reporter, which
+    // needs the terminal identity resolved in start() for the REST feedback route.
+    private volatile PlatformTaskReporter platformReporter;
     // N-3: resolved device-name (configured or host name default), set in start().
     private volatile String deviceName;
     private boolean started;
@@ -203,7 +206,9 @@ public final class DigitalWorker {
                 new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, principalHeaders,
                         builder.loginPathPatterns));
         if (reporter instanceof PlatformTaskReporter platformReporter) {
-            // D-AI4-CANCEL：取消终态确认走协同 WS task.status（REST PATCH 拒绝 cancelled）。
+            this.platformReporter = platformReporter;
+            // D-AI4-CANCEL：取消终态确认优先走 REST feedback（platformReporter 在 start() 解析
+            // clientId/deviceId 后接线），接口不可用时回落协同 WS task.status（REST PATCH 拒绝 cancelled）。
             platformReporter.cancelledStatusSender((taskId, cancelRequestId, expectedVersion) -> {
                 CollaborationPlugin plugin = this.collaboration;
                 if (plugin == null) {
@@ -360,6 +365,9 @@ public final class DigitalWorker {
             instanceId = role == WorkerRole.PRIMARY_CLI ? InstanceIdStore.loadOrCreate(workspace) : null;
             clientId = configuredClientId != null ? configuredClientId : UUID.randomUUID().toString();
             deviceId = configuredDeviceId != null ? configuredDeviceId : auth.deviceId();
+            if (platformReporter != null) {
+                platformReporter.cancelledFeedbackIdentity(clientId, deviceId);
+            }
             // N-3: device-name defaults to the host name; backend truncates to 64 chars.
             deviceName = configuredDeviceName != null ? configuredDeviceName : defaultDeviceName();
             ServiceConfig serviceConfig = null;

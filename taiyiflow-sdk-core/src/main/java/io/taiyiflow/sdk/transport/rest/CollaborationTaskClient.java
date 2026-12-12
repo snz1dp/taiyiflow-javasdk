@@ -101,6 +101,20 @@ public class CollaborationTaskClient {
         return rest.patch(taskPath(taskId), payload);
     }
 
+    /**
+     * Task feedback over REST (backend shares its validation with the WS task.ack / status / result /
+     * error events): event is ack / status / result / error and fields carries the event payload
+     * (status, result, error, status_payload, expected_version) plus the executing client_id and
+     * device_id. Unlike PATCH, status=cancelled is accepted. Answers 409 on a transition or version
+     * conflict; a task owned by another user or targeted at another terminal is dropped server-side
+     * while still answering accepted.
+     */
+    public JsonNode feedback(String taskId, String event, ObjectNode fields) throws Exception {
+        ObjectNode payload = fields.deepCopy();
+        payload.put("event", event);
+        return rest.post(taskPath(taskId) + "/feedback", payload);
+    }
+
     private static void putVersion(ObjectNode payload, Long expectedVersion) {
         if (expectedVersion != null) {
             payload.put("expected_version", expectedVersion);

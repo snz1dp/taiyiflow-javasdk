@@ -210,7 +210,7 @@ if (submitted.ready()) {
 受控子任务（SubtaskOrchestrator）与平台任务执行（TaskExecutor）的取消遵循 Electron 同款契约：
 
 - **发起方**：取消走 `POST /api/v1/agents/client/collaborations/{taskId}/cancel`，body 携带 `request_id`（可选 `expected_version`）。远程等待中的子任务**禁止发起方本地 PATCH 终态**——服务端受理取消时会幂等跳过，本地 PATCH 会造成状态错乱；只有本地执行的任务才允许执行方 PATCH 终态确认。
-- **执行方确认**：收到取消后以 `PlatformTaskReporter.cancelled` 向平台确认。**通道为协同 WS `task.status(status=cancelled)`**（R5 缺陷修复 D-AI4-CANCEL：后端 REST PATCH 的 status 枚举不含 cancelled，PATCH 会被 422 拒绝；WS 通道由后端 `_resolve_feedback_status` 允许 cancelled 并幂等落库）。WS 未连接或未接线发送器时抛异常进入 `REPORT_UNKNOWN`，`connection.ready` 后由 `flushUnknownReports()` 补传，不静默丢弃；平台快照已 cancelled 且 cancel_request_id 一致时幂等短路不重发。
+- **执行方确认**：收到取消后以 `PlatformTaskReporter.cancelled` 向平台确认。**通道为 REST 反馈优先**：`POST /api/v1/agents/client/collaborations/{taskId}/feedback`（`event=status`，fields 携带 `status=cancelled`、执行终端 `client_id/device_id`、`status_payload.cancel_request_id` 与 `expected_version`；后端与 WS `task.status` 共用校验并允许 cancelled，路径在 tyac- 白名单内）。后端 REST PATCH 的 status 枚举仍不含 cancelled（R5 缺陷修复 D-AI4-CANCEL：PATCH 会被 422 拒绝）。反馈接口不可用（非 2xx 或连接失败）、或受理后快照未变为 cancelled（后端对归属/目标终端不匹配的回报静默丢弃但仍答 accepted）时，回落协同 WS `task.status(status=cancelled)`。两条通道都不可用时抛异常进入 `REPORT_UNKNOWN`，`connection.ready` 后由 `flushUnknownReports()` 补传，不静默丢弃；平台快照已 cancelled 且 cancel_request_id 一致时幂等短路不重发。
 - **竞态三查**（对照 Electron `_cancelRequests` 登记）：① 本地启动入口先查取消登记；② running 回报（REST）成功后、开流前再查——覆盖回报窗口内到达的取消；③ 执行成功后、success PATCH 前最后再查。TaskExecutor 维护 pending-cancel 登记（LRU 上限），"取消早于任务注册"也能命中；版本更旧的取消请求被丢弃。
 - **创建窗口**：子任务 create REST 期间到达的取消，在创建返回后立即对平台任务发 POST cancel，本地不再启动执行。
 - **轮询可中断**：等待终态的轮询线程在取消时被立即 interrupt 唤醒，不等轮询间隔耗尽；结果状态记为 `cancelled`。
