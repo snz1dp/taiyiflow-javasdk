@@ -1721,6 +1721,46 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    @Test
+    void recoveryLadderSkipsUserPausedCheckpointUntilExplicitResume() throws Exception {
+        // D-WORKER-LADDER-USERPAUSE：用户手动暂停（status=paused 且 requires_user_resume=true）
+        // 的检查点绝不能被恢复阶梯静默续跑——只有用户显式 resume 才能继续。阶梯退出，
+        // 会话保持 DISCONNECTED，等待平台 resume 通知驱动（与 core pauseForUser、
+        // Electron waiting_user_resume 语义一致）。
+        AtomicInteger resumeCalls = new AtomicInteger();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            JsonNode request = mapper.readTree(exchange.getRequestBody());
+            if ("resume".equals(request.path("execution_mode").asText())) {
+                resumeCalls.incrementAndGet();
+            }
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"part\",\"run_id\":\"run-1\","
+                    + "\"execution_attempt_id\":\"attempt-1\",\"event_id\":\"event-1\"}\n\n");
+        });
+        server.createContext("/api/v1/run/checkpoints/resumable", exchange ->
+                respond(exchange, 200, "[{\"id\":\"checkpoint-1\",\"session_id\":\"client-session\","
+                        + "\"run_id\":\"run-1\",\"status\":\"paused\",\"version\":2,"
+                        + "\"pause_reason\":\"user\",\"requires_user_resume\":true}]"));
+        server.start();
+        ExecutorService caller = Executors.newVirtualThreadPerTaskExecutor();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.recoveryDelayScale(0.01);
+            Future<Object> result = caller.submit(() -> handler.execute(task("run"), progress -> { }));
+            awaitValue(() -> handler.countSessionsInState(SessionState.DISCONNECTED) == 1);
+
+            handler.recoverDisconnectedSessions();
+
+            // The ladder exits without resuming; the session stays DISCONNECTED and the
+            // task keeps waiting (no silent replay of a user-paused run).
+            Thread.sleep(200);
+            assertFalse(result.isDone(), "user-paused checkpoint must not drive the task to a terminal state");
+            assertEquals(0, resumeCalls.get(), "user-paused checkpoint must never be resumed by the ladder");
+            assertEquals(1, handler.countSessionsInState(SessionState.DISCONNECTED));
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
     private static String queryParam(HttpExchange exchange, String name) {
         for (String pair : exchange.getRequestURI().getRawQuery().split("&")) {
             int equals = pair.indexOf('=');

@@ -1020,6 +1020,16 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                             // this driver has nothing left to do.
                             return;
                         }
+                        if (checkpoint.isRequiresUserResume()) {
+                            // User-initiated pause (requires_user_resume): only an explicit
+                            // user resume may continue the run. The ladder must not silently
+                            // replay it (parity with core pauseForUser and Electron
+                            // waiting_user_resume). Leave the session DISCONNECTED; the
+                            // platform resume notification drives the continuation.
+                            log.info("Recovery ladder skips user-paused checkpoint {} for session {}: "
+                                    + "waiting for explicit user resume", checkpoint.getId(), session.getSessionId());
+                            return;
+                        }
                         session.resume(checkpoint);
                         return;
                     }
