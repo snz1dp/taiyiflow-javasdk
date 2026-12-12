@@ -18,7 +18,7 @@
 | A-4 | 会话终态 attention 知会（completed/failed/await_reply）Java 无对应 | 低（需决策） | Electron 前台门控语义在 headless 形态需重新定义 |
 | A-5 | `docs/digital-worker.md` assistant「跨 owner 一律拒绝（策略不可放开）」表述过时 | 低（文档） | 后端 `40b1ad32e1` 已改名单准入 + 恒需审批 |
 | A-6 | `PrincipalClient.createTodo` javadoc「assistant owner-only」注释过时 | 低（文档） | 同 A-5，代码行为正确（detail 透传），仅注释误导 |
-| L-1 | PN-C actor 转发真实验收仍悬空（P 系列唯一遗留验收项） | P1 carry-over | 与 C-6b 可同轮覆盖 |
+| L-1 | PN-C actor 转发真实验收仍悬空（P 系列唯一遗留验收项） | P1 carry-over | ~~与 C-6b 可同轮覆盖~~ **已于 2026-12-12 独立收口（28/28 × 2 轮）** |
 | L-2 | N-6 冻结计次上限对照测试未补 | P2 carry-over | `model_failure_freezes`/LIMIT=3 无 Java 对照用例 |
 | L-3 | GS §8.4 / roadmap §9.9 / M2 提案状态行 / SC 计划 N-5 备注四处文档回填未落地 | P2 carry-over | 纯文档卫生 |
 | L-4 | C-6a/b 外部确认未答复 | 非阻塞 carry-over | C-6a 大概率设计原则口径；C-6b 搭 L-1 顺带 |
@@ -91,7 +91,7 @@ Electron Phase 1（`426ee646`）：后台会话一轮终态按 `session-outcome-
 
 | 项 | 上次状态 | 本次核实 | 结论 |
 |----|----------|----------|------|
-| L-1 PN-C actor 转发真实验收 | 悬空（P 系列唯一） | AGENTS.md 仍标「真实验收待执行」；XD-C 验收未覆盖 | **仍悬空**，P1 |
+| L-1 PN-C actor 转发真实验收 | 悬空（P 系列唯一） | AGENTS.md 仍标「真实验收待执行」；XD-C 验收未覆盖 | ~~仍悬空，P1~~ **已于 2026-12-12 收口（28/28 PASS × 2 轮，报告 acceptance-taiyiflowJavaSdk-pnc-actor-real-platform.prompt.md，P 系列无悬空验收项）** |
 | L-2 N-6 冻结计次对照测试 | D 定案后待补 | core test 全 grep `model_failure/freezeLimit/计次` 零命中 | **未补**，P2 |
 | L-3a GS §8.4 回填 | 待回填 | §8.4 仍写「GS-E 待环境…R-1~R-5 待执行」，但 GS 真实验收报告已收口（R2 10/10，R1/R3/R4a/R4b/R5 同夹具通过） | **未回填**，状态行与事实不符 |
 | L-3b roadmap §9.9 回填 | 待回填 | 表尾仍写「全模块 345 项测试」（当前全仓 1195+）；Phase S–Y「待平台联调」项部分已被 R4/R5/XD 覆盖未更新 | **未回填** |
@@ -114,7 +114,7 @@ Electron Phase 1（`426ee646`）：后台会话一轮终态按 `session-outcome-
 
 ## 4. 建议处理顺序（待用户定案后执行）
 
-1. **P1：L-1 PN-C actor 转发真实验收**（搭 C-6b 同轮）——P 系列最后一项悬空验收，与本轮新差距无关但优先级最高。
+1. ~~**P1：L-1 PN-C actor 转发真实验收**（搭 C-6b 同轮）——P 系列最后一项悬空验收~~ **已于 2026-12-12 独立收口（28/28 PASS × 2 轮，SDK 零改动零缺陷，报告 acceptance-taiyiflowJavaSdk-pnc-actor-real-platform.prompt.md）**；C-6b 仍待后端答复（非阻塞）。
 2. **P2：A-5/A-6 文档修正一批**（零代码改动，低风险）+ L-3 四处文档回填 + L-2 N-6 对照测试。
 3. **决策后：A-1~A-4 是否立项**——核心问题是「headless 数字人是否需要 attention 链路」（见 §5 D1）。若立项，建议结构：
    - AT-A：`request_user_action` 工具 + SuspendMetadata.attention 构建入口 + 挂起链路复用（A-2，协议零改动）

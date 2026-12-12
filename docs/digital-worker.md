@@ -209,6 +209,7 @@ identity:
 - **跨 flow 守卫**：todo 的 `flow_id` 由平台按目标主体绑定 flow 解析。worker 有绑定 flow（显式 `defaultFlowId` 或 SERVER_DEFAULT 解析值）且 payload flow 不一致时，**拒绝执行并回报 failed**（明确错误消息），不静默换 flow；未绑定 flow 时 payload 保持权威。
 - **子会话 / 运行标识**：平台为每条 todo 预生成 `child_session_id` / `child_run_id`（负载顶层）。worker 在这两个标识下执行（会话 id 与首帧 `run_id` 原样使用），服务端据此从机器人的运行反查派活人，作为该运行内工具调用挂起时的审批人。标识缺失（旧服务端）时保持临时新建会话、由服务端生成运行标识的旧行为。
 - **终态通知**：`notify_on_terminal` 由服务端消费（向来源主体发 task_result 通知），SDK 不自行发通知，仅照常回报任务结果。`TaskDispatch.targetPrincipalId`/`notifyOnTerminal` 为可空观察字段，仅供 Hook 观察，不参与执行决策。
+- **调用者身份转发（actor_principal_id，2026-12-12 真实验收收口）**：agent 主体派发的 todo 在目标 worker 执行时，SDK 经两步只读同账号探针（GET 本任务记录一致性核对 → GET 任务列表执行方归属证明，零写调用）确认来源主体属于本 worker 账号后，把来源主体声明为 chat 首帧 `actor_principal_id`，保留「谁发起」的审计归属；探针失败/无证据/来源即本 worker 会话主体时**不注入**（后端回落会话主体归属），绝不因探针失败使任务失败。跨账号恒不转发（C-5 反冒充设计终态）。注意：后端 `send_todo` 的 `source_principal_type` 缺省恒为 `agent`——人类桌面 web chat 的来源是 desktop 默认主体的真实 ID，转发与否由探针证据决定，不由来源形态字段决定。
 
 ### todos 派发、通知策略与主体通知（PN-D / PN-D2）
 

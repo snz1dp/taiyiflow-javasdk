@@ -25,7 +25,7 @@
 
 | # | 遗留项 | 出处 | 2026-12-10 核实结果 | 阻塞性 |
 |---|--------|------|---------------------|--------|
-| 1-1 | **PN-C 增补「同账号 actor_principal_id 转发」真实验收** | PN 计划 §4；R-8 报告遗留项 | SDK 侧 2026-12-08 已落地（`d50854c` 前置增补：taskFromPayload 解析 source_principal_*、todoChatRequest 条件转发、sameOwnerProbe 两步只读探针，8 项单测含 3 反证）；**真实平台验收从未执行**，是 P 系列唯一悬空验收项 | 非阻塞，但应尽快收口 |
+| 1-1 | **PN-C 增补「同账号 actor_principal_id 转发」真实验收** | PN 计划 §4；R-8 报告遗留项 | SDK 侧 2026-12-08 已落地（`d50854c` 前置增补：taskFromPayload 解析 source_principal_*、todoChatRequest 条件转发、sameOwnerProbe 两步只读探针，8 项单测含 3 反证）；**真实平台验收从未执行**，是 P 系列唯一悬空验收项 | ~~非阻塞，但应尽快收口~~ **已于 2026-12-12 收口（28/28 PASS × 2 轮，报告 acceptance-taiyiflowJavaSdk-pnc-actor-real-platform.prompt.md，SDK 零改动零缺陷）** |
 | 1-2 | **REST 通知面结构化 payload 扩展（档 b 真实可达性）** | R-8 报告 §3-1/§5 | 后端 `ClientNoticeCreate`（agent_principal_client.py）**仍无 payload 字段**——REST `sendNotice` 的 task_result 通知 payload={} 不触发档 b 对账；携带结构化 payload 的通知仅 S-14 调度 notice 与后端内部终态通知两条通道。待产品决策是否扩展，SDK 维持单测覆盖收口口径不变 | 非阻塞（外部确认项） |
 | 1-3 | **C-2 tyac- 白名单最终排期确认** | PN 确认清单 §三 | `PRINCIPAL_CREDENTIAL_ALLOWED_PREFIXES` 未扩展；后端已答复倾向维持不扩展且为设计原则口径（授权动作用账号凭证、主体凭证只做执行）。SDK 本地拒绝口径正确，仅剩排期确认 | 非阻塞 |
 | 1-4 | **SC「派发重放」独立议题未立项** | SC 确认清单 Q3=B | 后端明确「本期只补投取消，派发重放另行立项」：`dispatch_schedule_task` 无 presence 时事件丢失→执行记录直接 failed 的既有缺口**至今未立项**（后端侧议题，SDK 无需改动，但跨 SDK 对齐时应跟踪） | 非阻塞（后端议题） |
@@ -125,7 +125,7 @@
 
 1. **P0：XD-A（N-1a/b/c 三子项一批）+ XD-B1 取证 → XD-B2 修复（N-2）**——功能性缺陷，影响产物追踪完整性与网关下长稳运行；改动面 plugins/shell + workspace（XD-A）、worker/auth + core RestClient 判定口径（XD-B）；结构见 §5.1。
 2. **P1：N-3（握手补 device-name）+ N-4（D2=B：文档边界声明 + read_sync 显式 case 去重日志，见 §5.2）**——小改动面；~~N-5 ack 口径先定案~~ **N-5 已定案 D3=B 保留 ack，仅剩 SC 计划口径备注登记，零代码改动**。
-3. **P1：执行 PN-C actor 转发真实验收**（§1-1）——P 系列最后一项悬空验收；若 C-6b 答复需要，同一轮环境顺带覆盖跨账号审批链执行端验收。
+3. ~~**P1：执行 PN-C actor 转发真实验收**（§1-1）——P 系列最后一项悬空验收~~ **已于 2026-12-12 独立收口（28/28 PASS × 2 轮）**；C-6b 跨账号审批链执行端验收仍待后端答复后另行安排（非阻塞）。
 4. **P2：N-6 补对照测试；N-7 按 D4=A 登记 C-6a/b 两问（见 §5.4）；N-8 知会桌面团队。**
 5. **文档卫生一批**：GS 计划 §8.4 回填、roadmap §9.9 逐项核对回填、M2 提案状态行更新、SC 计划补 N-5 口径备注、本报告登记进 AGENTS.md 计划文档清单（已完成）。
 
