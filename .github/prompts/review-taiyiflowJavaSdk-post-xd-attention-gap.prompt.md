@@ -21,7 +21,7 @@
 | L-1 | PN-C actor 转发真实验收仍悬空（P 系列唯一遗留验收项） | P1 carry-over | ~~与 C-6b 可同轮覆盖~~ **已于 2026-12-12 独立收口（28/28 × 2 轮）** |
 | L-2 | N-6 冻结计次上限对照测试未补 | P2 carry-over | `model_failure_freezes`/LIMIT=3 无 Java 对照用例 |
 | L-3 | GS §8.4 / roadmap §9.9 / M2 提案状态行 / SC 计划 N-5 备注四处文档回填未落地 | P2 carry-over | 纯文档卫生 |
-| L-4 | C-6a/b 外部确认未答复 | 非阻塞 carry-over | C-6a 已于 2026-12-12 确认为终态口径（不补挂起审批）；C-6b 仍待答复 |
+| L-4 | C-6a/b 外部确认未答复 | 非阻塞 carry-over | C-6a 已于 2026-12-12 确认为终态口径（不补挂起审批）；C-6b 已于 2026-12-12 核查并答复（需要真实验收，范围见 drift-gap 报告 C-6b 表后说明），验收未执行 |
 
 **Java 侧无需跟随的项（负面清单）见 §3。**
 
@@ -97,7 +97,7 @@ Electron Phase 1（`426ee646`）：后台会话一轮终态按 `session-outcome-
 | L-3b roadmap §9.9 回填 | 待回填 | 表尾仍写「全模块 345 项测试」（当前全仓 1195+）；Phase S–Y「待平台联调」项部分已被 R4/R5/XD 覆盖未更新 | **未回填** |
 | L-3c M2 提案状态行 | 待更新 | 提案仍写「Electron M2 同步待桌面团队排期」；实际 Electron `security.js:920` `indirectExecutionMessage` 已落地（含嵌套递归） | **未更新**，Electron 已闭环 |
 | L-3d SC 计划 N-5 口径备注 | D3=B 定案待补 | SC 计划 grep 无 N-5/冗余帧备注 | **未补** |
-| L-4 C-6a/b | 已登记待答复 | C-6a 已确认（2026-12-12，终态口径）；C-6b 无答复记录 | **部分关闭**：C-6a 关闭，C-6b 仍开放，非阻塞 |
+| L-4 C-6a/b | 已登记待答复 | C-6a 已确认（2026-12-12，终态口径）；C-6b 已于 2026-12-12 核查并答复（需要真实验收，范围见 drift-gap 报告 C-6b 表后说明），验收未执行 | **部分关闭**：C-6a 关闭，C-6b 已答复、待安排验收，非阻塞 |
 | N-3/N-4（device-name/read_sync） | XD 期已实施 | AGENTS.md 已登记闭环 | 已闭环，无需动作 |
 | XD-A/XD-B1/XD-B2/XD-C | 已收口 | 7b40c8f 在 main，报告齐全 | 已闭环 |
 
@@ -114,7 +114,7 @@ Electron Phase 1（`426ee646`）：后台会话一轮终态按 `session-outcome-
 
 ## 4. 建议处理顺序（待用户定案后执行）
 
-1. ~~**P1：L-1 PN-C actor 转发真实验收**（搭 C-6b 同轮）——P 系列最后一项悬空验收~~ **已于 2026-12-12 独立收口（28/28 PASS × 2 轮，SDK 零改动零缺陷，报告 acceptance-taiyiflowJavaSdk-pnc-actor-real-platform.prompt.md）**；C-6b 仍待后端答复（非阻塞）。
+1. ~~**P1：L-1 PN-C actor 转发真实验收**（搭 C-6b 同轮）——P 系列最后一项悬空验收~~ **已于 2026-12-12 独立收口（28/28 PASS × 2 轮，SDK 零改动零缺陷，报告 acceptance-taiyiflowJavaSdk-pnc-actor-real-platform.prompt.md）**；C-6b 已于 2026-12-12 核查并答复（需要真实验收，范围见 drift-gap 报告 C-6b 表后说明），验收尚未安排（非阻塞）。
 2. **P2：A-5/A-6 文档修正一批**（零代码改动，低风险）+ L-3 四处文档回填 + L-2 N-6 对照测试。
 3. **决策后：A-1~A-4 是否立项**——核心问题是「headless 数字人是否需要 attention 链路」（见 §5 D1）。若立项，建议结构：
    - AT-A：`request_user_action` 工具 + SuspendMetadata.attention 构建入口 + 挂起链路复用（A-2，协议零改动）
