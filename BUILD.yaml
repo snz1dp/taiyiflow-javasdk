@@ -8,9 +8,37 @@ docker:
     - linux/arm64
 
 service:
+  # 环境变量（仅非敏感部署变量；凭证类 secret 由编排系统 Secret 注入，绝不写入此处）
+  # 取值与默认值口径对齐 deploy/worker.yml 的 ${ENV:默认值} 声明，部署侧可按环境覆盖。
   envs:
     - TZ=Asia/Shanghai
     - TAIYIFLOW_WORKER_CONFIG=/config/worker.yml
+    # 平台访问地址（REST + 协同 WebSocket）；缺省为集群内服务名，跨环境部署时覆盖
+    - TAIYIFLOW_BASE_URL=https://snz1.cn
+    # 认证形态：API_KEY | JWT | PERSISTENT_TOKEN（凭证值本身经 Secret 注入，此处只声明形态）
+    - TAIYIFLOW_AUTH_TYPE=API_KEY
+    # 数字人身份（workerId / 展示名 / 角色）；由第三方身份实现登记治理，部署侧按需覆盖
+    - TAIYIFLOW_WORKER_ID=backend-worker-1
+    - TAIYIFLOW_DISPLAY_NAME=Backend Digital Worker
+    - TAIYIFLOW_ROLE=COLLABORATION_WORKER
+    # 工作区与运行状态目录（对应持久卷挂载点）
+    - TAIYIFLOW_WORKSPACE=/var/lib/taiyiflow/worker
+    - TAIYIFLOW_STATE_DIR=/var/lib/taiyiflow/runtime-state
+    # 恢复策略：AUTO | MANUAL
+    - TAIYIFLOW_RECOVERY_POLICY=AUTO
+    # 权限总策略：CONFIRM | AUTO 等
+    - TAIYIFLOW_PERMISSION_POLICY=CONFIRM
+    # 审批通道
+    - TAIYIFLOW_APPROVAL_CHANNEL=PLATFORM
+    # 并发任务数
+    - TAIYIFLOW_EXECUTION_CONCURRENCY=3
+    # 内置工具 / 媒体理解 / 技能开关（默认关闭，按需启用）
+    - TAIYIFLOW_BUILTIN_TOOLS=false
+    - TAIYIFLOW_MEDIA=false
+    - TAIYIFLOW_SKILLS_ENABLED=false
+    # 浏览器模式：DISABLED | HEADLESS | REMOTE_CDP（默认禁用）
+    - TAIYIFLOW_BROWSER_MODE=DISABLED
+  # 数据卷（持久卷：workspace / runtime-state / 加密凭证存储）
   volumes:
     - taiyiflow-worker-state:/var/lib/taiyiflow/worker
     - taiyiflow-worker-runtime-state:/var/lib/taiyiflow/runtime-state
