@@ -1,4 +1,4 @@
-.PHONY: test build worker-package check-container-cli image docker package publish clean docs-init docs-dev docs-build docs-build-gh docs-preview docs-image docs-run docs-stop
+.PHONY: test build worker-package check-container-cli image docker package publish clean maven-deploy maven-deploy-central docs-init docs-dev docs-build docs-build-gh docs-preview docs-image docs-run docs-stop
 
 ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 MVNW := $(ROOT_DIR)/mvnw
@@ -40,6 +40,14 @@ package:
 
 publish:
 	snz1dpctl make publish
+
+# 发布到公司 Nexus 私仓（distributionManagement 指向 snz1，凭证经 settings.xml id=snz1）
+maven-deploy:
+	"$(MVNW)" -B -ntp clean deploy -DskipTests
+
+# 发布到 Maven Central 公仓（需 gpg 私钥 + settings.xml id=central 凭证 + groupId 域名验证）
+maven-deploy-central:
+	"$(MVNW)" -B -ntp clean deploy -P central-release -DskipTests
 
 clean:
 	"$(MVNW)" clean

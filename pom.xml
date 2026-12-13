@@ -11,6 +11,42 @@
 
     <name>TaiyiFlow Java SDK - Parent</name>
     <description>Java SDK for TaiyiFlow Agent Platform - Multi-session parallel execution with Hook-driven extensibility</description>
+    <url>https://github.com/snz1dp/taiyiflow-javasdk</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+        </license>
+    </licenses>
+
+    <scm>
+        <url>https://github.com/snz1dp/taiyiflow-javasdk</url>
+        <connection>scm:git:https://github.com/snz1dp/taiyiflow-javasdk.git</connection>
+        <developerConnection>scm:git:git@github.com:snz1dp/taiyiflow-javasdk.git</developerConnection>
+    </scm>
+
+    <developers>
+        <developer>
+            <id>snz1dp</id>
+            <name>snz1dp</name>
+            <organization>snz1.cn</organization>
+        </developer>
+    </developers>
+
+    <!-- 发布仓库：id 必须与 ~/.m2/settings.xml 中 <server> 的 id 一致，否则 Maven 不带凭证导致 401。
+         本机 settings.xml 仅有 id=snz1 的凭证（neeker），故 releases/snapshots 均复用该 id。
+         凭证经 settings-security.xml 的 master 密码加密存储，绝不写入本文件。 -->
+    <distributionManagement>
+        <repository>
+            <id>snz1</id>
+            <url>https://snz1.cn/nexus/repository/maven-releases/</url>
+        </repository>
+        <snapshotRepository>
+            <id>snz1</id>
+            <url>https://snz1.cn/nexus/repository/maven-snapshots/</url>
+        </snapshotRepository>
+    </distributionManagement>
 
     <modules>
         <module>taiyiflow-sdk-core</module>
@@ -103,4 +139,81 @@
             </plugins>
         </pluginManagement>
     </build>
+
+    <profiles>
+        <!-- Maven Central 发布 profile（默认不激活，显式用 -P central-release 启用）。
+             前置条件（外部，缺一不可）：
+               1. 本机已安装 gpg 且存在可签名的私钥（gpg 列出 secret keys 可见）；
+               2. ~/.m2/settings.xml 配置 id 为 central 的 server，凭证为 Sonatype 账号；
+               3. groupId io.taiyiflow 已在 central.sonatype.com 完成域名或组织验证。
+             发布命令：./mvnw clean deploy -P central-release -DskipTests
+             注意：本 profile 不改变 distributionManagement（仍指向公司私仓）；
+             推送 Central 由 central-publishing-maven-plugin 接管。 -->
+        <profile>
+            <id>central-release</id>
+            <build>
+                <plugins>
+                    <!-- 源码 jar：Central 强制要求 -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-source-plugin</artifactId>
+                        <version>3.3.1</version>
+                        <executions>
+                            <execution>
+                                <id>attach-sources</id>
+                                <goals>
+                                    <goal>jar-no-fork</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- Javadoc jar：Central 强制要求 -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <version>3.6.3</version>
+                        <configuration>
+                            <doclint>none</doclint>
+                            <additionalOptions>-Xdoclint:none</additionalOptions>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <id>attach-javadocs</id>
+                                <goals>
+                                    <goal>jar</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- GPG 签名：Central 强制要求（需本机 gpg 私钥） -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.4</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- Central Portal 上传（OSSRH 的 modern 替代） -->
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.6.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <autoPublish>true</autoPublish>
+                            <waitUntil>validated</waitUntil>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

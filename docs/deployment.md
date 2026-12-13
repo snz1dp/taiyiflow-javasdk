@@ -627,3 +627,56 @@ SDK 不监听 HTTP 端口，把存活或就绪探针配置成访问容器端口�
 - 重启后，平台上的任务状态是 `pending` 才会被自动执行。状态为 `dispatched`、`acknowledged` 或 `running` 的任务不会被重新执行，这是为了防止重复产生副作用。此时需要人工核对平台的任务记录。
 - 日志出现 `Worker rejected` 或 `Failed to submit`，说明任务派发到达时数字人没有接收，例如尚未就绪、已暂停或已停止。
 - 任务缺少 `flow_id` 且没有配置 `request.default-flow-id`，任务会直接失败。
+
+## Maven 发布
+
+SDK 以 `io.taiyiflow` groupId 发布，支持两个目标仓库：公司 Nexus 私仓与 Maven Central 公仓。
+
+### 发布到公司私仓（默认）
+
+父 pom 的 `distributionManagement` 指向公司 Nexus：
+
+- releases：`https://snz1.cn/nexus/repository/maven-releases/`
+- snapshots：`https://snz1.cn/nexus/repository/maven-snapshots/`
+
+**关键约束：server id 必须与 `~/.m2/settings.xml` 中 `<server>` 的 id 一致。** 本机 settings.xml 仅有 id 为 `snz1` 的凭证（用户名 neeker，密码经 `settings-security.xml` 的 master 加密存储），因此父 pom 的 releases 与 snapshots 仓库 id 均复用 `snz1`。若 id 不匹配，Maven 不会携带凭证，deploy 会返回 401 Unauthorized。凭证绝不写入 pom 或版本库。
+
+发布命令（跳过测试）：
+
+```bash
+./mvnw clean deploy -DskipTests
+# 或
+make maven-deploy
+```
+
+验证发布结果（从私仓拉取任一模块）：
+
+```bash
+./mvnw dependency:get \
+  -Dartifact=io.taiyiflow:taiyiflow-sdk-core:1.0.0-SNAPSHOT \
+  -DremoteRepositories=snz1::::https://snz1.cn/nexus/repository/maven-snapshots/ \
+  -Dtransitive=false
+```
+
+### 发布到 Maven Central 公仓
+
+Central 发布通过 `central-release` profile 提供，**默认不激活**，不影响日常 `package`、`test` 与私仓 deploy。启用前必须满足以下外部前置条件：
+
+1. 本机已安装 `gpg` 且存在可签名私钥（Central 强制要求构件签名）。
+2. `~/.m2/settings.xml` 配置 id 为 `central` 的 server，凭证为 Sonatype（central.sonatype.com）账号。
+3. groupId `io.taiyiflow` 已在 central.sonatype.com 完成域名或组织验证。
+
+满足后执行：
+
+```bash
+./mvnw clean deploy -P central-release -DskipTests
+# 或
+make maven-deploy-central
+```
+
+该 profile 会附加 `maven-source-plugin`（源码 jar）、`maven-javadoc-plugin`（文档 jar，doclint 关闭）、`maven-gpg-plugin`（verify 阶段签名）与 `central-publishing-maven-plugin`（Central Portal 上传，autoPublish）。它不改变 `distributionManagement`，推送 Central 由 central-publishing 插件接管。
+
+### 版本号约定
+
+- 当前版本 `1.0.0-SNAPSHOT`，发布快照走 snapshots 仓库。
+- 发正式版需将父 pom 及所有子模块 version 改为 `1.0.0`（去掉 `-SNAPSHOT`），deploy 自动路由到 releases 仓库；Central 发布同样要求非 SNAPSHOT 版本。
