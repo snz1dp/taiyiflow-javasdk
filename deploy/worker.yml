@@ -1,123 +1,170 @@
-base-url: http://taiyiflow-platform:8080
-# Service-channel base URL for external tool-result backfill (gateway jwt /taiyi/backend/api).
-# Optional: unset derives from base-url (trailing /taiyi/composer → /taiyi/backend);
-# non-gateway base URLs are reused unchanged. Set explicitly for custom gateway prefixes.
-# service-base-url: http://gateway/taiyi/backend
+# ============================================================================
+# DigitalWorker 部署配置模板
+#
+# 环境变量占位符约定：${ENV_VAR} 或 ${ENV_VAR:默认值}。
+#   - 默认值保证零环境变量时本文件可直接加载（见 DeployWorkerYamlTest）。
+#   - 占位符仅展开字符串标量；数值/布尔/枚举/Duration 字段注入后由 Jackson 强制转换。
+#   - 未定义且无默认值的变量会导致启动失败（仅报告变量名，不泄漏值）。
+#
+# 以下字段【刻意不 ENV 化】，原因见各字段注释：
+#   - *-secret：凭证 secret 间接引用（D1=A），占位符会把凭证值写进配置。
+#   - 安全白名单（shell 命令/主机/CIDR/权限规则）：保持配置面显式声明，防环境注入绕过。
+#   - extensions.*：代码装配类全限定名，编译期绑定，非部署变量。
+# ============================================================================
+
+# 平台访问地址（REST + 协同 WebSocket）。支持环境变量注入，同一份文件可跨环境复用；
+# 默认值保持集群内服务名不变。
+base-url: ${TAIYIFLOW_BASE_URL:http://taiyiflow-platform:8080}
+# 服务通道基址，用于外部工具结果回填（网关 jwt /taiyi/backend/api）。
+# 可选：未设置时由 base-url 推导（尾部 /taiyi/composer → /taiyi/backend）；
+# 非网关基址原样复用。自定义网关前缀时需显式设置。
+# service-base-url: ${TAIYIFLOW_SERVICE_BASE_URL:http://gateway/taiyi/backend}
 auth:
-  type: API_KEY
+  # 认证形态：API_KEY | JWT | PERSISTENT_TOKEN。支持环境变量注入，默认 API_KEY。
+  type: ${TAIYIFLOW_AUTH_TYPE:API_KEY}
+  # 持有凭证的环境变量名（secret 间接引用，D1=A）。
+  # 值在启动时经 System.getenv 读取，绝不写入本文件。
+  # 【不 ENV 化】此处必须是字面环境变量名，不能用 ${...} 占位符（会泄漏凭证值）。
   token-secret: TAIYIFLOW_API_KEY
-  # Optional tyac- principal credential overlay (PN-B): gateway credential stays in
-  # Authorization Bearer; the tyac- credential travels in X-Taiyi-Principal-Credential.
-  # Secret indirection only — inline credential values are rejected (D1=A).
+  # 可选 tyac- 主体凭证叠加层（PN-B）：网关凭证仍走 Authorization Bearer；
+  # tyac- 凭证经 X-Taiyi-Principal-Credential 独立头传输。
+  # 【不 ENV 化】同上，仅支持 secret 间接引用——内联凭证值会被拒绝（D1=A）。
   # principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL
+  # 可选：持久令牌形态下的设备标识。支持环境变量注入。
+  # device-id: ${TAIYIFLOW_DEVICE_ID:backend-device-1}
 identity:
-  worker-id: backend-worker-1
-  display-name: Backend Digital Worker
-  role: COLLABORATION_WORKER
-  # N-3: handshake device-name self-report (host name, backend truncates to 64 chars).
-  # Defaults to the host name when unset; set explicitly for custom terminal labels.
-  # device-name: backend-worker-1
-  # Declare only abilities implemented by the configured task handler or extensions.
+  worker-id: ${TAIYIFLOW_WORKER_ID:backend-worker-1}
+  # 展示名称。支持环境变量注入。
+  display-name: ${TAIYIFLOW_DISPLAY_NAME:Backend Digital Worker}
+  # 角色：COLLABORATION_WORKER 等。支持环境变量注入。
+  role: ${TAIYIFLOW_ROLE:COLLABORATION_WORKER}
+  # N-3：握手 device-name 自报（主机名，后端截断到 64 字符）。
+  # 未设置时默认使用主机名；需要自定义终端标签时显式设置。
+  # device-name: ${TAIYIFLOW_DEVICE_NAME:backend-worker-1}
+  # 仅声明已由配置的任务处理器或扩展实现的能力。
+  # 【不 ENV 化】列表结构，按实际实现显式声明。
   abilities: []
-  # Optional explicit session-ownership principal; default follows the auth form
-  # (tyac-/service-account: connection.ready principal_id; persistentToken: none).
-  # principal-id: <principal-uuid>
-workspace: /var/lib/taiyiflow/worker
-state-dir: /var/lib/taiyiflow/runtime-state
+  # 可选：显式指定会话归属主体；默认跟随认证形态
+  # （tyac-/service-account：connection.ready principal_id；persistentToken：无）。
+  # principal-id: ${TAIYIFLOW_PRINCIPAL_ID:}
+workspace: ${TAIYIFLOW_WORKSPACE:/var/lib/taiyiflow/worker}
+state-dir: ${TAIYIFLOW_STATE_DIR:/var/lib/taiyiflow/runtime-state}
+# Outbox 容量与重试上限。均支持环境变量注入。
 outbox:
-  max-entries: 1000
-  max-entry-bytes: 1048576
-  max-total-bytes: 16777216
-  max-retries: 32
-recovery-policy: AUTO
-permission-policy: CONFIRM
-# Fine-grained permission settings; configuration-only (skill content/model arguments cannot alter them).
+  max-entries: ${TAIYIFLOW_OUTBOX_MAX_ENTRIES:1000}
+  max-entry-bytes: ${TAIYIFLOW_OUTBOX_MAX_ENTRY_BYTES:1048576}
+  max-total-bytes: ${TAIYIFLOW_OUTBOX_MAX_TOTAL_BYTES:16777216}
+  max-retries: ${TAIYIFLOW_OUTBOX_MAX_RETRIES:32}
+# 恢复策略：AUTO | MANUAL。支持环境变量注入。
+recovery-policy: ${TAIYIFLOW_RECOVERY_POLICY:AUTO}
+# 权限总策略：CONFIRM | AUTO 等。支持环境变量注入。
+permission-policy: ${TAIYIFLOW_PERMISSION_POLICY:CONFIRM}
+# 细粒度权限设置；仅配置面（技能内容/模型参数无法篡改）。
 permission:
-  # Rules match by tool-name and/or shell command prefix; priority deny > ask > allow.
-  # Unknown actions fall back to ask; entries without selectors are dropped.
+  # 规则按工具名和/或 shell 命令前缀匹配；优先级 deny > ask > allow。
+  # 未知动作回退为 ask；无选择器的条目会被丢弃。
+  # 【不 ENV 化】安全白名单，保持配置面显式声明，防环境注入绕过。
   rules: []
   #   - action: deny
   #     command-prefix: rm
   #   - action: ask
   #     tool-name: schedule_delete
-  write-confirmation: confirm   # confirm | direct (file_edit / write_file)
-  # Per-category policy overrides: shell | file | browser | skill | schedule.
+  # 写确认：confirm | direct（file_edit / write_file）。支持环境变量注入。
+  write-confirmation: ${TAIYIFLOW_WRITE_CONFIRMATION:confirm}
+  # 按类别的策略覆盖：shell | file | browser | skill | schedule。
+  # 【不 ENV 化】Map 结构，按类别显式声明。
   categories: {}
   #   shell: auto
   #   file: readonly
 approval:
-  channel: PLATFORM
+  # 审批通道：PLATFORM 等。支持环境变量注入。
+  channel: ${TAIYIFLOW_APPROVAL_CHANNEL:PLATFORM}
 execution:
-  concurrency: 3
-  connect-timeout: PT15S
-  drain-timeout: PT30S
-  request-timeout: PT30S
-  stream-idle-timeout: PT1200S   # 0 disables idle checks
-  # tool-execution-timeout: PT40M  # optional; raised to max registered tool time + 60s (floor 31min)
-  # max-session-concurrency: 3  # optional; default follows server /config client_max_session_concurrency (0 blocks new chats)
-# First-frame request defaults; explicit per-request values always win.
+  # 并发任务数。支持环境变量注入。
+  concurrency: ${TAIYIFLOW_EXECUTION_CONCURRENCY:3}
+  connect-timeout: ${TAIYIFLOW_CONNECT_TIMEOUT:PT15S}
+  drain-timeout: ${TAIYIFLOW_DRAIN_TIMEOUT:PT30S}
+  request-timeout: ${TAIYIFLOW_REQUEST_TIMEOUT:PT30S}
+  stream-idle-timeout: ${TAIYIFLOW_STREAM_IDLE_TIMEOUT:PT1200S}   # 0 关闭空闲检查
+  # tool-execution-timeout: ${TAIYIFLOW_TOOL_EXECUTION_TIMEOUT:PT40M}  # 可选；提升至已注册工具最大时长 + 60s（下限 31 分钟）
+  # max-session-concurrency: ${TAIYIFLOW_MAX_SESSION_CONCURRENCY:3}  # 可选；默认跟随服务端 /config client_max_session_concurrency（0 阻止新会话）
+# 首帧请求缺省值；每请求的显式值始终优先。
 request:
-  input-type: chat
-  output-type: chat
-  fallback-session-concurrency: 3  # /config failure fallback; SDK default -1 unlimited, production recommendation 3
-  # client-type: device  # first-frame client_type; the backend merges built-in skills by this value
-  # model: qwen-max
-  # reasoning: true
-  # internet-search: true
-  # knowledge-scopes: []   # knowledge base scope ids (list)
-  # knowledge-docs: []     # knowledge document ids (list)
-  auto-loop-enabled: false
-  # auto-loop-max-rounds: 6
-  image-generation: AUTO  # AUTO | "ON" | "OFF" (quote ON/OFF: YAML 1.1 treats them as booleans)
-  # group-id: <session-group-uuid>
+  input-type: ${TAIYIFLOW_INPUT_TYPE:chat}
+  output-type: ${TAIYIFLOW_OUTPUT_TYPE:chat}
+  # /config 失败回退；SDK 默认 -1 不限制，生产建议 3。支持环境变量注入。
+  fallback-session-concurrency: ${TAIYIFLOW_FALLBACK_SESSION_CONCURRENCY:3}
+  # client-type: ${TAIYIFLOW_CLIENT_TYPE:device}  # 首帧 client_type；后端按该值合并内置技能
+  # model: ${TAIYIFLOW_MODEL:qwen-max}
+  # reasoning: ${TAIYIFLOW_REASONING:false}
+  # internet-search: ${TAIYIFLOW_INTERNET_SEARCH:false}
+  # 【不 ENV 化】列表结构，按业务显式声明。
+  # knowledge-scopes: []   # 知识库范围 id（列表）
+  # knowledge-docs: []     # 知识文档 id（列表）
+  auto-loop-enabled: ${TAIYIFLOW_AUTO_LOOP_ENABLED:false}
+  # auto-loop-max-rounds: ${TAIYIFLOW_AUTO_LOOP_MAX_ROUNDS:6}
+  # AUTO | "ON" | "OFF"（ON/OFF 需加引号：YAML 1.1 会将其视为布尔值）。支持环境变量注入。
+  image-generation: ${TAIYIFLOW_IMAGE_GENERATION:AUTO}
+  # group-id: ${TAIYIFLOW_GROUP_ID:}
+  # 【不 ENV 化】列表结构，按业务显式声明。
   relation-sessions: []
-  # agent-app-id: <app-id>
-  # agent-app-owner-id: <owner-uuid>
-  # client-context-dir: <context-label>
-  # long-term-memory-enabled: true
-  # cross-session-memory-enabled: false
-  # Opt-in client_instructions supply from explicit directories only (no home scan).
+  # agent-app-id: ${TAIYIFLOW_AGENT_APP_ID:}
+  # agent-app-owner-id: ${TAIYIFLOW_AGENT_APP_OWNER_ID:}
+  # client-context-dir: ${TAIYIFLOW_CLIENT_CONTEXT_DIR:}
+  # long-term-memory-enabled: ${TAIYIFLOW_LONG_TERM_MEMORY:false}
+  # cross-session-memory-enabled: ${TAIYIFLOW_CROSS_SESSION_MEMORY:false}
+  # 仅从显式目录提供 client_instructions（不做主目录扫描）。
+  # 【不 ENV 化】列表结构，按目录显式声明。
   instruction-directories: []
 tools:
-  builtin-tools: false
+  # 内置工具开关。支持环境变量注入。
+  builtin-tools: ${TAIYIFLOW_BUILTIN_TOOLS:false}
+  # 【不 ENV 化】安全白名单（命令前缀），保持配置面显式声明，防环境注入绕过。
   allowed-shell-commands: []
   # shell:
-  #   command-timeout: PT30S  # built-in shell command timeout (plugin default 30s)
+  #   command-timeout: ${TAIYIFLOW_SHELL_COMMAND_TIMEOUT:PT30S}  # 内置 shell 命令超时（插件默认 30s）
   # subtask:
-  #   timeout: PT1H           # per-subtask completion timeout
-  #   max-parallelism: 4      # local ceiling; server max_parallelism_subtask only tightens it (0 disables run_subtask)
-  #   max-tasks: 16           # local batch ceiling
-  media: false
+  #   timeout: ${TAIYIFLOW_SUBTASK_TIMEOUT:PT1H}           # 单个子任务完成超时
+  #   max-parallelism: ${TAIYIFLOW_SUBTASK_MAX_PARALLELISM:4}  # 本地上限；服务端 max_parallelism_subtask 只会收紧（0 禁用 run_subtask）
+  #   max-tasks: ${TAIYIFLOW_SUBTASK_MAX_TASKS:16}         # 本地批次上限
+  # 媒体理解开关。支持环境变量注入。
+  media: ${TAIYIFLOW_MEDIA:false}
   skills:
-    enabled: false
-    platform-enabled: false
-    # workspace-dir defaults to <workspace>/.snz1dp/skills.
-    # user-dir: /var/lib/taiyiflow/user-skills
-    # compat-dir: /var/lib/taiyiflow/compat-skills
+    enabled: ${TAIYIFLOW_SKILLS_ENABLED:false}
+    platform-enabled: ${TAIYIFLOW_SKILLS_PLATFORM_ENABLED:false}
+    # workspace-dir 默认为 <workspace>/.snz1dp/skills。
+    # user-dir: ${TAIYIFLOW_SKILLS_USER_DIR:/var/lib/taiyiflow/user-skills}
+    # compat-dir: ${TAIYIFLOW_SKILLS_COMPAT_DIR:/var/lib/taiyiflow/compat-skills}
+    # 【不 ENV 化】列表结构，按技能名显式声明。
     default-names: []
     bundled-resources: []
-    tolerate-platform-failure: true
-    sync-mode: DISABLED
+    tolerate-platform-failure: ${TAIYIFLOW_SKILLS_TOLERATE_PLATFORM_FAILURE:true}
+    sync-mode: ${TAIYIFLOW_SKILLS_SYNC_MODE:DISABLED}
   browser:
-    mode: DISABLED
-    # Browser tool approval mode, independent of the global policy:
-    # ask | follow_a_plan | skip_all_permission_checks (unknown values fall back to ask)
-    permission-mode: ask
-    # HEADLESS and REMOTE_CDP are mutually exclusive alternatives.
+    # 浏览器模式：DISABLED | HEADLESS | REMOTE_CDP。支持环境变量注入。
+    mode: ${TAIYIFLOW_BROWSER_MODE:DISABLED}
+    # 浏览器工具审批模式，独立于全局策略：
+    # ask | follow_a_plan | skip_all_permission_checks（未知值回退为 ask）。支持环境变量注入。
+    permission-mode: ${TAIYIFLOW_BROWSER_PERMISSION_MODE:ask}
+    # HEADLESS 与 REMOTE_CDP 互斥，二选一。
     # mode: HEADLESS
-    # executable-path: /opt/pw-browsers/chromium-1148/chrome-linux/chrome
+    # executable-path: ${TAIYIFLOW_BROWSER_EXECUTABLE_PATH:/opt/pw-browsers/chromium-1148/chrome-linux/chrome}
+    # 【不 ENV 化】列表结构，按参数显式声明。
     launch-arguments: []
-    action-timeout: PT15S
-    max-pages-per-session: 10
-    max-read-text-characters: 30000
-    max-console-messages: 200
-    max-screenshot-bytes: 1048576
-    execute-js-enabled: false
+    action-timeout: ${TAIYIFLOW_BROWSER_ACTION_TIMEOUT:PT15S}
+    max-pages-per-session: ${TAIYIFLOW_BROWSER_MAX_PAGES:10}
+    max-read-text-characters: ${TAIYIFLOW_BROWSER_MAX_READ_TEXT:30000}
+    max-console-messages: ${TAIYIFLOW_BROWSER_MAX_CONSOLE:200}
+    max-screenshot-bytes: ${TAIYIFLOW_BROWSER_MAX_SCREENSHOT_BYTES:1048576}
+    execute-js-enabled: ${TAIYIFLOW_BROWSER_EXECUTE_JS:false}
+    # 【不 ENV 化】安全白名单（主机/CIDR），保持配置面显式声明，防环境注入绕过。
     allowed-hosts: []
     allowed-cidrs: []
     # mode: REMOTE_CDP
+    # 【不 ENV 化】CDP 端点/授权凭证为 secret 间接引用，不能用占位符。
     # remote-endpoint-secret: TAIYIFLOW_CDP_ENDPOINT
     # remote-authorization-secret: TAIYIFLOW_CDP_AUTHORIZATION
+# 【不 ENV 化】以下为代码装配类全限定名，编译期绑定，非部署环境变量。
 extensions:
   identity-validator: your.platform.PlatformWorkerIdentityValidator
   # task-handler: your.platform.BusinessTaskHandler
@@ -125,20 +172,20 @@ extensions:
   # approval-audit: your.platform.PlatformApprovalAudit
   # hooks: [your.platform.MetricsWorkerHook]
 
-# Persistent-token authentication uses an encrypted store outside workspace:
+# 持久令牌认证使用工作区之外的加密凭证存储：
 # auth:
 #   type: PERSISTENT_TOKEN
 #   token-secret: TAIYIFLOW_PERSISTENT_TOKEN
-#   device-id: backend-device-1
-#   credential-file: /var/lib/taiyiflow-credentials/credentials.json
-#   key-file: /var/lib/taiyiflow-credentials/encryption.key
-# Gateway deployments: /xeai SSO routes live at the gateway root, not under
-# /taiyi/composer — point the exchange (and 401 refreshes) at the gateway origin:
-# auth-base-url: http://gateway
+#   device-id: ${TAIYIFLOW_DEVICE_ID:backend-device-1}
+#   credential-file: ${TAIYIFLOW_CREDENTIAL_FILE:/var/lib/taiyiflow-credentials/credentials.json}
+#   key-file: ${TAIYIFLOW_KEY_FILE:/var/lib/taiyiflow-credentials/encryption.key}
+# 网关部署：/xeai SSO 路由挂在网关根路径，不在 /taiyi/composer 之下——
+# 需把令牌换发（及 401 刷新）指向网关源站：
+# auth-base-url: ${TAIYIFLOW_AUTH_BASE_URL:http://gateway}
 #
-# Gateway login surfaces whose path does not contain /login must be declared, or a
-# credential-rejection redirect escapes as a raw 3xx and the persistentToken exchange
-# never triggers. Declaring patterns REPLACES the built-in default (/login):
+# 路径不含 /login 的网关登录面必须显式声明，否则凭证拒绝重定向会以
+# 裸 3xx 逃逸，persistentToken 换发永远不会触发。声明的模式会
+# 替换内置默认值（/login）：
 # login-path-patterns:
 #   - /sso/auth
 #   - /portal/signin

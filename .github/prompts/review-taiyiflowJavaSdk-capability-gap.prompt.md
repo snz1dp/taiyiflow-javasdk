@@ -340,6 +340,6 @@ Electron 证据：`AccessPolicySelector.vue:100-143`、`SystemSettingDialog.vue:
 
 ### 11.4 闭环去向
 
-差异清单（行动 #1–#21）已落入 `plan-taiyiflowJavaSdk-capability-alignment.prompt.md` **Phase AH–AL**（2026-11-21 新增，**同日 SDK 侧完成，真实验收待执行**；#10 真实环境验收为用户职责持续项）；roadmap §十 引用已同步。实施落点：#1/#2/#4/#11/#14→AH，#3/#13/#15/#16→AI，#18/#19→AJ，#5/#6/#8/#17→AK，#7/#9/#12/#20/#21→AL（output_language 经核实服务端无消费点不设字段；knowledge retry/parse-record 维持备选不封装；release.push 收而不报已文档化）。真实环境验收 1–9 项仍为发布前待办，不因本轮闭环而豁免。
+差异清单（行动 #1–#21）已落入 `plan-taiyiflowJavaSdk-capability-alignment.prompt.md` **Phase AH–AL**（2026-11-21 新增，同日 SDK 侧完成，**真实验收已于 2026-12-01 全部收口（R5 批次 3–5）**；#10 真实环境验收为用户职责持续项）；roadmap §十 引用已同步。实施落点：#1/#2/#4/#11/#14→AH，#3/#13/#15/#16→AI，#18/#19→AJ，#5/#6/#8/#17→AK，#7/#9/#12/#20/#21→AL（output_language 经核实服务端无消费点不设字段；knowledge retry/parse-record 维持备选不封装；release.push 收而不报已文档化）。真实环境验收 1–9 项已于 2026-11-29 经 R4 收口。
 
 > 审查局限：本报告基于静态代码比对与既有单测声称，未运行真实平台/浏览器联调；Electron 渲染进程拦截工具（schedule/session/todo/ask_user/run_subtask 的实际 UI 实现）以主进程占位定义与 store 链路为准。后端 `extra="allow"` 意味着字段缺失不会报错，所有 §2 缺口的实际业务影响需在真实 Flow 上验证。

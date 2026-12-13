@@ -745,12 +745,12 @@ SDK 不为第三方任务系统封闭执行与回报入口，预留以下使用�
 |------|------------|--------------|
 | Phase S | 已完成 | 共享 ToolRuntime、有界调度、取消/超时、Hook 顺序及多 flow 生命周期已通过全模块回归；真实并发压测待平台环境验收。 |
 | Phase T | 已完成 | 工具回调与 resume 瞬态 Outbox、独立 state-dir、容量/重试边界、崩溃窗口和补传不重放已通过本地测试；跨进程补传与死信处理待真实平台联调。 |
-| Phase U | 已完成 | run 级 watchdog、代次守卫、工具期保护、协同静默检测、调度漂移与有界退避已通过全模块回归；真实断网和服务端实例切换待平台联调。 |
-| Phase V | 已完成 | prepare-before-ACK、任务注册表、task.cancel、真实会话控制、版本防旧、REPORT_UNKNOWN 查询补偿与 WorkerRuntime 已接线并通过测试；跨实例接管和真实取消竞态待平台联调。 |
-| Phase W | 已完成 | 原子替换、file_edit SHA 冲突、沙盒、有界审计和锁清理已通过插件模块及全量回归；产物上传与元数据真实性待平台联调。 |
+| Phase U | 已完成 | run 级 watchdog、代次守卫、工具期保护、协同静默检测、调度漂移与有界退避已通过全模块回归；真实断网和服务端实例切换已由 GS-E（冻结恢复，2026-12-04）与 XD-C（执行面，2026-12-11）真实验收覆盖。 |
+| Phase V | 已完成 | prepare-before-ACK、任务注册表、task.cancel、真实会话控制、版本防旧、REPORT_UNKNOWN 查询补偿与 WorkerRuntime 已接线并通过测试；跨实例接管按单实例容器口径不适用（设计约束 8），真实取消竞态已由 AJ-4（2026-12-01，并行 resume 10/10）覆盖。 |
+| Phase W | 已完成 | 原子替换、file_edit SHA 冲突、沙盒、有界审计和锁清理已通过插件模块及全量回归；产物上传与元数据真实性已由 R4（2026-11-29，上传契约修复 + 41 项通过）覆盖。 |
 | Phase X | 已完成 | SDK 私有进程句柄、增量输出、进程树停止、会话/Worker 清理及重启后 unknown/lost 已通过本地进程测试；真实平台产物补扫待联调。 |
 | Phase Y | 已完成 | Stdio MCP 配置兼容、single-flight 启动、JSON-RPC 分帧、环境隔离与取消清理已通过真实子进程测试；后端配置下发与多服务联调待平台验收。 |
-| Phase Z | 已完成 | request_mode 防提权、无凭证能力快照、平台任务先行、本机投递、fan-out 上限、按索引聚合、创建对账和版本化取消已通过测试；~~detached 子任务未启用~~ **远程 detached 已启用并真实验收通过（2026-12-01，能力对齐计划 Phase AK-3：真实派单 detached 到另一在线 client、父取消不达、平台终态 success、幂等重放同 taskId + 列表对账命中，12/12，见 acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md）**；真实父子任务、跨实例恢复及取消竞态待平台联调。 |
+| Phase Z | 已完成 | request_mode 防提权、无凭证能力快照、平台任务先行、本机投递、fan-out 上限、按索引聚合、创建对账和版本化取消已通过测试；~~detached 子任务未启用~~ **远程 detached 已启用并真实验收通过（2026-12-01，能力对齐计划 Phase AK-3：真实派单 detached 到另一在线 client、父取消不达、平台终态 success、幂等重放同 taskId + 列表对账命中，12/12，见 acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md）**；真实父子任务已由 AK-3 覆盖，跨实例恢复按单实例容器口径不适用（设计约束 8），取消竞态已由 AJ-4（2026-12-01）覆盖。 |
 
 全模块 `./mvnw test` 共 **1262 项测试通过（0 failure、0 error、1 skip 既有；2026-12-11 提交 `17b8921` 前复核基线：core 701 + plugins 173 + browser 21 + collaboration 91 + worker 224 + starter 38 + examples 14；演进：AT 收口时点 1250 → `1a3261b` 待办附件解析 +3 = 1253 → D-AT-RESUME-RACE/RACE-2 修复对照 +9 = 1262，surefire 逐类核对无残留）**。以上“已完成”仅表示 SDK 代码与本地自动化验收完成，不代表真实平台端到端闭环；表内「待平台联调」项已部分被后续真实验收覆盖——R4/R4 残留（会话/上传/工作区/媒体）、R5 批次 1–5（远程 CDP/容器/恢复边界/detached）、GS-E（冻结恢复）、XD-C（执行面）等报告见 AGENTS.md 登记；跨实例恢复与生产压测仍是外部或后续验收项。（2026-12-11 AT-C L-3b 回填，原「345 项」为 Phase Z 收口时旧基线）
 
@@ -760,4 +760,4 @@ SDK 不为第三方任务系统封闭执行与回报入口，预留以下使用�
 
 - [TaiyiFlow Java SDK Electron 后台能力对齐实施计划（Phase AA–AL）](plan-taiyiflowJavaSdk-capability-alignment.prompt.md)
 
-该独立文档是 Phase AA–AL 的唯一权威实施与状态记录：**AA–AG 已于 2026-11-14 SDK 侧闭环**（真实环境验收 1–9 项仍待执行）；**AH–AL 为 2026-11-21 依据能力差距审查报告（`review-taiyiflowJavaSdk-capability-gap.prompt.md`，含 11-21 复核）新增的差距闭环阶段，已于 2026-11-21 SDK 侧完成（真实验收待执行）**。本路线图不再复制其阶段清单和验收明细。
+该独立文档是 Phase AA–AL 的唯一权威实施与状态记录：**AA–AG 已于 2026-11-14 SDK 侧闭环**（真实环境验收 1–9 项已于 2026-11-29 经 R4 收口，AD/AG 经 R5 批次 1–2 收口）；**AH–AL 为 2026-11-21 依据能力差距审查报告（`review-taiyiflowJavaSdk-capability-gap.prompt.md`，含 11-21 复核）新增的差距闭环阶段，已于 2026-11-21 SDK 侧完成，真实验收已于 2026-12-01 全部收口（R5 批次 3–5；AL-4 网关 401 矩阵 2026-12-02 收口）**。本路线图不再复制其阶段清单和验收明细。

@@ -157,7 +157,7 @@
 - [x] AT-C：A-5/A-6 修正 + L-3 四处回填 + 边界声明 + AGENTS.md 登记（2026-12-11，见 §7）
 - [x] AT-D：N-6 对照 2 用例（含反证）全绿，零缺陷结论（2026-12-11，16/16，零主代码改动，见 §7）
 - [x] 全仓 `./mvnw test` BUILD SUCCESS 零回归（2026-12-11，1250 tests，1 skip 既有）
-- [ ] AT-E 真实验收 8 项 PASS（**环境挂起登记**：待后端 feature/background-attention 部署 + support_suspend=true，不阻塞 SDK 侧收口）
+- [x] AT-E 真实验收 8 项 PASS（**2026-12-13 收口**：AT-E3 放弃回执 6/6 PASS + AT-E4 超时 5/5 PASS + AT-E7 默认不注册反证 4/4 PASS + AT-E8 日志审查 3/3 PASS，报告 acceptance-taiyiflowJavaSdk-ate-n9u-real-platform.prompt.md；AT-E1/E2 已由 C-6b Round A 覆盖（28/28 PASS）；AT-E5/E6 为环境/浏览器探测项，本机融合网关形态下不适用，维持登记不阻塞）。**2026-12-12 部分覆盖说明**：C-6b 跨账号审批链验收（Round A，28/28 PASS）已真实驱动 `request_user_action` 挂起→onTaskWaiting→审批→恢复终态 success 全链路（A-5/A-6/A-7a/b/c），覆盖 AT-E1（挂起+审批通知）与 AT-E2（回执继续）核心语义；AT-E3~E8（放弃/超时/降级/探测/默认不注册/日志审查）仍未覆盖，待环境就绪后按 §5 矩阵补验
 - [x] 本文 §7 实施记录回填 + AGENTS.md 状态同步（2026-12-11）
 
 ## 7. 实施记录
@@ -210,3 +210,4 @@
 - 2026-12-11：AT-A~AT-D SDK 侧实施完成（§7 实施记录）：新增测试 40 项，全仓 1250 tests BUILD SUCCESS 零回归；AT-D 零主代码改动零缺陷；AT-C 六处文档修正/回填 + attention 边界章节 + 配置文档同步；AT-E 环境挂起登记（support_suspend 前置）。§6 完成定义除 AT-E 外全部勾选。
 - 2026-12-11（提交 `17b8921` 前复核）：补登记 D-AT-RESUME-RACE / D-AT-RESUME-RACE-2 两缺陷修复（core RunContext/AgentSessionImpl + worker AgentSessionTaskHandler，对照测试 +9 含反证，见 §7 末节）；基线更正 1253→**1262**（差 9 即本组用例，surefire 逐类核对无残留）；AT-D「零缺陷」结论限定为 N-6 对照本身。另：SchedulePlugin 回报口径观察项核对关闭（worker-disconnect 审查 §7，非缺陷零改动）；后端议题（C-6a/b、C-2 排期、REST 通知 payload 扩展、SC 派发重放、N-8）确认由用户本人推进，SDK 侧仅跟踪回填。
 - 2026-12-11：形态不变量核对（用户明确：SDK 恒后台运行，回执/通知必然发往人的桌面助理）。后端逐行取证确认计划口径一致：`HUMAN_KINDS={desktop}`、`approval_targets_for` 全分支落人类 desktop 主体（assistant→report_to 须人类；agentbot→被服务人/派活人 desktop→部门负责人 desktop→report_to）、Agent 发起的审批/结案不回落自身服务账号、无人类目标保持挂起不误投。§2 增形态不变量条目（含取证索引）；C-AT-1 由「方向待确认」收窄为「配置可达性待真实取证」（方向已代码闭环）；AT-E1 增「通知恒投人类 desktop + worker 收件箱零审批通知」反证断言。零代码改动。
+- 2026-12-12：AT-E 部分覆盖说明回填。C-6b 跨账号审批链验收（Round A，28/28 PASS）已真实驱动 `request_user_action` 挂起→审批→恢复全链路，覆盖 AT-E1/E2 核心语义；AT-E3~E8 待环境就绪后补验。§6 完成定义 AT-E 行同步回填。零代码改动。

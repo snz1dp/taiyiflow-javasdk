@@ -98,7 +98,7 @@ Java SDK 的 PN 系列（协同主体身份与通知/待办链路对齐）已完
 
 **SDK 侧可启动 PN-D2**：`PrincipalClient` 新增 `createNotice(ClientNoticeCreate)` 方法 + `DigitalWorker` 暴露发送入口 + 单测，按上表口径实施即可，无剩余待决项。
 
-> **SDK 侧实施完成（2026-12-10）**：PN-D2 已落地——`PrincipalClient.NoticeCreate` record（字段与后端 `ClientNoticeCreate` 逐一对照，无 sender 字段）+ `createNotice()` + `DigitalWorker.sendNotice()`（tyac- 形态本地拒绝零 HTTP，与 C-2 同一边界）；本地预检 intent/channel/ttl，可选字段缺省不发送由后端默认；通知无任务生命周期，不登记派发状态、不参与 task_result 对账。单测 PrincipalClientTest +4、DigitalWorkerTodoDispatchTest +1 并扩展 tyac- 反证，全仓 `./mvnw test` BUILD SUCCESS。文档 `docs/digital-worker.md`「todos 派发、通知策略与主体通知（PN-D / PN-D2）」章节与 PN 计划 §4/§6/§10 已同步回填。**C-1 全链路闭环，无遗留待决项**；PN-D2 真实平台验收待排期（可顺带覆盖 R-5 档 b 真实可达性）。
+> **SDK 侧实施完成（2026-12-10）**：PN-D2 已落地——`PrincipalClient.NoticeCreate` record（字段与后端 `ClientNoticeCreate` 逐一对照，无 sender 字段）+ `createNotice()` + `DigitalWorker.sendNotice()`（tyac- 形态本地拒绝零 HTTP，与 C-2 同一边界）；本地预检 intent/channel/ttl，可选字段缺省不发送由后端默认；通知无任务生命周期，不登记派发状态、不参与 task_result 对账。单测 PrincipalClientTest +4、DigitalWorkerTodoDispatchTest +1 并扩展 tyac- 反证，全仓 `./mvnw test` BUILD SUCCESS。文档 `docs/digital-worker.md`「todos 派发、通知策略与主体通知（PN-D / PN-D2）」章节与 PN 计划 §4/§6/§10 已同步回填。**C-1 全链路闭环，无遗留待决项**；~~PN-D2 真实平台验收待排期（可顺带覆盖 R-5 档 b 真实可达性）~~ **PN-D2 真实平台验收已于 2026-12-10 收口（R-8，16/16 PASS × 2 轮，报告 `acceptance-taiyiflowJavaSdk-pnd2-r8-real-platform.prompt.md`）；档 b 口径修正：后端 `ClientNoticeCreate` 无 payload 字段，REST sendNotice 的 task_result 通知 payload={} 不触发档 b，本机网关形态组合下档 b 真实全链路不可达，维持单测覆盖收口**。
 
 ---
 

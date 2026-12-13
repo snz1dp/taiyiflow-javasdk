@@ -117,6 +117,38 @@ java -cp 'taiyiflow-sdk-worker/target/*-all.jar:build/adapters/*' \
 - 命令行参数一旦出现，就不再读取系统属性和环境变量。镜像已经设置了环境变量，所以给容器追加参数会覆盖镜像的默认路径。参数个数不符合前两种形式时，进程会报用法错误并退出。
 - 配置文件中不直接写令牌。`auth.token-secret` 等以 `-secret` 结尾的键填写的是**环境变量名**，进程启动时通过 `System.getenv` 读取该变量的值。配置文件无法覆盖环境变量的内容。
 
+### 配置文件中的环境变量占位符
+
+除了令牌经 `*-secret` 间接注入外，`worker.yml` 的**任意字符串值**都可以用 `${ENV_VAR}` 或 `${ENV_VAR:默认值}` 占位符从环境变量取值。加载配置时，进程会递归遍历所有字符串标量并展开占位符，再绑定到配置对象。这让同一份配置文件可以跨环境复用，部署相关的值（地址、身份、目录）由编排系统按环境注入。
+
+语法与规则：
+
+| 写法 | 行为 |
+|------|------|
+| `${ENV_VAR}` | 取环境变量 `ENV_VAR` 的值；变量未定义时**启动失败** |
+| `${ENV_VAR:默认值}` | 变量已定义取环境变量值，未定义时用冒号后的默认值 |
+| `$${...}` | 转义，输出字面 `${...}`，不做任何查找 |
+
+需要注意：
+
+- **占位符只作用于字符串标量**，不会改变键名、不会作用于注释。展开后的值仍按原类型绑定（路径、枚举、时长等照常解析）。
+- **变量未定义且无默认值时启动失败**，错误信息形如 `Missing required environment variable(s) for worker configuration: <变量名>`。错误只报告**变量名**，绝不输出任何值，避免敏感配置经异常信息泄漏。
+- **默认值可以嵌套占位符**，例如 `${A:${B}}`。
+- 占位符与 `*-secret` 是两套独立机制：`*-secret` 专门给令牌做间接引用（值永远是 `System.getenv` 的结果），占位符则用于其余任意字符串配置。两者可以叠加，但令牌值本身不应写进占位符默认值。
+
+示例（`deploy/worker.yml` 已采用）：
+
+```yaml
+base-url: ${TAIYIFLOW_BASE_URL:http://taiyiflow-platform:8080}
+identity:
+  worker-id: ${TAIYIFLOW_WORKER_ID:backend-worker-1}
+workspace: ${TAIYIFLOW_WORKSPACE:/var/lib/taiyiflow/worker}
+state-dir: ${TAIYIFLOW_STATE_DIR:/var/lib/taiyiflow/runtime-state}
+auth:
+  type: API_KEY
+  token-secret: TAIYIFLOW_API_KEY   # 令牌仍走 *-secret 间接注入，不用占位符
+```
+
 ### 同一配置项在多处出现时谁生效
 
 数字人的配置除了 `worker.yml`，还有环境变量、任务载荷和平台侧的 `/config` 接口。它们的优先关系如下：
@@ -505,6 +537,7 @@ curl -sS -o /dev/null -D - \
 - [ ] `base-url`、`service-base-url`、`auth-base-url` 与部署形态一致。经网关接入并使用持久令牌时，`auth-base-url` 指向网关根地址。
 - [ ] 令牌和凭证没有写在 `worker.yml` 里，配置中只有环境变量名。
 - [ ] 环境变量的名字与 `auth.token-secret` 等配置一致，并且已经通过 Secret 注入。
+- [ ] `worker.yml` 中使用了 `${ENV_VAR}` / `${ENV_VAR:默认值}` 占位符的配置项，对应的环境变量已按环境注入；无默认值的占位符在变量缺失时会导致启动失败，需确认编排系统已提供该变量。
 - [ ] 使用持久令牌时，`auth.credential-file` 和 `auth.key-file` 指向凭证卷内的两个不同文件。
 - [ ] `extensions.identity-validator` 指向真实实现的类，适配器 JAR 已在类路径上。
 - [ ] `identity.abilities` 只声明已经实现的能力。

@@ -1,7 +1,7 @@
 # Plan: 定时任务取消能力（cancel_request_id，SC 系列）
 
 - 日期：2026-12-08
-- 状态：**立项（方案已定案，待实施）**。本文是定时任务取消能力的唯一权威实施计划，后续进展只更新本文
+- 状态：**全部收口（SC-A~SC-E 已实施并通过真实验收，2026-12-08）**。本文是定时任务取消能力的唯一权威实施计划，后续进展只更新本文
 - 上游关联：S 系列（schedule 安全对齐，`review-taiyiflowJavaSdk-schedule-security-gap.prompt.md`）遗留项「cancel_request_id 随『schedule 取消能力』整体立项」；D-AI4-CANCEL（协同任务取消终态走 WS）已收口，本计划复用其全部机制
 - 影响模块：后端 `taiyiflow-dev`（主）、`taiyiflow-sdk-collaboration`、`taiyiflow-sdk-worker`；core/plugins/browser/starter 预期零改动
 - 取证基线：后端 `feature/agent-loop-graceful-shutdown` 分支（2026-12-08 读取），SDK 工作区当前 HEAD

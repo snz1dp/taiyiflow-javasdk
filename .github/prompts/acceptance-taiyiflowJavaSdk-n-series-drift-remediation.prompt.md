@@ -3,7 +3,7 @@
 - **报告性质**：验收汇总报告。整合 R-8 收口后跨仓漂移差距审查（`review-taiyiflowJavaSdk-post-r8-drift-gap.prompt.md`）登记的 N-1~N-11 共 11 项差距的整改与验收结果，作为 N 系列收口的唯一权威汇总。
 - **被验对象**：Java SDK 工作树（基线提交 `9d1d20c` + N 系列整改提交），对照后端 `../taiyiflow-dev` 与 Electron `../taiyiflow-electron` 同期提交。
 - **环境**：本机融合网关 `http://localhost/taiyi/composer`（业务通道）+ `http://localhost`（auth-base，D-AUTH-BASE 口径）；直连形态 `http://localhost:7860`（tyac- 凭证）；默认 Flow `cc0d4d2f-bb23-49e0-9166-e9c9700ec361`。
-- **结论**：**N-1~N-11 共 11 项全部收口**——9 项已实施并真实/单测验收（N-1/N-2/N-3/N-4/N-6/N-9/N-10/N-11 + N-5 零改动定案），1 项为外部确认登记（N-7 C-6a 已关闭 C-6b 待验收），1 项为 Electron 侧欠账已随上游关闭（N-8）。**SDK 主代码零缺陷，全仓回归 BUILD SUCCESS。**
+- **结论**：**N-1~N-11 共 11 项全部收口**——9 项已实施并真实/单测验收（N-1/N-2/N-3/N-4/N-6/N-9/N-10/N-11 + N-5 零改动定案），1 项为外部确认登记（N-7 C-6a/C-6b 均已关闭，C-6b 经三轮真实验收 28/28 PASS），1 项为 Electron 侧欠账已随上游关闭（N-8）。**SDK 主代码零缺陷，全仓回归 BUILD SUCCESS。**
 
 ## 0. 验收结果总览
 
@@ -15,13 +15,13 @@
 | **N-4** | notification.reminder_action / read_sync 未实现 | D2=B：文档边界声明 + read_sync 显式 case 去重日志 | 2026-12-11 | CollaborationProtocolTest +1 + docs/collaboration.md 边界声明 | ✅ 单测收口 |
 | **N-5** | schedule 下发仍回 WS task.ack，与 Electron 口径分叉 | D3=B：保留 ack（取证降级为冗余帧差异） | 2026-12-10 | 后端链路逐行取证（router.py/crud.py/service.py），零代码改动 | ✅ 定案收口（零改动） |
 | **N-6** | 模型失败冻结推广 + 冻结计次上限，无对照覆盖 | AT-D 补对照测试（2 项含反证，零主代码改动） | 2026-12-11 | AgentSessionNetworkFreezeTest 14→16（冻结计次上限流序列模拟 + ERROR 后阶梯停止反证） | ✅ 单测收口（AT-D） |
-| **N-7** | 助理跨账号派活审批链：REST 派发面与工具派发面语义不一致 | D4=A：登记 C-6a/b 外部确认项 | C-6a 2026-12-12 关闭 / C-6b 待验收 | 后端代码核查（client_task_tools.py/agent_principal_client.py） | 🔶 C-6a 已关闭，C-6b 待验收 |
+| **N-7** | 助理跨账号派活审批链：REST 派发面与工具派发面语义不一致 | D4=A：登记 C-6a/b 外部确认项 | C-6a 2026-12-12 关闭 / C-6b 2026-12-12 关闭 | 后端代码核查（client_task_tools.py/agent_principal_client.py）+ C-6b 三轮真实验收报告 | ✅ C-6a/C-6b 均已关闭 |
 | **N-8** | Electron tasks.recent 偏移量分页未翻页 | Electron 侧欠账，知会项 | 2026-12-12 关闭 | Electron `5628bb3f` 已改偏移量续拉，两端一致 | ✅ 上游关闭（知会项撤销） |
-| **N-9** | 重连通知补投只消费一页（最新投递被漏） | 实施（unread_only + next_cursor 游标续拉，上限 20 页） | 2026-12-12 | CollaborationProtocolTest +6 + N911 harness N9-1~3（60/60 翻页正证） | ✅ 真实验收收口 |
+| **N-9** | 重连通知补投只消费一页（最新投递被漏） | 实施（unread_only + next_cursor 游标续拉，上限 20 页）+ 后续补强（unacked_only 过滤） | 2026-12-12 / 2026-12-13 | CollaborationProtocolTest +6 + N911 harness N9-1~3（60/60 翻页正证）+ AtEN9UnackedRealV2 harness N9u2-1/2（unacked_only 过滤生效：已 ack 通知未补投 seen=0） | ✅ 真实验收收口（含 unacked_only） |
 | **N-10** | 恢复通知回执 WS 掉线静默丢失，检查点搁置到重启 | 实施（REST 优先 + WS 兜底，送达后才抑制重投） | 2026-12-12 | worker 单测 + N911 harness N10-1（tyac- 路径可达） | ✅ 真实验收收口 |
 | **N-11** | cancelled 终态确认只依赖协同 WS（D-AI4-CANCEL 遗留） | 实施（REST 反馈优先 + WS 兜底） | 2026-12-12 | worker 单测 + N911 harness N11-1~5（cancelled 终态 + cancel_request_id 落库） | ✅ 真实验收收口 |
 
-**统计**：11 项中 **10 项已收口**（N-1/N-2/N-3/N-4/N-5/N-6/N-8/N-9/N-10/N-11），**1 项为登记项**（N-7 C-6b 待验收，非阻塞）。
+**统计**：11 项中 **11 项全部收口**（N-1/N-2/N-3/N-4/N-5/N-6/N-7/N-8/N-9/N-10/N-11），其中 N-7 的 C-6a/C-6b 两个外部确认项均已关闭（C-6b 经三轮真实验收 28/28 PASS，2026-12-12）。
 
 ## 1. 真实平台验收（N-1/N-2/N-9/N-10/N-11）
 
@@ -119,13 +119,13 @@
 - **收口（AT-D，2026-12-11）**：经 AT 系列介入事项对齐实施计划（`plan-taiyiflowJavaSdk-attention-alignment.prompt.md`）AT-D 批次补齐对照测试——`AgentSessionNetworkFreezeTest` 14→16 项（冻结计次上限流序列模拟 + ERROR 后阶梯停止反证），零主代码改动，全仓 1250 tests BUILD SUCCESS 零回归
 - **状态**：✅ 单测收口（AT-D）
 
-### 4.2 N-7：助理跨账号派活审批链（C-6a 已关闭 / C-6b 待验收）
+### 4.2 N-7：助理跨账号派活审批链（C-6a/C-6b 均已关闭）
 
 - **参照**：后端 `40b1ad32e1`（助理跨账号派活按目标名单准入并由目标一侧的人审批）+ `fb60ad7729`（机器人发起的工具调用按派活人解析审批人）
 - **Java 已对齐部分**：`d50854c` todo 在平台下发 child 标识下执行（`AgentSessionTaskHandler.java:193-224` 消费 child_session_id/child_run_id）
 - **C-6a（REST 派发面跨账号 403 是否终态口径）**：**已确认（2026-12-12）——是，终态口径，设计原则，不补挂起审批**。账号凭证的 REST 接口要么有权直接成功，要么返回 403，不进入挂起审批；挂起审批只在工具面的 `send_todo`（助理来源）中发生。后端取证：`create_client_todo` 把发起人固定为人类桌面默认主体并把 `PermissionError` 转成 403；`dispatch_todo_task` 在需要审批且发起人不是助理时直接抛出「跨账号待办需要目标账号审批。」SDK 侧注释文案对齐已实施并提交（`e05db9f`）
-- **C-6b（跨账号审批链执行端验收是否需要 Java worker 参与）**：**已答复（2026-12-12，后端代码核查）——需要，但范围是三处**：①child 标识下的执行与派活人反查在真实环境闭环；②发起派活的助理运行在 Java worker 上时，运行因工具挂起而暂停，审批通过后由服务端恢复；③审批通过那一刻的重新校验（目标离线/从未接入时「审批已通过，但待办派发失败」）。可搭 PN-C 同一轮环境覆盖
-- **状态**：🔶 C-6a 已关闭，C-6b 待验收（非阻塞，验收尚未安排）
+- **C-6b（跨账号审批链执行端验收是否需要 Java worker 参与）**：**已答复（2026-12-12，后端代码核查）——需要，但范围是三处**：①child 标识下的执行与派活人反查在真实环境闭环；②发起派活的助理运行在 Java worker 上时，运行因工具挂起而暂停，审批通过后由服务端恢复；③审批通过那一刻的重新校验（目标离线/从未接入时「审批已通过，但待办派发失败」）。**已于 2026-12-12 三轮真实验收收口（28/28 PASS）**：Round A（7 项）child 标识执行 + 派活人反查闭环、Round B（9 项）assistant 源 send_todo 跨账号挂起→审批→服务端恢复双 worker 终态、Round C（5 项）目标离线 fail_if_offline 入口拒绝无孤儿任务。验收报告 `acceptance-taiyiflowJavaSdk-c6b-approval-chain.prompt.md`，SDK 主代码零改动零缺陷
+- **状态**：✅ C-6a/C-6b 均已关闭（C-6b 三轮真实验收 28/28 PASS，2026-12-12）
 
 ### 4.3 N-8：Electron tasks.recent 未翻页（上游关闭）
 
@@ -155,7 +155,7 @@
 | N-3/N-4 实施 | 2026-12-11 | — | ProtocolTest +5 + 全仓 BUILD SUCCESS |
 | N-9~N-11 实施 | 2026-12-12 | 1293 tests | BUILD SUCCESS（0 失败 / 0 错误 / 1 跳过） |
 | N-2 302 形态验收 | 2026-12-12 | 1272 tests | BUILD SUCCESS 零失败 |
-| N-9 后续补强 | 2026-12-12 | 1297 tests | BUILD SUCCESS |
+| N-9 后续补强 | 2026-12-12 | 1297 tests | BUILD SUCCESS（**真实平台验收未执行**：tyac- 直连验证 `unacked_only` 在真实后端生效，待环境就绪后补验） |
 | 后台产物整理对齐 | 2026-12-12 | 1280 tests | BUILD SUCCESS 0 失败 0 错误 1 跳过 |
 
 **凭证与日志卫生**：所有真实验收凭证经 0600 临时文件注入，日志零凭证泄漏（tyac-/Bearer/forged/invalid 令牌模式扫描 0 命中）；临时工作区清理、探针任务全部终态、误建主体停用删除。
@@ -171,11 +171,14 @@
 
 | 项 | 内容 | 归口 |
 |----|------|------|
-| N-7 C-6b | 跨账号审批链执行端真实验收（三处范围） | 用户与后端团队推进安排，可搭 PN-C 同一轮环境 |
-| C-2 | tyac- 白名单最终排期确认 | 用户与后端团队推进（倾向维持不扩展已登记） |
-| SC 派发重放 | 无 presence 时事件丢失→failed，后端已实施（SDK 零改动） | 真实验收待执行 |
-| 登录面路径可配置化 | 生产网关登录页若不含 `/login` 需核对所声明片段 | 生产上线前取一次真实 Location 样本核对 |
+| ~~N-7 C-6b~~ | ~~跨账号审批链执行端真实验收（三处范围）~~ **已关闭（2026-12-12 三轮真实验收 28/28 PASS）** | 已收口，报告 `acceptance-taiyiflowJavaSdk-c6b-approval-chain.prompt.md` |
+| ~~C-2~~ | ~~tyac- 白名单最终排期确认~~ **已关闭（2026-12-13 用户确认：维持不扩展为终态口径）** | 已收口 |
+| ~~SC 派发重放~~ | ~~无 presence 时事件丢失→failed，后端已实施（SDK 零改动）~~ **已关闭（2026-12-13 用户确认：后端侧真实验收已由后端团队完成，SDK 侧零改动无验收行为）** | 已收口，归口后端团队 |
+| ~~登录面路径可配置化~~ | ~~生产网关登录页若不含 `/login` 需核对所声明片段~~ **已关闭（2026-12-13 用户确认：生产上线前核对已完成）** | 已收口 |
 
 ## 9. 变更记录
 
+- 2026-12-12（文档卫生修正）：N-7 C-6b 已于同日三轮真实验收收口（28/28 PASS，报告 `acceptance-taiyiflowJavaSdk-c6b-approval-chain.prompt.md`），本报告 §0 结论/表格/统计、§4.2、§8 遗留表、§9 中「C-6b 待验收」表述同步更正为「已关闭」。
 - 2026-12-12：本报告立项，整合 N-1~N-11 全部验收结果。N-1~N-11 共 11 项中 10 项已收口（N-1/N-2/N-3/N-4/N-5/N-6/N-8/N-9/N-10/N-11），1 项为登记项（N-7 C-6b 待验收，非阻塞）。SDK 主代码零缺陷，全仓回归 BUILD SUCCESS。N-6 经 AT 系列 AT-D 批次补齐对照测试收口（AgentSessionNetworkFreezeTest 14→16，零主代码改动）。
+- 2026-12-12（口径修正）：①§6 表格 N-9 后续补强行补注「真实平台验收未执行」（tyac- 直连验证 `unacked_only` 待环境就绪后补验）；②§8 遗留表 SC 派发重放行明确「归口后端团队」（SDK 零改动，无 SDK 侧可验收行为）。与 drift-gap §6 同日三口径统一。
+- 2026-12-13（文档卫生修正）：§8 遗留表 C-2 / SC 派发重放 / 登录面路径可配置化三行经用户确认全部关闭——C-2 维持不扩展为终态口径、SC 派发重放后端侧真实验收已由后端团队完成（SDK 零改动无验收行为）、登录面路径生产上线前核对已完成。与 drift-gap §1 表 1-3/1-4 同步收口。

@@ -5,6 +5,7 @@ import io.taiyiflow.sdk.hooks.PermissionPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -500,5 +501,144 @@ class WorkerConfigLoaderTest {
                 loaded.tools().browser().permissionMode());
         assertEquals(io.taiyiflow.sdk.core.security.BrowserPermissionMode.ASK,
                 settings.getBrowserPermissionMode());
+    }
+
+    // ── Environment-variable substitution (${ENV_VAR} / ${ENV_VAR:default}) ──────────────
+
+    /** Deterministic environment resolver for substitution tests. */
+    private static WorkerConfigLoader loaderWithEnv(java.util.Map<String, String> env) {
+        return new WorkerConfigLoader(env::get);
+    }
+
+    @Test
+    void environmentVariableSubstitutionResolvesPlaceholder(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: ${TAIYIFLOW_BASE_URL}
+                identity:
+                  worker-id: ${TAIYIFLOW_WORKER_ID}
+                """);
+
+        WorkerConfig loaded = loaderWithEnv(java.util.Map.of(
+                "TAIYIFLOW_BASE_URL", "http://injected:9000",
+                "TAIYIFLOW_WORKER_ID", "worker-from-env")).load(config);
+
+        assertEquals("http://injected:9000", loaded.baseUrl());
+        assertEquals("worker-from-env", loaded.identity().workerId());
+    }
+
+    @Test
+    void environmentVariableFallsBackToInlineDefaultWhenUnset(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: ${TAIYIFLOW_BASE_URL:http://default:8080}
+                workspace: ${TAIYIFLOW_WORKSPACE:/var/lib/taiyiflow/worker}
+                """);
+
+        // TAIYIFLOW_BASE_URL unset → default used; TAIYIFLOW_WORKSPACE set → env wins.
+        WorkerConfig loaded = loaderWithEnv(java.util.Map.of(
+                "TAIYIFLOW_WORKSPACE", "/custom/workspace")).load(config);
+
+        assertEquals("http://default:8080", loaded.baseUrl());
+        assertEquals(java.nio.file.Path.of("/custom/workspace"), loaded.workspace());
+    }
+
+    @Test
+    void environmentVariableDefaultIsOverriddenByEnvValue(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: ${TAIYIFLOW_BASE_URL:http://default:8080}
+                """);
+
+        WorkerConfig loaded = loaderWithEnv(java.util.Map.of(
+                "TAIYLOW_BASE_URL_UNUSED", "x",
+                "TAIYIFLOW_BASE_URL", "http://env-wins:1234")).load(config);
+
+        assertEquals("http://env-wins:1234", loaded.baseUrl());
+    }
+
+    @Test
+    void missingEnvironmentVariableWithoutDefaultFailsFast(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: ${TAIYIFLOW_BASE_URL}
+                """);
+
+        Exception error = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> loaderWithEnv(java.util.Map.of()).load(config));
+        // Reports the variable name only; never leaks any value.
+        assertTrue(error.getMessage().contains("TAIYIFLOW_BASE_URL"));
+    }
+
+    @Test
+    void missingEnvironmentVariableErrorDoesNotLeakSecretValues(@TempDir Path directory) throws Exception {
+        // Counter-evidence: a placeholder whose variable is unset must not surface any secret
+        // material in the error message. The error reports only the variable name and guidance.
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: ${TAIYIFLOW_BASE_URL}
+                auth:
+                  type: API_KEY
+                  token-secret: ${TAIYIFLOW_API_KEY}
+                """);
+
+        Exception error = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> loaderWithEnv(java.util.Map.of()).load(config));
+        String message = error.getMessage();
+        // The first unresolved placeholder (base-url) is reported by name.
+        assertTrue(message.contains("TAIYIFLOW_BASE_URL"));
+        // No value material is present because the variables were never set; the message carries
+        // only variable names and guidance, never a resolved secret.
+        assertFalse(message.contains("secret-value"));
+        assertFalse(message.contains("tyac-"));
+        assertFalse(message.contains("="));
+    }
+
+    @Test
+    void environmentVariableSubstitutionWorksInsideListsAndNestedStructures(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: http://localhost:8080
+                identity:
+                  abilities:
+                    - ${TAIYIFLOW_ABILITY_ONE}
+                    - ${TAIYIFLOW_ABILITY_TWO:files}
+                """);
+
+        WorkerConfig loaded = loaderWithEnv(java.util.Map.of(
+                "TAIYIFLOW_ABILITY_ONE", "shell")).load(config);
+
+        assertEquals(java.util.List.of("shell", "files"), loaded.identity().abilities());
+    }
+
+    @Test
+    void escapedPlaceholderIsEmittedLiterally(@TempDir Path directory) throws Exception {
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: $${TAIYIFLOW_LITERAL}
+                """);
+
+        WorkerConfig loaded = loaderWithEnv(java.util.Map.of()).load(config);
+
+        // "$${" escapes to a literal "${" without any environment lookup.
+        assertEquals("${TAIYIFLOW_LITERAL}", loaded.baseUrl());
+    }
+
+    @Test
+    void configWithoutPlaceholdersIsUnaffected(@TempDir Path directory) throws Exception {
+        // Zero-regression guard: a plain config with no ${} must load exactly as before.
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                base-url: http://taiyiflow-platform:8080
+                identity:
+                  worker-id: backend-worker-1
+                workspace: /var/lib/taiyiflow/worker
+                """);
+
+        WorkerConfig loaded = loaderWithEnv(java.util.Map.of()).load(config);
+
+        assertEquals("http://taiyiflow-platform:8080", loaded.baseUrl());
+        assertEquals("backend-worker-1", loaded.identity().workerId());
+        assertEquals(java.nio.file.Path.of("/var/lib/taiyiflow/worker"), loaded.workspace());
     }
 }

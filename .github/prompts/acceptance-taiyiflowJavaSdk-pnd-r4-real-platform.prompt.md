@@ -2,7 +2,7 @@
 
 - **被验对象**：taiyiflow-javasdk PN-D SDK 侧实施（PrincipalClient / DigitalWorker.dispatchTodo / TodoDispatchRegistry / TaskResultReconciler b 档 / tyac- 本地拒绝边界），全仓 1071 tests BUILD SUCCESS 基线。
 - **环境**：本机融合网关（用户通道 `http://localhost/taiyi/composer` ssoauth + 服务通道 `http://localhost/taiyi/backend` jwtauth），禁止直连后端；后端为 taiyiflow-dev 工作区（含未提交的 X-Taiyi-Principal-Credential 双通道改造）。
-- **结论**：**R-4 全部 12/12 PASS（run3），SDK 零改动零缺陷**。R-4 收口；PN-D 真实验收矩阵仅剩 C-1/C-2 外部确认项解锁后的补充场景。（**后续进展 2026-12-10**：C-1 已收口、PN-D2 已实施，补充场景为 sendNotice 真实验收待排期；C-2 后端倾向维持不扩展，无解锁场景。）
+- **结论**：**R-4 全部 12/12 PASS（run3），SDK 零改动零缺陷**。R-4 收口；PN-D 真实验收矩阵仅剩 C-1/C-2 外部确认项解锁后的补充场景。（**后续进展 2026-12-10**：C-1 已收口、PN-D2 已实施，~~补充场景为 sendNotice 真实验收待排期~~ **sendNotice 真实验收已于 2026-12-10 收口（R-8，16/16 PASS × 2 轮）**；C-2 后端倾向维持不扩展，无解锁场景。）
 
 ## 1. 凭证与夹具
 
