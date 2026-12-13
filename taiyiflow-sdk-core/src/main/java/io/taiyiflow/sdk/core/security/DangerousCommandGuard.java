@@ -6,6 +6,7 @@ import io.taiyiflow.sdk.core.security.ShellCommandAnalysis.Result;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -109,42 +110,68 @@ public final class DangerousCommandGuard {
     }
 
     public static String guard(String command, Result analysis) {
+        // Commands past the budget never become candidates and would be invisible to every guard below:
+        // re-analyse with the raised budget, and deny when it is still exhausted.
+        Result inspected = reanalyzeIfExhausted(analysis);
+        if (budgetExhausted(inspected)) {
+            return BUDGET_EXHAUSTED_MESSAGE;
+        }
         String preview = (command == null ? "" : command).trim().toLowerCase(Locale.ROOT);
-        for (Candidate candidate : analysis.candidates()) {
+        for (Candidate candidate : inspected.candidates()) {
             String message = dangerousCommandMessage(candidate);
             if (message != null) {
                 return message;
             }
         }
-        String message = forkBombMessage(analysis, preview);
+        String message = forkBombMessage(inspected, preview);
         if (message == null) {
-            message = reverseShellMessage(analysis, preview);
+            message = reverseShellMessage(inspected, preview);
         }
         if (message == null) {
-            message = sensitiveFileMessage(analysis, preview);
+            message = sensitiveFileMessage(inspected, preview);
         }
         if (message == null) {
-            message = networkDownloadMessage(analysis);
+            message = networkDownloadMessage(inspected);
         }
         if (message == null) {
-            message = destructiveActionMessage(analysis, preview);
+            message = destructiveActionMessage(inspected, preview);
         }
         if (message == null) {
-            message = indirectExecutionMessage(analysis);
+            message = indirectExecutionMessage(inspected);
         }
         if (message == null) {
-            message = scriptDestructiveMessage(analysis, preview);
+            message = scriptDestructiveMessage(inspected, preview);
         }
         if (message == null) {
-            message = windowsDestructiveMessage(analysis, preview);
+            message = windowsDestructiveMessage(inspected, preview);
         }
         if (message == null) {
-            message = dynamicExecutionMessage(analysis);
+            message = dynamicExecutionMessage(inspected);
         }
         if (message == null) {
-            message = deepNestedScriptMessage(analysis);
+            message = deepNestedScriptMessage(inspected);
+        }
+        if (message == null) {
+            message = loaderEnvMessage(inspected.envAssignments());
         }
         return message;
+    }
+
+    /** Message when even the raised budget is exhausted: the remaining commands were never inspected. */
+    private static final String BUDGET_EXHAUSTED_MESSAGE =
+            "命令包含过多子命令或过长，无法完整进行安全检查，当前为自动模式，拒绝执行。请拆分命令或切换到确认模式后再执行。";
+
+    private static boolean budgetExhausted(Result result) {
+        return result.reasons().contains("max-candidates") || result.reasons().contains("max-input-length");
+    }
+
+    private static Result reanalyzeIfExhausted(Result result) {
+        return budgetExhausted(result) ? result.reanalyze(ShellCommandAnalysis.Limits.OVERFLOW) : result;
+    }
+
+    /** Analysis of a nested payload (eval / alias / shell -c body), raised when its default budget is exhausted. */
+    private static Result nestedAnalysis(String script) {
+        return reanalyzeIfExhausted(ShellCommandAnalysis.analyze(script));
     }
 
     static String dangerousCommandMessage(Candidate candidate) {
@@ -594,7 +621,8 @@ public final class DangerousCommandGuard {
                     + "|browser\\..+\\.(?:cmd|path)"
                     + "|man\\..+\\.(?:cmd|path)"
                     + "|merge\\..+\\.driver"
-                    + "|tar\\..+\\.command)$");
+                    + "|tar\\..+\\.command"
+                    + "|submodule\\..+\\.update)$");
 
     private static boolean isGitInjectionKey(String keyLower) {
         return GIT_INJECTION_KEYS.contains(keyLower)
@@ -630,9 +658,92 @@ public final class DangerousCommandGuard {
             }
             if (base.equals("git")) {
                 String message = gitConfigInjectionMessage(candidate.args(), depth);
+                if (message == null) {
+                    message = gitIndirectExecutionMessage(candidate.args());
+                }
+                if (message == null) {
+                    message = gitConfigWriteMessage(candidate.args());
+                }
                 if (message != null) {
                     return message;
                 }
+            }
+        }
+        return null;
+    }
+
+    /** git global options whose value is the following argument (skipped when locating the subcommand). */
+    private static final Set<String> GIT_GLOBAL_VALUE_OPTIONS =
+            Set.of("-c", "--config-env", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path");
+
+    /**
+     * {@code git config <executable key> <value>} persists the injection into a config file, so every later
+     * git call executes it and argv never shows the payload again. Only a key given a value is denied:
+     * reads ({@code --get key}), {@code --list} and {@code --unset key} carry a single operand.
+     */
+    private static String gitConfigWriteMessage(List<String> args) {
+        int index = 0;
+        while (index < args.size() && args.get(index).startsWith("-")) {
+            index += GIT_GLOBAL_VALUE_OPTIONS.contains(args.get(index)) ? 2 : 1;
+        }
+        if (index >= args.size() || !args.get(index).equalsIgnoreCase("config")) {
+            return null;
+        }
+        List<String> operands = new ArrayList<>();
+        for (int i = index + 1; i < args.size(); i++) {
+            String arg = args.get(i);
+            if (arg.equals("--default")) {
+                i++;
+            } else if (!arg.startsWith("-")) {
+                operands.add(arg);
+            }
+        }
+        if (operands.size() < 2) {
+            return null;
+        }
+        String key = operands.get(operands.size() - 2).trim().toLowerCase(Locale.ROOT);
+        if (!isGitInjectionKey(key)) {
+            return null;
+        }
+        return "检测到 git config 写入可执行配置键（" + key + "），写入后后续 git 调用即执行、无法静态核实，"
+                + "当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
+    }
+
+    private static final Pattern GIT_EXT_TRANSPORT = Pattern.compile("^ext::", Pattern.CASE_INSENSITIVE);
+    private static final Pattern GIT_EXEC_PATH_OPTION =
+            Pattern.compile("^--exec-path(?:=.*)?$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern GIT_DIFFTOOL_EXTCMD =
+            Pattern.compile("^(?:-x|--extcmd)(?:=|$)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * difftool --extcmd, the ext:: remote transport and --exec-path make git run an arbitrary command
+     * outside the argv command position.
+     */
+    private static String gitIndirectExecutionMessage(List<String> args) {
+        for (String arg : args) {
+            if (GIT_EXT_TRANSPORT.matcher(arg).find()) {
+                return "检测到 git ext:: 远程传输可执行任意命令，无法核实实际执行内容，"
+                        + "当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
+            }
+        }
+        // 不带值的 --exec-path 只打印当前路径
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            if (GIT_EXEC_PATH_OPTION.matcher(arg).matches() && (arg.contains("=") || i + 1 < args.size())) {
+                return "检测到 git --exec-path 指定外部子命令的查找目录，无法核实实际执行内容，"
+                        + "当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
+            }
+        }
+        int difftoolIndex = -1;
+        for (int i = 0; i < args.size() && difftoolIndex == -1; i++) {
+            if (args.get(i).equalsIgnoreCase("difftool")) {
+                difftoolIndex = i;
+            }
+        }
+        for (int i = difftoolIndex + 1; difftoolIndex != -1 && i < args.size(); i++) {
+            if (GIT_DIFFTOOL_EXTCMD.matcher(args.get(i)).find()) {
+                return "检测到 git difftool 外部命令执行（--extcmd），无法核实实际执行内容，"
+                        + "当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
             }
         }
         return null;
@@ -670,7 +781,10 @@ public final class DangerousCommandGuard {
             }
             if (body != null && body.stripLeading().startsWith("!") && depth < MAX_DYNAMIC_NESTING) {
                 String script = body.stripLeading().substring(1);
-                Result nested = ShellCommandAnalysis.analyze(script);
+                Result nested = nestedAnalysis(script);
+                if (budgetExhausted(nested)) {
+                    return "检测到 git 配置注入高危命令：" + BUDGET_EXHAUSTED_MESSAGE;
+                }
                 String nestedPreview = script.toLowerCase(Locale.ROOT);
                 String inner = dangerousMessageForNested(nested, nestedPreview);
                 if (inner == null) {
@@ -737,7 +851,10 @@ public final class DangerousCommandGuard {
             if (script == null) {
                 continue;
             }
-            Result nested = ShellCommandAnalysis.analyze(script);
+            Result nested = nestedAnalysis(script);
+            if (budgetExhausted(nested)) {
+                return "检测到 " + label + "高危命令：" + BUDGET_EXHAUSTED_MESSAGE;
+            }
             String nestedPreview = script.toLowerCase(Locale.ROOT);
             for (Candidate nestedCandidate : nested.candidates()) {
                 String message = dangerousCommandMessage(nestedCandidate);
@@ -818,7 +935,10 @@ public final class DangerousCommandGuard {
             }
         }
         for (int depth = 0; script != null && depth < 32; depth++) {
-            Result nested = ShellCommandAnalysis.analyze(script);
+            Result nested = nestedAnalysis(script);
+            if (budgetExhausted(nested)) {
+                return "检测到深层嵌套高危命令：" + BUDGET_EXHAUSTED_MESSAGE;
+            }
             String nestedPreview = script.toLowerCase(Locale.ROOT);
             for (Candidate candidate : nested.candidates()) {
                 String message = dangerousCommandMessage(candidate);
@@ -862,6 +982,36 @@ public final class DangerousCommandGuard {
             args.add(arg.toLowerCase(Locale.ROOT));
         }
         return args;
+    }
+
+    // ========== loader environment guards (Electron 574fb275) ==========
+
+    /**
+     * Environment variables that make a child process load and execute code outside its argv. The Java
+     * shell plugin has no env parameter, so inline {@code VAR=value} assignments (including {@code env}
+     * and {@code export} forms) are the only path; they sit outside the command position, where the
+     * candidate analysis cannot see them.
+     */
+    private static final Set<String> LOADER_ENV_KEYS = Set.of(
+            "bash_env", "env", "node_options", "node_path", "perl5opt", "rubyopt", "git_config_parameters",
+            "git_pager", "pager", "git_editor", "git_sequence_editor", "git_external_diff", "editor", "visual");
+    private static final List<String> LOADER_ENV_PREFIXES =
+            List.of("git_config_", "git_ssh", "ld_", "dyld_", "python", "perl5");
+
+    private static String loaderEnvMessage(Map<String, String> envAssignments) {
+        List<String> matched = new ArrayList<>();
+        for (String key : envAssignments.keySet()) {
+            String lower = key.toLowerCase(Locale.ROOT);
+            if (LOADER_ENV_KEYS.contains(lower)
+                    || LOADER_ENV_PREFIXES.stream().anyMatch(lower::startsWith)) {
+                matched.add(key);
+            }
+        }
+        if (matched.isEmpty()) {
+            return null;
+        }
+        return "检测到注入加载器类环境变量（" + String.join(", ", matched) + "），可在命令之外加载任意代码，"
+                + "当前为自动模式，拒绝执行。请切换到确认模式后再执行。";
     }
 
     private static Set<String> candidateBases(Result analysis) {

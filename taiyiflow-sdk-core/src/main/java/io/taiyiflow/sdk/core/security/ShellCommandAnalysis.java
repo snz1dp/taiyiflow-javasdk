@@ -1,9 +1,13 @@
 package io.taiyiflow.sdk.core.security;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Static shell command analysis ported from taiyiflow-electron
@@ -15,34 +19,92 @@ public final class ShellCommandAnalysis {
     public static final int MAX_DEPTH = 4;
     public static final int MAX_CANDIDATES = 64;
     public static final int MAX_INPUT_LENGTH = 64 * 1024;
+    /** Raised budget used to re-analyse a command whose default budget was exhausted. */
+    public static final int OVERFLOW_MAX_CANDIDATES = 16_384;
+    public static final int OVERFLOW_MAX_INPUT_LENGTH = 1024 * 1024;
+
+    /** Analysis budget; the depth part is kept when the candidate/input budgets are raised. */
+    public record Limits(int maxDepth, int maxCandidates, int maxInputLength) {
+        public static final Limits DEFAULT = new Limits(MAX_DEPTH, MAX_CANDIDATES, MAX_INPUT_LENGTH);
+        public static final Limits OVERFLOW =
+                new Limits(MAX_DEPTH, OVERFLOW_MAX_CANDIDATES, OVERFLOW_MAX_INPUT_LENGTH);
+    }
 
     private static final Set<String> UNIX_SHELLS = Set.of("bash", "sh", "zsh");
     private static final Set<String> POWER_SHELLS = Set.of("powershell", "pwsh");
     private static final Set<String> COMMAND_WRAPPERS = Set.of("command", "exec", "nohup", "time", "builtin");
+    private static final Pattern ENV_ASSIGNMENT = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*=");
 
+    /**
+     * Wrappers that run the command after their options: {@code shortOptions}/{@code longOptions} are the
+     * options taking a separate value, {@code positional} the number of positional arguments before the
+     * command, and {@code shell} means the remaining arguments are joined and handed to {@code sh -c}.
+     */
+    private record ValueWrapper(String shortOptions, List<String> longOptions, int positional, boolean shell) {
+    }
+
+    private static final Map<String, ValueWrapper> COMMAND_VALUE_WRAPPERS = Map.of(
+            "xargs", new ValueWrapper("ILnPsdEaeJRS",
+                    List.of("arg-file", "delimiter", "eof", "ignore-case", "max-lines", "max-args", "max-procs",
+                            "size"), 0, false),
+            "timeout", new ValueWrapper("sk", List.of("signal", "kill-after"), 1, false),
+            "nice", new ValueWrapper("n", List.of("adjustment"), 0, false),
+            "doas", new ValueWrapper("uC", List.of("user", "config"), 0, false),
+            "strace", new ValueWrapper("abeopsSuI",
+                    List.of("output", "expr", "attach", "string-limit", "user", "columns", "interruptible",
+                            "sort-summary"), 0, false),
+            "watch", new ValueWrapper("n", List.of("interval"), 0, true));
+
+    /** Multi-call binaries: the first non-option argument is the applet to run; busybox -c takes a shell script. */
+    private static final Set<String> APPLET_WRAPPERS = Set.of("busybox", "toybox");
+
+    /** The exact input an analysis was produced from, so it can be re-run under another budget. */
+    public record Input(String rawCommand, String structuredCommand, List<String> structuredArgs) {
+    }
+
+    /** {@code depth} is the wrapper-unfolding level; script re-tokenizing nesting is tracked separately. */
     public record Candidate(String executable, String executableBase, List<String> args,
                             String normalizedPrefix, String source, int depth) {
     }
 
-    public record Result(List<Candidate> candidates, boolean opaque, List<String> reasons) {
+    /** {@code envAssignments} holds inline {@code VAR=value} assignments keyed by their original name. */
+    public record Result(List<Candidate> candidates, boolean opaque, List<String> reasons,
+                         Map<String, String> envAssignments, Input input) {
+
+        /** Re-runs the very same input under another budget; null selects the raised overflow budget. */
+        public Result reanalyze(Limits limits) {
+            return analyze(input.rawCommand(), input.structuredCommand(), input.structuredArgs(),
+                    limits == null ? Limits.OVERFLOW : limits);
+        }
     }
 
     private ShellCommandAnalysis() {
     }
 
     public static Result analyze(String rawCommand) {
-        return analyze(rawCommand, null, List.of());
+        return analyze(rawCommand, null, List.of(), Limits.DEFAULT);
     }
 
     public static Result analyze(String rawCommand, String structuredCommand, List<String> structuredArgs) {
-        State state = new State();
+        return analyze(rawCommand, structuredCommand, structuredArgs, Limits.DEFAULT);
+    }
+
+    public static Result analyze(String rawCommand, Limits limits) {
+        return analyze(rawCommand, null, List.of(), limits);
+    }
+
+    public static Result analyze(String rawCommand, String structuredCommand, List<String> structuredArgs,
+                                 Limits limits) {
+        Limits budget = limits == null ? Limits.DEFAULT : limits;
+        State state = new State(budget);
         String raw = rawCommand == null ? "" : rawCommand;
         String command = structuredCommand == null ? "" : structuredCommand.trim();
         List<String> args = structuredArgs == null ? List.of() : structuredArgs;
+        state.input = new Input(raw, command, args);
         int argsLength = args.stream().mapToInt(String::length).sum();
         int inputLength = !raw.isEmpty() ? raw.length() : command.length() + argsLength;
 
-        if (inputLength > MAX_INPUT_LENGTH) {
+        if (inputLength > budget.maxInputLength()) {
             state.markOpaque("max-input-length");
             if (!command.isEmpty() && raw.isEmpty()) {
                 state.addCandidate(command, args, "structured", 0);
@@ -51,9 +113,9 @@ public final class ShellCommandAnalysis {
         }
 
         if (!raw.trim().isEmpty()) {
-            visitRaw(state, raw, 0);
+            visitRaw(state, raw, 0, 0);
         } else if (!command.isEmpty()) {
-            visit(state, command, args, "structured", 0);
+            visit(state, command, args, "structured", 0, 0);
         }
         return state.toResult();
     }
@@ -69,7 +131,7 @@ public final class ShellCommandAnalysis {
         if (candidate == null) {
             return false;
         }
-        State state = new State();
+        State state = new State(Limits.DEFAULT);
         List<List<String>> segments = tokenize(state, prefix == null ? "" : prefix.trim());
         if (state.opaque || segments.size() != 1) {
             return false;
@@ -98,48 +160,73 @@ public final class ShellCommandAnalysis {
         return true;
     }
 
-    private static void visit(State state, String executable, List<String> args, String source, int depth) {
-        if (!state.addCandidate(executable, args, source, depth)) {
-            return;
-        }
-        String base = executableBase(executable);
-        String script = shellScriptArgument(state, base, args);
-        if (script != null) {
-            if (depth >= MAX_DEPTH) {
+    private static void recordEnvAssignment(State state, String token) {
+        int eq = token.indexOf('=');
+        state.envAssignments.put(token.substring(0, eq), token.substring(eq + 1));
+    }
+
+    /**
+     * {@code depth} is the script re-tokenizing nesting budget; {@code level} only records how many wrapper
+     * layers were unfolded. Argv-level unwrapping always consumes one token per layer, so it never spends
+     * the nesting budget and is iterated rather than recursed (a long {@code env env env ...} chain cannot
+     * overflow the stack).
+     */
+    private static void visit(State state, String executable, List<String> args, String source, int depth,
+                              int level) {
+        while (true) {
+            if (!state.addCandidate(executable, args, source, level)) {
+                return;
+            }
+            String base = executableBase(executable);
+            String script = shellScriptArgument(state, base, args);
+            if (script == null) {
+                if (base.equals("export")) {
+                    for (String arg : args) {
+                        if (ENV_ASSIGNMENT.matcher(arg).find()) {
+                            recordEnvAssignment(state, arg);
+                        }
+                    }
+                }
+                Unwrapped unwrapped = unwrapWrapper(state, base, args);
+                if (unwrapped == null) {
+                    return;
+                }
+                if (unwrapped.script() == null) {
+                    executable = unwrapped.executable();
+                    args = unwrapped.args();
+                    source = "unwrapped";
+                    level++;
+                    continue;
+                }
+                script = unwrapped.script();
+            }
+            if (depth >= state.limits.maxDepth()) {
                 state.markOpaque("max-depth");
                 return;
             }
-            visitRaw(state, script, depth + 1);
+            visitRaw(state, script, depth + 1, level + 1);
             return;
-        }
-        String[] unwrapped = null;
-        if (base.equals("env")) {
-            unwrapped = unwrapEnv(state, args);
-        } else if (COMMAND_WRAPPERS.contains(base)) {
-            unwrapped = unwrapCommandWrapper(base, args);
-        }
-        if (unwrapped != null) {
-            if (depth >= MAX_DEPTH) {
-                state.markOpaque("max-depth");
-                return;
-            }
-            List<String> rest = new ArrayList<>(args.size());
-            for (int i = Integer.parseInt(unwrapped[1]); i < args.size(); i++) {
-                rest.add(args.get(i));
-            }
-            visit(state, unwrapped[0], rest, "unwrapped", depth + 1);
         }
     }
 
-    private static void visitRaw(State state, String raw, int depth) {
+    private static void visitRaw(State state, String raw, int depth, int level) {
         List<List<String>> segments = tokenize(state, raw);
         for (List<String> segment : segments) {
-            if (state.candidates.size() >= MAX_CANDIDATES) {
+            if (state.candidates.size() >= state.limits.maxCandidates()) {
                 state.markOpaque("max-candidates");
                 break;
             }
-            String source = depth > 0 ? "unwrapped" : segments.size() > 1 ? "compound" : "raw";
-            visit(state, segment.get(0), segment.subList(1, segment.size()), source, depth);
+            // Inline VAR=value assignments precede the command; they are not the command position.
+            int start = 0;
+            while (start < segment.size() && ENV_ASSIGNMENT.matcher(segment.get(start)).find()) {
+                recordEnvAssignment(state, segment.get(start));
+                start++;
+            }
+            if (start >= segment.size()) {
+                continue;
+            }
+            String source = level > 0 ? "unwrapped" : segments.size() > 1 ? "compound" : "raw";
+            visit(state, segment.get(start), segment.subList(start + 1, segment.size()), source, depth, level);
         }
     }
 
@@ -184,8 +271,28 @@ public final class ShellCommandAnalysis {
         return null;
     }
 
-    /** Returns {executable, startIndexInArgs} or null; mirrors unwrapEnv. */
-    private static String[] unwrapEnv(State state, List<String> args) {
+    /** Either {@code executable}/{@code args}, or a {@code script} handed to sh -c (watch, busybox -c). */
+    private record Unwrapped(String executable, List<String> args, String script) {
+    }
+
+    private static Unwrapped unwrapWrapper(State state, String base, List<String> args) {
+        if (base.equals("env")) {
+            return unwrapEnv(state, args);
+        }
+        if (COMMAND_WRAPPERS.contains(base)) {
+            return unwrapCommandWrapper(base, args);
+        }
+        if (COMMAND_VALUE_WRAPPERS.containsKey(base)) {
+            return unwrapValueWrapper(base, args);
+        }
+        if (APPLET_WRAPPERS.contains(base)) {
+            return unwrapAppletWrapper(base, args);
+        }
+        return null;
+    }
+
+    /** Mirrors unwrapEnv; inline assignments given to env are recorded like shell ones. */
+    private static Unwrapped unwrapEnv(State state, List<String> args) {
         int index = 0;
         while (index < args.size()) {
             String token = args.get(index);
@@ -193,7 +300,8 @@ public final class ShellCommandAnalysis {
                 index++;
                 break;
             }
-            if (token.matches("[A-Za-z_][A-Za-z0-9_]*=.*")) {
+            if (ENV_ASSIGNMENT.matcher(token).find()) {
+                recordEnvAssignment(state, token);
                 index++;
                 continue;
             }
@@ -214,10 +322,10 @@ public final class ShellCommandAnalysis {
         if (index >= args.size()) {
             return null;
         }
-        return new String[]{args.get(index), String.valueOf(index + 1)};
+        return new Unwrapped(args.get(index), new ArrayList<>(args.subList(index + 1, args.size())), null);
     }
 
-    private static String[] unwrapCommandWrapper(String base, List<String> args) {
+    private static Unwrapped unwrapCommandWrapper(String base, List<String> args) {
         int index = 0;
         while (index < args.size()) {
             String token = args.get(index);
@@ -241,7 +349,49 @@ public final class ShellCommandAnalysis {
         if (index >= args.size()) {
             return null;
         }
-        return new String[]{args.get(index), String.valueOf(index + 1)};
+        return new Unwrapped(args.get(index), new ArrayList<>(args.subList(index + 1, args.size())), null);
+    }
+
+    /** Mirrors unwrapValueWrapper: skips value-taking options, then positional arguments, then the command. */
+    private static Unwrapped unwrapValueWrapper(String base, List<String> args) {
+        ValueWrapper spec = COMMAND_VALUE_WRAPPERS.get(base);
+        int index = 0;
+        while (index < args.size()) {
+            String token = args.get(index);
+            if (token.equals("--")) {
+                index++;
+                break;
+            }
+            if (token.startsWith("--")) {
+                index += token.contains("=") || !spec.longOptions().contains(token.substring(2)) ? 1 : 2;
+                continue;
+            }
+            if (token.length() > 1 && token.startsWith("-")) {
+                index += token.length() == 2 && spec.shortOptions().indexOf(token.charAt(1)) >= 0 ? 2 : 1;
+                continue;
+            }
+            break;
+        }
+        index += spec.positional();
+        if (index >= args.size()) {
+            return null;
+        }
+        List<String> rest = new ArrayList<>(args.subList(index, args.size()));
+        if (spec.shell()) {
+            return new Unwrapped(null, null, String.join(" ", rest));
+        }
+        return new Unwrapped(rest.get(0), new ArrayList<>(rest.subList(1, rest.size())), null);
+    }
+
+    /** Mirrors unwrapAppletWrapper: busybox/toybox run their first non-option argument as the applet. */
+    private static Unwrapped unwrapAppletWrapper(String base, List<String> args) {
+        if (base.equals("busybox") && !args.isEmpty() && args.get(0).equals("-c")) {
+            return new Unwrapped(null, null, String.join(" ", args.subList(1, args.size())));
+        }
+        if (args.isEmpty() || args.get(0).startsWith("-")) {
+            return null;
+        }
+        return new Unwrapped(args.get(0), new ArrayList<>(args.subList(1, args.size())), null);
     }
 
     private record Heredoc(String delimiter, boolean quoted, boolean stripTabs, int endIndex) {
@@ -578,9 +728,16 @@ public final class ShellCommandAnalysis {
     }
 
     private static final class State {
+        private final Limits limits;
         private boolean opaque;
         private final List<String> reasons = new ArrayList<>();
         private final List<Candidate> candidates = new ArrayList<>();
+        private final Map<String, String> envAssignments = new LinkedHashMap<>();
+        private Input input = new Input("", "", List.of());
+
+        State(Limits limits) {
+            this.limits = limits;
+        }
 
         void markOpaque(String reason) {
             opaque = true;
@@ -589,23 +746,24 @@ public final class ShellCommandAnalysis {
             }
         }
 
-        boolean addCandidate(String executable, List<String> args, String source, int depth) {
+        boolean addCandidate(String executable, List<String> args, String source, int level) {
             if (executable == null || executable.isEmpty()) {
                 return false;
             }
-            if (candidates.size() >= MAX_CANDIDATES) {
+            if (candidates.size() >= limits.maxCandidates()) {
                 markOpaque("max-candidates");
                 return false;
             }
             String base = executableBase(executable);
             List<String> normalizedArgs = List.copyOf(args);
             String prefix = (base + " " + String.join(" ", normalizedArgs)).toLowerCase(Locale.ROOT);
-            candidates.add(new Candidate(executable, base, normalizedArgs, prefix, source, depth));
+            candidates.add(new Candidate(executable, base, normalizedArgs, prefix, source, level));
             return true;
         }
 
         Result toResult() {
-            return new Result(List.copyOf(candidates), opaque, List.copyOf(reasons));
+            return new Result(List.copyOf(candidates), opaque, List.copyOf(reasons),
+                    Collections.unmodifiableMap(new LinkedHashMap<>(envAssignments)), input);
         }
     }
 }
