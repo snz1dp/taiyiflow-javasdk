@@ -2,7 +2,7 @@
 
 > **文档定位**：本提案由 Python SDK 仓（`../taiyiflow-pythonsdk`）14.3 安全审计（决策 Q13，方案 B，2026-11-29 定案）产出，编号沿用该审计的 **H1 / M2**，与本仓 gap-remediation 计划的 R1–R4/M1–M4 编号无关。两项缺口经三方（Java / Python / Electron）代码复核与离线实测确认为 **Java 与 Python 共有**，按 Python 权威计划 P4 决策「Java 刻意严于 Electron 的加固项全部跟随、偏差不在 Python 单独实施」的镜像原则，提交 Java 仓定案；Java 定案并实施后 Python 按同一语义跟随，避免两侧各自演化出第三套权限语义。
 >
-> **状态**：**Java/Python 双侧实施完成**（2026-12-01）。D1/D2/D3 经用户确认按推荐 **A/A/A** 定案（见 §四决策记录）；Python 仓已按 P4 模式先行跟随实施完成（全量 892 passed，Ruff/Mypy strict 全绿，闭环记录见其权威计划 §14.3「H1/M2 跟随实施」）；**Java 侧已于 2026-12-01 落地**——M2：`DangerousCommandGuard.indirectExecutionMessage`（find/gfind -exec/-execdir/-ok/-okdir/-delete + git -c/--config-env 注入键 alias.*/core.pager/editor/sshcommand/fsmonitor/diff.external/credential.helper/filter.*.clean|smudge|process）；H1：`PermissionPolicy.READONLY_TOOLS` 白名单 + `isReadOnly`（run_subtask 补入 MUTATING_TOOLS）、`PermissionGate` 白名单 DENY 置于规则匹配后（D3-A 显式 allow 豁免）、`ToolCatalog.visible` READONLY 同步白名单；对照单测 DangerousCommandGuardTest/PermissionGateTest/PermissionPolicyTest 扩充，R5 批次 4 AJ-1/2/3 真实验收 47/47 通过（`acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md`）；docs/hooks.md 已同步（含破坏性收紧迁移指引）。~~Electron M2 同步待桌面团队排期~~ **Electron M2 已落地闭环**（2026-12-11 复核：`security.js:920` `indirectExecutionMessage` 已实现，含嵌套递归；三侧全部闭环，AT-C L-3c 回填）。
+> **状态**：**Java/Python 双侧实施完成**（2026-12-01）。D1/D2/D3 经用户确认按推荐 **A/A/A** 定案（见 §四决策记录）；Python 仓已按 P4 模式先行跟随实施完成（全量 892 passed，Ruff/Mypy strict 全绿，闭环记录见其权威计划 §14.3「H1/M2 跟随实施」）；**Java 侧已于 2026-12-01 落地**——M2：`DangerousCommandGuard.indirectExecutionMessage`（find/gfind -exec/-execdir/-ok/-okdir/-delete + git -c/--config-env 注入键 alias.*/core.pager/editor/sshcommand/fsmonitor/diff.external/credential.helper/filter.*.clean|smudge|process）；H1：`PermissionPolicy.READONLY_TOOLS` 白名单 + `isReadOnly`（run_subtask 补入 MUTATING_TOOLS）、`PermissionGate` 白名单 DENY 置于规则匹配后（D3-A 显式 allow 豁免）、`ToolCatalog.visible` READONLY 同步白名单；对照单测 DangerousCommandGuardTest/PermissionGateTest/PermissionPolicyTest 扩充，R5 批次 4 AJ-1/2/3 真实验收 47/47 通过（`acceptance-taiyiflowJavaSdk-r5-boundary.prompt.md`）；docs/hooks.md 已同步（含破坏性收紧迁移指引）。~~Electron M2 同步待桌面团队排期~~ **Electron M2 已落地闭环**（2026-12-11 复核：`security.js:920` `indirectExecutionMessage` 已实现，含嵌套递归；三侧全部闭环，AT-C L-3c 回填）。**M2 后续扩展并同步到五个仓库（2026-12-13）**：Electron 复核时发现原 deny 矩阵之外仍有盲区（包装命令隐藏内层命令、行内变量加载器、`git config` 写入可执行键、分析预算耗尽），已在 Electron 补齐并提交 `574fb275`，随后按同一套拦截/放行矩阵同步到 Java、Python、Node SDK 与 Go CLI（四仓改动**均未提交**，详见 §二之 2.6 与 §三步骤 6）。
 >
 > **基线**：Java `fc769db`（main，2026-11-29 复核，已含缺口整改与授权到期增强，两项缺口在该基线仍存在）；Python `872e73f`（14.3 定向加固完成后）；Electron `src-electron/agent-runtime/security.js`（READONLY 白名单与守卫现状）。
 >
@@ -15,7 +15,7 @@
 | 编号 | 缺口 | 严重度 | 现状 | 建议 |
 |------|------|--------|------|------|
 | H1 | READONLY 策略为写操作黑名单制：名单外工具（MCP `c_*`、自定义注册工具、`run_subtask`）一律放行 | 高（默认策略即 READONLY，fail-open） | Java/Python 同构；Electron 为只读白名单制（fail-closed） | READONLY 分支改白名单制，`isMutating` 黑名单语义保留给 CONFIRM/ask/plan 过滤（D1） |
-| M2 | AUTO 高危守卫对 `find -exec`、`find -delete`、`git -c alias.*` 三类间接执行载荷无覆盖 | 中（需 AUTO + 命令在白名单内才可触发） | 三方共有（Electron 守卫同样无覆盖），离线实测 Java/Python 均漏拦 | 守卫新增间接执行检查，三仓同步移植（D2） |
+| M2 | AUTO 高危守卫对 `find -exec`、`find -delete`、`git -c alias.*` 三类间接执行载荷无覆盖 | 中（需 AUTO + 命令在白名单内才可触发） | 原为三端共有缺口，2026-12-01 前后 Java/Python/Electron 已全部补齐；2026-12-13 复核又发现包装命令、行内变量、git 额外入口、预算耗尽四类同类盲区，已在 Electron 及 Java/Python/Node SDK/Go CLI 五端补齐（详见 §2.6） | 已闭环。Java/Python 已落地；Electron 已提交 `574fb275`；其余四仓改动待提交 |
 
 两项均**不改变协议、事件、REST 契约**，只收紧客户端权限判定；对既有黑名单内的写工具行为完全不变。
 
@@ -133,6 +133,34 @@ DENY: 检测到脚本语言递归删除目录，已拦截。 | python -c 'import
 - `./mvnw test` 全绿；守卫类注释与 `docs/hooks.md`/`docs/plugins.md` 高危拦截清单同步。
 - Python 跟随项：`command_guard.py` 增 `_indirect_execution_message`，`tests/unit/test_security_hardening.py` 补同载荷用例，SECURITY.md M2 边界声明撤销。
 
+### 2.6 扩展：原矩阵之外的盲区（2026-12-13）
+
+**发现经过**：Electron 侧复核 M2 落地情况时确认原三类载荷已闭环，但同一思路（"外层命令在白名单内，真正要执行的命令藏在参数里"）还有四类载荷能绕过全部守卫，且五端共有。
+
+| 盲区 | 示例载荷（AUTO 档原为放行） | 处理 |
+|------------|------|------|
+| 取值型包装命令 | `xargs rm -rf ~`、`timeout 5 rm -rf /`、`nice -n 5 sudo reboot`、`doas`、`strace`、`watch` | 解析器解开 `xargs`/`timeout`/`nice`/`doas`/`strace`/`watch`（`watch` 按 `sh -c` 拼接语义），内层命令进入候选；解开不消耗脚本嵌套预算 |
+| 多调用二进制 | `busybox rm -rf /`、`busybox -c "…"`、`toybox …` | 按小程序名展开，`busybox -c` 按 `sh -c` 脚本分析 |
+| 行内变量加载器 | `FOO=bar rm -rf /`、`GIT_PAGER=evil git log`、`EDITOR=vim git commit`、`export GIT_CONFIG_KEY_0=core.pager; git log` | `VAR=value` 记入环境赋值表而非占用命令位，再按加载器键清单拦截；键清单在原有基础上补 `git_pager`、`pager`、`git_editor`、`git_sequence_editor`、`git_external_diff`、`editor`、`visual` |
+| git 额外入口 | `git config alias.x '!rm -rf /'`、`git difftool -x evil.sh`、`git clone 'ext::…'`、`git --exec-path=/tmp/evil`、`git -c submodule.x.update='!…'` | `git config` 写入可执行键（读取、`--unset`、非可执行键放行）、`difftool -x/--extcmd`、`ext::` 传输、带值的 `--exec-path`、`submodule.<名>.update` 键 |
+| 分析预算耗尽 | 64 条无害命令占位后接 `rm -rf /` | 候选数或输入长度超预算时放宽预算重分析（16384 候选 / 1 MB），仍耗尽则拒绝 |
+
+**统一约束**：包装命令不得隐藏内层命令——`<包装> X` 的判定必须与 `X` 单独出现时一致；只收紧不放宽；不新增确认弹窗（AUTO 档下高危漏放补守卫，而非恢复确认）。
+
+**各端落点**：
+
+| 仓库 | 守卫 | 解析器 | 状态 |
+|------|------|--------|------|
+| Electron | `security.js`：`gitConfigWriteMessage`、`gitIndirectExecutionMessage`、`guardLoaderEnv`、`OVERFLOW_ANALYSIS_LIMITS` | `shell-command-analysis.js`：`unwrapValueWrapper`、`unwrapAppletWrapper`、`envAssignments` | 已提交 `574fb275`（2026-12-13，未 push） |
+| Java | `DangerousCommandGuard.java`：`indirectExecutionMessage` 扩展、`gitConfigWriteMessage`、`gitIndirectExecutionMessage`、`loaderEnvMessage` | `ShellCommandAnalysis.java`：`Limits.OVERFLOW` | 未提交 |
+| Python | `command_guard.py`：`_git_indirect_execution_message`、`_git_config_write_message`、`OVERFLOW_ANALYSIS_LIMITS` | `shell_analysis.py`：`AnalysisLimits`、`env_assignments` | 未提交（含 `SECURITY.md`、`CHANGELOG.md`） |
+| Node SDK | `src/security/command_guard.ts` | `src/security/shell_analysis.ts`：`OVERFLOW_ANALYSIS_OPTIONS` | 未提交 |
+| Go CLI | `security_helpers.go`：`guardIndirectExecution`、`gitIndirectExecutionMessage`、`guardLoaderEnvAssignments` | `splitShellSegments` 及包装展开 | 未提交；Go 原无 M2 守卫，本次首次补齐 |
+
+**验证**：五端全量测试通过；各端另用同一套独立矩阵探测（31 条应拦截、15 条应放行），结果均无偏差。Go CLI 有一处未覆盖：经 `EnvOverrides` 参数传入的加载器变量未按键清单检查，目前只检查命令行上的赋值。
+
+**已接受的代价**（AUTO 档下以下良性命令会被拒）：`PYTHONUNBUFFERED=1 python x.py`、`LD_LIBRARY_PATH=… ./bin`、`GIT_PAGER=cat git log`（改用 `git --no-pager`）、`git config alias.st status`、`git -c submodule.x.update=none …`、`EDITOR=vim git commit`。
+
 ---
 
 ## 三、实施顺序与工作量
@@ -143,7 +171,8 @@ DENY: 检测到脚本语言递归删除目录，已拦截。 | python -c 'import
 | 2 | M2 守卫补盲 + 测试（无兼容性破坏，可先行） | ✅ 2026-12-01 Java 落地（indirectExecutionMessage + DangerousCommandGuardTest 扩充；AJ-1 真实 deny 矩阵通过） |
 | 3 | H1 白名单化 + ToolCatalog 同步 + run_subtask 入黑名单 + 测试 + 文档/CHANGELOG | ✅ 2026-12-01 Java 落地（READONLY_TOOLS/isReadOnly + PermissionGate D3-A + ToolCatalog.visible 同步 + docs/hooks.md 迁移指引；AJ-3 真实验收通过） |
 | 4 | Python 仓跟随实施（P4 模式，独立提交） | ✅ 2026-11-29 完成（先行落地，892 passed 门禁全绿） |
-| 5 | Electron 侧 M2 同步（桌面团队，按本提案 deny 矩阵） | 桌面团队排期 |
+| 5 | Electron 侧 M2 同步（按本提案 deny 矩阵） | ✅ 2026-12-11 复核确认已落地（`security.js` `indirectExecutionMessage`，含嵌套递归） |
+| 6 | M2 扩展：补包装命令、行内变量、git 额外入口、预算耗尽四类盲区，并同步到 Java / Python / Node SDK / Go CLI（见 §2.6） | ✅ 2026-12-13 五端代码与测试落地；Electron 已提交 `574fb275`，其余四仓**未提交**，待各仓维护者提交 |
 
 M2 与 H1 相互独立，可分批合入；H1 属破坏性收紧，建议随 minor 版本并在 CHANGELOG 标注迁移指引。
 
@@ -167,7 +196,7 @@ M2 与 H1 相互独立，可分批合入；H1 属破坏性收紧，建议随 min
 |------|------|-----------|
 | H1 收紧破坏存量 READONLY + MCP/自定义工具部署 | 工具调用被 DENY | 显式 allow 规则/自定义 PermissionHook 豁免；CHANGELOG 迁移指引；必要时按 D1-B 降级 |
 | M2 误杀合法 `find -exec`/`git -c` 用法 | 少量良性命令被拒 | D2-B 细粒度判定；或 allow 规则豁免；deny 消息给出明确原因便于使用方配置 |
-| 三仓不同步落地产生语义漂移 | 同一载荷在不同端判定不一致 | 本提案作为唯一 deny 矩阵权威；Python 跟随项已登记其权威计划 §14.3；Electron 同步列入步骤 5 |
+| 五端不同步落地产生语义漂移 | 同一载荷在不同端判定不一致 | 本提案作为唯一 deny 矩阵权威（原矩阵见 §2.4，扩展矩阵见 §2.6）；Python 跟随项已登记其权威计划 §14.3；Electron 已闭环，Node SDK 与 Go CLI 随 2026-12-13 扩展首次纳入，提交状态见 §三步骤 6 |
 | 与既有 Phase AH–AL / R1–R4 测试回归 | 权限相关断言失败 | 改动只收紧名单外分支，黑名单内行为不变；`PermissionGateTest`/`DangerousCommandGuardTest` 全量回归 |
 
 ---
@@ -177,8 +206,9 @@ M2 与 H1 相互独立，可分批合入；H1 属破坏性收紧，建议随 min
 1. ✅ D1/D2/D3 定案记录回填本文档（2026-11-29，用户确认，A/A/A，见 §四决策记录）。
 2. ✅ Java 代码 + 测试落地（2026-12-01），`./mvnw test` 全绿，`PermissionGate` 偏差注释与 docs/hooks.md 同步；R5 批次 4 AJ-1/2/3 真实验收 47/47 通过。
 3. ✅ Python 跟随实施完成并在其权威计划 §14.3 回填闭环（2026-11-29，「H1/M2 跟随实施」小节）；SECURITY.md 对应边界声明已撤销并移入保护清单。
-4. ⬜ Electron M2 同步状态单独跟踪（不阻塞 Java/Python 闭环，但须登记）。
+4. ✅ Electron M2 同步已落地并复核（2026-12-11）。
 5. ✅ 本提案状态已更新为"Java/Python 双侧实施完成"（2026-12-01）；真实验收以 R5 批次 4 AJ-1/2/3 为准，非仅本地测试。
+6. ⬜ M2 扩展在 Java / Python / Node SDK / Go CLI 四仓的改动待提交（Electron 已提交）；Go CLI 经 `EnvOverrides` 传入的加载器变量尚未检查。
 
 ---
 
