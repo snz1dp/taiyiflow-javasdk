@@ -74,7 +74,7 @@ flowchart LR
 | `client_id` / `device_id` / `client_type` | 客户端标识；`client_type` 默认 `device`，可经 Builder、worker.yml、starter 三层配置，单次请求显式值优先。服务端按 `client_type` 合并默认内置技能（改为 `desktop` 会改变同一 flow 的技能集） |
 | `principal_id` / `actor_principal_id` | 会话归属主体与调用者主体的静态默认值，可经 Builder `principalId(...)` / `actorPrincipalId(...)` 提供，单次请求显式值优先 |
 | `async` | 非流式运行时由 `FlowRunClient` 写入：`submitAsync` 为 true，同步 `run` 为 false |
-| `runtime_strategy` / `command_execution_target` / `max_iterations` / `agent_continue_windows` / `agent_inputs` / `master_flow_id` / `output_component` | 后端定义的运行参数。SDK 提供读写方法并在重试、重复与重启时原样复制，但会话流程本身不会为它们赋值，需要时由调用方在请求上显式设置 |
+| `command_execution_target` / `max_iterations` / `agent_continue_windows` / `agent_inputs` / `master_flow_id` / `output_component` | 后端定义的运行参数。SDK 提供读写方法并在重试、重复与重启时原样复制，但会话流程本身不会为它们赋值，需要时由调用方在请求上显式设置 |
 
 ### 服务器推送事件（SSE）
 

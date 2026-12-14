@@ -164,7 +164,6 @@ class ChatRequestTest {
     @Test
     void serializesPhaseAlFields() throws Exception {
         ChatRequest request = new ChatRequest("Hi", "s-al");
-        request.setRuntimeStrategy("hermes");
         request.setCommandExecutionTarget("client");
         request.setMaxIterations(40);
         request.setAgentContinueWindows(3);
@@ -175,7 +174,6 @@ class ChatRequestTest {
         request.setActorPrincipalId("actor-1");
 
         var json = mapper.readTree(mapper.writeValueAsString(request));
-        assertEquals("hermes", json.required("runtime_strategy").asText());
         assertEquals("client", json.required("command_execution_target").asText());
         assertEquals(40, json.required("max_iterations").asInt());
         assertEquals(3, json.required("agent_continue_windows").asInt());
@@ -189,7 +187,7 @@ class ChatRequestTest {
     @Test
     void omitsPhaseAlFieldsWhenUnset() throws Exception {
         String json = mapper.writeValueAsString(new ChatRequest("Hi", "s-al"));
-        for (String field : List.of("runtime_strategy", "command_execution_target", "max_iterations",
+        for (String field : List.of("command_execution_target", "max_iterations",
                 "agent_continue_windows", "agent_inputs", "master_flow_id", "output_component",
                 "principal_id", "actor_principal_id")) {
             assertFalse(json.contains("\"" + field + "\""), "unexpected field: " + field);
@@ -199,7 +197,6 @@ class ChatRequestTest {
     @Test
     void copyOptionsFromCarriesPhaseAlFields() throws Exception {
         ChatRequest source = new ChatRequest("Hi", "s-al");
-        source.setRuntimeStrategy("default");
         source.setCommandExecutionTarget("server");
         source.setMaxIterations(10);
         source.setAgentContinueWindows(0);
@@ -210,7 +207,6 @@ class ChatRequestTest {
         source.setActorPrincipalId("actor-1");
         ChatRequest target = new ChatRequest();
         target.copyOptionsFrom(source);
-        assertEquals("default", target.getRuntimeStrategy());
         assertEquals("server", target.getCommandExecutionTarget());
         assertEquals(10, target.getMaxIterations());
         assertEquals(0, target.getAgentContinueWindows());

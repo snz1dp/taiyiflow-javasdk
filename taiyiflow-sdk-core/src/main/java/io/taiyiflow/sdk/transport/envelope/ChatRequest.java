@@ -144,9 +144,6 @@ public class ChatRequest {
     @JsonProperty("cross_session_memory_enabled")
     private Boolean crossSessionMemoryEnabled;
 
-    @JsonProperty("runtime_strategy")
-    private String runtimeStrategy;
-
     @JsonProperty("command_execution_target")
     private String commandExecutionTarget;
 
@@ -531,14 +528,6 @@ public class ChatRequest {
         this.crossSessionMemoryEnabled = crossSessionMemoryEnabled;
     }
 
-    public String getRuntimeStrategy() {
-        return runtimeStrategy;
-    }
-
-    public void setRuntimeStrategy(String runtimeStrategy) {
-        this.runtimeStrategy = runtimeStrategy;
-    }
-
     public String getCommandExecutionTarget() {
         return commandExecutionTarget;
     }
@@ -624,7 +613,6 @@ public class ChatRequest {
         this.clientContextDir = source.clientContextDir;
         this.longTermMemoryEnabled = source.longTermMemoryEnabled;
         this.crossSessionMemoryEnabled = source.crossSessionMemoryEnabled;
-        this.runtimeStrategy = source.runtimeStrategy;
         this.commandExecutionTarget = source.commandExecutionTarget;
         this.maxIterations = source.maxIterations;
         this.agentContinueWindows = source.agentContinueWindows;

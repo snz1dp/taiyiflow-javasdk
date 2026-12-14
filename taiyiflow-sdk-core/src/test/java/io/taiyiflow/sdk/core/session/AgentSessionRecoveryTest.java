@@ -143,8 +143,7 @@ class AgentSessionRecoveryTest {
         // GS-E R-1 regression: recoveryRequest() must replay the original request_type
         // (Electron assits-chat-core sends request_type on resume too). Omitting it lets
         // the backend fall back to the client_type default (desktop -> agent -> hermes),
-        // which mismatches the checkpoint runtime_strategy of an ask run and blocks resume
-        // with agent_loop_runtime_strategy_mismatch.
+        // which mismatches the checkpoint of an ask run and blocks resume.
         streamBehaviors.add(this::initialRunAndHold);
         streamBehaviors.add((exchange, request) -> complete(exchange));
         agent = TaiyiAgent.builder()
