@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class PlatformProbeClientTest {
 
     @Test
-    void openProbesOmitAuthWhileVersionKeepsIt() throws Exception {
+    void allProbesRequireAuth() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         Map<String, String> authByPath = new ConcurrentHashMap<>();
         Map<String, String> credentialByPath = new ConcurrentHashMap<>();
@@ -43,10 +43,11 @@ class PlatformProbeClientTest {
             probes.healthCheck();
             probes.version();
 
-            assertEquals("", authByPath.get("/health"));
-            assertEquals("", credentialByPath.get("/health"));
-            assertEquals("", authByPath.get("/api/health_check"));
-            assertEquals("", credentialByPath.get("/api/health_check"));
+            // All endpoints now require auth (gateway intercepts anonymous access)
+            assertEquals("Bearer key", authByPath.get("/health"));
+            assertEquals("p1", credentialByPath.get("/health"));
+            assertEquals("Bearer key", authByPath.get("/api/health_check"));
+            assertEquals("p1", credentialByPath.get("/api/health_check"));
             assertEquals("Bearer key", authByPath.get("/api/v1/version"));
             assertEquals("p1", credentialByPath.get("/api/v1/version"));
         } finally {

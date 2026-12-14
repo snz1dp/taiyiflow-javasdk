@@ -245,7 +245,7 @@ sequenceDiagram
 
 ### 各连接如何携带令牌
 
-- **REST**：`RestClient` 在每次请求时调用 `accessToken` 供应器取最新令牌，放入 `Authorization: Bearer`，随后附加 `credentialHeaders`。所有请求固定带 `Accept: application/json`。健康探针等免鉴权接口使用 `getUnauthenticated`，不带任何凭证头。
+- **REST**：`RestClient` 在每次请求时调用 `accessToken` 供应器取最新令牌，放入 `Authorization: Bearer`，随后附加 `credentialHeaders`。所有请求固定带 `Accept: application/json`。`getUnauthenticated` 保留为通用匿名 GET 能力（不带凭证头、不触发换牌），但健康探针等接口经取证均需登录态（网关拦截匿名访问为 302/401），SDK 已改为鉴权调用。
 - **对话 WS 与协同 WS**：先附加 `credentialHeaders`，再添加 Bearer 头；如果 `credentialHeaders` 中已经包含 `Authorization`，则以它为准。每次建连都重新读取令牌，重连不缓存过期值。
 - **外部回填**：`ExternalToolResultClient` 走独立的服务通道地址 `serviceBaseUrl`，使用 Builder 的 `externalCredential` 或 `X-Taiyi-Result-Token`，详见 [execution-control.md](execution-control.md)。
 - **网关身份头**：经网关部署时，后端的实际身份取自网关注入的 `X-Credential-*` 头。直连后端的部署需要通过 `credentialHeaders` 自行提供这些头。
@@ -305,7 +305,7 @@ sequenceDiagram
 | `IntentionClient` | `/api/v1/agents/flows/{flow}/runs/{run}/intention`、`.../messages/{msg}/intention` | 意图记录查询；404 返回 null（无记录），403 抛出 |
 | `ClientDirectoryClient` | `/api/v1/agents/client/online-desktops`、`/api/v1/agents/client/principals` | 在线桌面（派发前过滤 `can_receive_task=false`）与主体目录 |
 | `QuotaCreditClient` | `/api/v1/quotas/*`、`/api/v1/credits/*` | 配额用量/预检、积分余额/预检 |
-| `PlatformProbeClient` | `/health`、`/api/health_check`、`/api/v1/version` | 平台依赖探针（前两个免鉴权）与版本信息 |
+| `PlatformProbeClient` | `/health`、`/api/health_check`、`/api/v1/version` | 平台依赖探针与版本信息（均需登录态，网关拦截匿名访问） |
 | `AgentAppClient` / `AgentPluginClient` | `/api/v1/agents/agent-apps`、`/api/v1/agents/plugins` | AgentApp 与插件目录只读查询 |
 
 ### 非流式运行

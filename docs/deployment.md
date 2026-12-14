@@ -585,7 +585,7 @@ curl -sS -o /dev/null -D - \
 
 建议至少记录 workerId、taskId、执行状态、回报未知数量和重连失败次数。日志中不得出现令牌或完整的业务结果。回调的详细说明见 [digital-worker.md](digital-worker.md) 的「观测」一节。
 
-如果需要核对平台的依赖是否正常，可以通过 `worker.probes()` 调用平台的探活接口：`GET /health` 检查存活，`GET /api/health_check` 检查存储、对话和数据库各项是否就绪，两者都免鉴权；`GET /api/v1/version` 返回版本信息，需要登录。这些接口探测的是平台，SDK 自身仍然不提供 HTTP 健康端口。
+如果需要核对平台的依赖是否正常，可以通过 `worker.probes()` 调用平台的探活接口：`GET /health` 检查存活，`GET /api/health_check` 检查存储、对话和数据库各项是否就绪，`GET /api/v1/version` 返回版本信息；三者均需登录态（网关对匿名访问返回 302/401）。这些接口探测的是平台，SDK 自身仍然不提供 HTTP 健康端口。
 
 ### 常见部署问题排查
 
