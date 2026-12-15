@@ -189,3 +189,11 @@ extensions:
 # login-path-patterns:
 #   - /sso/auth
 #   - /portal/signin
+
+# 本地 liveness endpoint（容器探针）；port 0 或缺失时禁用。
+# 镜像 Python SDK 的 health_check 部分。
+# 启用后 SDK 在 connection.ready 之后绑定该端口，GET /health 返回 JSON 状态。
+# ONLINE/BUSY 返回 200，OFFLINE/PAUSED 返回 503。
+health-check:
+  port: ${TAIYIFLOW_HEALTH_PORT:0}
+  host: ${TAIYIFLOW_HEALTH_HOST:127.0.0.1}

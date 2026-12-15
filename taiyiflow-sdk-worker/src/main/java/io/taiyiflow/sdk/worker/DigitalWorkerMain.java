@@ -103,6 +103,9 @@ public final class DigitalWorkerMain {
         }
         configureTools(builder, config, auth, secrets);
         configureRequestDefaults(builder, config.request());
+        if (config.healthCheck() != null && config.healthCheck().port() > 0) {
+            builder.healthCheck(config.healthCheck());
+        }
         return builder.build();
     }
 

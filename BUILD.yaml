@@ -38,6 +38,9 @@ service:
     - TAIYIFLOW_SKILLS_ENABLED=false
     # 浏览器模式：DISABLED | HEADLESS | REMOTE_CDP（默认禁用）
     - TAIYIFLOW_BROWSER_MODE=DISABLED
+    # 本地 liveness 探针端口（0 禁用；容器探针建议 8080）
+    - TAIYIFLOW_HEALTH_PORT=0
+    - TAIYIFLOW_HEALTH_HOST=127.0.0.1
   # 数据卷（持久卷：workspace / runtime-state / 加密凭证存储）
   volumes:
     - taiyiflow-worker-state:/var/lib/taiyiflow/worker

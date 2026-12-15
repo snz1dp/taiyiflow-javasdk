@@ -30,4 +30,9 @@ USER taiyiflow
 ENV TAIYIFLOW_WORKER_CONFIG=/config/worker.yml
 VOLUME ["/var/lib/taiyiflow/worker", "/var/lib/taiyiflow/runtime-state", "/var/lib/taiyiflow-credentials"]
 STOPSIGNAL SIGTERM
+# Liveness probe: GET /health returns 200 when ONLINE/BUSY, 503 when OFFLINE/PAUSED.
+# Uses a tiny Java probe class bundled in the fat jar (JRE image has no curl/wget).
+# Port 0 (default) disables the endpoint; set TAIYIFLOW_HEALTH_PORT=8080 to enable.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD java -cp /app/worker.jar io.taiyiflow.sdk.worker.HealthProbe || exit 1
 ENTRYPOINT ["java", "-cp", "/app/worker.jar:/app/lib/*", "io.taiyiflow.sdk.worker.DigitalWorkerMain"]

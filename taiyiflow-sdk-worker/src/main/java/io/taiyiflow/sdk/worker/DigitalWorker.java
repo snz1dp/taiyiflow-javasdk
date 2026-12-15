@@ -111,6 +111,8 @@ public final class DigitalWorker {
     private final int fallbackSessionConcurrency;
     // Default-flow fallback (explicit flow id or USE_SERVER_DEFAULT_FLOW); null = fail fast.
     private final String defaultFlowId;
+    // Local liveness endpoint for container probes (worker.yml health-check:); null = disabled.
+    private final WorkerConfig.HealthCheck healthCheck;
     private final WorkerRuntime runtime;
     private final AtomicBoolean stopped = new AtomicBoolean();
 
@@ -129,6 +131,8 @@ public final class DigitalWorker {
     private volatile PlatformTaskReporter platformReporter;
     // N-3: resolved device-name (configured or host name default), set in start().
     private volatile String deviceName;
+    // Local liveness server started after connection.ready; null when health-check is disabled.
+    private volatile WorkerHealthServer healthServer;
     private boolean started;
 
     private DigitalWorker(Builder builder) {
@@ -328,6 +332,7 @@ public final class DigitalWorker {
         this.shellCommandTimeout = builder.shellCommandTimeout;
         this.maxSessionConcurrency = builder.maxSessionConcurrency;
         this.fallbackSessionConcurrency = builder.fallbackSessionConcurrency;
+        this.healthCheck = builder.healthCheck;
         this.runtime = new WorkerRuntime(builder.concurrency);
     }
 
@@ -446,6 +451,17 @@ public final class DigitalWorker {
                 throw new IllegalStateException("Collaboration connection was not ready before timeout");
             }
             notifyHooks(hook -> hook.onReady(this));
+            // Local liveness endpoint: start after connection.ready so the probe only
+            // returns 200 when the worker is actually accepting tasks. Port 0 disables it.
+            if (healthCheck != null && healthCheck.port() > 0) {
+                try {
+                    healthServer = new WorkerHealthServer(healthCheck, this);
+                    healthServer.start();
+                } catch (Exception e) {
+                    log.warn("Failed to start health server on {}: {}; liveness probe unavailable",
+                            healthCheck.host(), healthCheck.port(), e);
+                }
+            }
         } catch (Exception e) {
             notifyHooks(hook -> hook.onError("start", e));
             CollaborationPlugin current = collaboration;
@@ -550,6 +566,16 @@ public final class DigitalWorker {
             }
         } finally {
             runtime.offline();
+            // Stop the health server before draining so probes see OFFLINE (503) during
+            // the drain window; the container platform then knows not to route new work.
+            WorkerHealthServer server = healthServer;
+            if (server != null) {
+                try {
+                    server.stop();
+                } catch (Exception e) {
+                    log.warn("Failed to stop health server", e);
+                }
+            }
             if (subtaskOrchestrator != null) {
                 subtaskOrchestrator.close();
             }
@@ -1070,6 +1096,8 @@ public final class DigitalWorker {
         private int subtaskMaxTasks = 16;
         private int subtaskMaxParallelism = 4;
         private Duration subtaskTimeout = Duration.ofHours(1);
+        // Local liveness endpoint for container probes; null = disabled (port 0).
+        private WorkerConfig.HealthCheck healthCheck;
         private String clientType;
         private String collaborationClientType;
         private String configuredPrincipalId;
@@ -1361,6 +1389,15 @@ public final class DigitalWorker {
                 throw new IllegalArgumentException("subtaskTimeout must be positive");
             }
             this.subtaskTimeout = value;
+            return this;
+        }
+
+        /**
+         * Local liveness endpoint for container probes (worker.yml {@code health-check:}).
+         * Port 0 or null disables the server; the default is disabled.
+         */
+        public Builder healthCheck(WorkerConfig.HealthCheck value) {
+            this.healthCheck = value;
             return this;
         }
 

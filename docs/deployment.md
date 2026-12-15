@@ -338,6 +338,15 @@ auth:
 | `extensions.hooks` | 观察钩子 `WorkerHook` 的实现类名列表 | `[]` | 需要接入日志、指标或追踪时配置 |
 | `extensions.task-reporter` | 任务回报器的实现类名 | 使用内置的平台回报器 | 需要自定义任务状态与结果的回报方式时配置 |
 
+#### 健康检查
+
+| 键 | 作用 | 默认值 | 何时需要改 |
+|----|------|--------|------------|
+| `health-check.port` | 本地 liveness 端点端口；0 或缺失时禁用 | `0`（禁用） | 容器平台需要 HTTP 探针时设置为具体端口（如 `8080`） |
+| `health-check.host` | 绑定地址 | `127.0.0.1` | 需要跨容器访问探针时改为 `0.0.0.0` |
+
+启用后，SDK 在协同连接收到 `connection.ready` 之后绑定该端口。`GET /health` 返回 JSON：`{"status":"ok","state":"ONLINE","activeTasks":0}`（200）或 `{"status":"unavailable","state":"OFFLINE","activeTasks":0}`（503）。容器镜像内置 `HealthProbe` 探针类，`Dockerfile` 的 `HEALTHCHECK` 通过它探测，无需 curl 或 wget。环境变量 `TAIYIFLOW_HEALTH_PORT` 和 `TAIYIFLOW_HEALTH_HOST` 可覆盖配置。
+
 ### extensions 加载机制
 
 所有扩展类都通过**当前类路径反射加载**，并要求类有 public 的无参构造函数。SDK 不使用 ServiceLoader，也不做依赖注入。
@@ -382,7 +391,7 @@ docker run -d --name taiyiflow-worker \
 ### 运行约束
 
 - **单副本**：同一 workerId 只运行一个容器副本，编排使用 Recreate 而不是滚动更新。SDK 不做主备、选举或隔离（fencing）。
-- **无 HTTP 端口**：SDK 不提供健康检查端点，不要把探针配置成访问容器端口。就绪以协同连接收到 `connection.ready` 和平台在线状态（presence）为准，存活检测和拉起由容器平台负责。
+- **本地 liveness 端点（可选）**：`worker.yml` 的 `health-check:` 段启用后，SDK 在协同连接收到 `connection.ready` 之后绑定配置端口，`GET /health` 返回 JSON 状态（`ONLINE`/`BUSY` 返回 200，`OFFLINE`/`PAUSED` 返回 503）。端口为 0 或缺失时禁用。容器镜像内置 `HealthProbe` 探针类，`Dockerfile` 的 `HEALTHCHECK` 指令通过它探测端点，无需 curl 或 wget。启用时设置 `TAIYIFLOW_HEALTH_PORT=8080`（或其他端口），容器平台可配置 HTTP 探针指向该端口。未启用时，存活检测仍由容器平台的进程级检测负责。
 - **停机**：收到 SIGTERM 后，SDK 关闭协同连接、本地脱离全部在途执行、按 `drain-timeout` 排空，最后释放资源。流程详见 [single-instance-container.md](single-instance-container.md)。
 - **重启对账**：SDK 先重建连接，再分页拉取近期任务，只有状态为 `pending` 且未请求取消的任务会被自动执行。平台侧仍在运行且带有等待中工具调用的任务会被被动收养，等待平台恢复通知，绝不重新执行。
 
@@ -585,7 +594,9 @@ curl -sS -o /dev/null -D - \
 
 建议至少记录 workerId、taskId、执行状态、回报未知数量和重连失败次数。日志中不得出现令牌或完整的业务结果。回调的详细说明见 [digital-worker.md](digital-worker.md) 的「观测」一节。
 
-如果需要核对平台的依赖是否正常，可以通过 `worker.probes()` 调用平台的探活接口：`GET /health` 检查存活，`GET /api/health_check` 检查存储、对话和数据库各项是否就绪，`GET /api/v1/version` 返回版本信息；三者均需登录态（网关对匿名访问返回 302/401）。这些接口探测的是平台，SDK 自身仍然不提供 HTTP 健康端口。
+如果需要核对平台的依赖是否正常，可以通过 `worker.probes()` 调用平台的探活接口：`GET /health` 检查存活，`GET /api/health_check` 检查存储、对话和数据库各项是否就绪，`GET /api/v1/version` 返回版本信息；三者均需登录态（网关对匿名访问返回 302/401）。这些接口探测的是平台，SDK 自身不提供 HTTP 健康端口。
+
+SDK 自身提供可选的本地 liveness 端点（`worker.yml` 的 `health-check:` 段），用于容器平台的 HTTP 探针。启用后，SDK 在协同连接收到 `connection.ready` 之后绑定配置端口，`GET /health` 返回 JSON 状态：`ONLINE`/`BUSY` 返回 200，`OFFLINE`/`PAUSED` 返回 503。端口为 0 或缺失时禁用。详见下文「运行约束」一节。
 
 ### 常见部署问题排查
 

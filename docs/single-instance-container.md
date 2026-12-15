@@ -20,7 +20,7 @@
 
 ## 心跳检测与快速拉起的分工
 
-数字人进程不监听 HTTP 端口，也不提供健康检查端点。在线状态以两个信号为准：SDK 收到协同连接的 `connection.ready`，以及平台侧的在线状态。存活的保障由 SDK 和容器平台分担：
+数字人进程默认不监听 HTTP 端口。在线状态以两个信号为准：SDK 收到协同连接的 `connection.ready`，以及平台侧的在线状态。存活的保障由 SDK 和容器平台分担：
 
 | 场景 | SDK 的行为 | 容器平台需要做的事 |
 |------|------------|--------------------|
@@ -32,7 +32,13 @@
 
 被踢下线时进程的退出码是 0，因此重启策略必须是 `always`。`on-failure` 只在非零退出码时重启，会让容器在被踢下线后一直处于停止状态。
 
-存活探针请使用进程级检测，不要配置成访问容器端口的 HTTP 探针，那一定会失败。
+### 可选的本地 liveness 端点
+
+`worker.yml` 的 `health-check:` 段可以启用本地 HTTP 探针端点。启用后，SDK 在协同连接收到 `connection.ready` 之后绑定配置端口，`GET /health` 返回 JSON 状态：`ONLINE`/`BUSY` 返回 200，`OFFLINE`/`PAUSED` 返回 503。端口为 0 或缺失时禁用。
+
+容器镜像内置 `HealthProbe` 探针类，`Dockerfile` 的 `HEALTHCHECK` 指令通过它探测端点，无需 curl 或 wget。启用时设置 `TAIYIFLOW_HEALTH_PORT=8080`（或其他端口），容器平台可配置 HTTP 探针指向该端口。
+
+未启用时，存活探针请使用进程级检测，不要配置成访问容器端口的 HTTP 探针，那一定会失败。
 
 ## 优雅停机
 
@@ -131,7 +137,7 @@ sequenceDiagram
 - [ ] 终止宽限期大于 `execution.drain-timeout`。
 - [ ] 已挂载工作区、`state-dir` 和凭证三个独立的持久卷，`worker.yml` 中配置了 `state-dir`。
 - [ ] 令牌由 Secret 引用注入，没有写入命令历史或 `worker.yml`。
-- [ ] 容器探针是进程级检测，没有配置 HTTP 探针。
+- [ ] 容器探针：启用 `health-check` 时配置 HTTP 探针指向该端口；未启用时使用进程级检测。
 
 构建和启动的命令如下，逐项说明见 [deployment.md](deployment.md)：
 

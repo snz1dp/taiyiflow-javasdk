@@ -26,7 +26,19 @@ public record WorkerConfig(
         Permission permission,
         String serviceBaseUrl,
         String authBaseUrl,
-        List<String> loginPathPatterns) {
+        List<String> loginPathPatterns,
+        HealthCheck healthCheck) {
+
+    /** Source-compatible constructor for callers predating health-check. */
+    public WorkerConfig(String baseUrl, Auth auth, Identity identity, Path workspace, String clientId,
+                        String deviceId, RecoveryPolicy recoveryPolicy, PermissionPolicy permissionPolicy,
+                        Approval approval, Execution execution, Extensions extensions, Path stateDir, Outbox outbox,
+                        Tools tools, Request request, Permission permission, String serviceBaseUrl,
+                        String authBaseUrl, List<String> loginPathPatterns) {
+        this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
+                approval, execution, extensions, stateDir, outbox, tools, request, permission,
+                serviceBaseUrl, authBaseUrl, loginPathPatterns, null);
+    }
 
     /** Source-compatible constructor for callers predating login-path-patterns. */
     public WorkerConfig(String baseUrl, Auth auth, Identity identity, Path workspace, String clientId,
@@ -36,7 +48,7 @@ public record WorkerConfig(
                         String authBaseUrl) {
         this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
                 approval, execution, extensions, stateDir, outbox, tools, request, permission,
-                serviceBaseUrl, authBaseUrl, null);
+                serviceBaseUrl, authBaseUrl, null, null);
     }
 
     public WorkerConfig {
@@ -51,6 +63,7 @@ public record WorkerConfig(
         permission = permission == null ? new Permission(null, null, null) : permission;
         // Null keeps the RestClient built-in defaults; blank entries are dropped there.
         loginPathPatterns = loginPathPatterns == null ? null : List.copyOf(loginPathPatterns);
+        healthCheck = healthCheck == null ? new HealthCheck(null, null) : healthCheck;
     }
 
     /** Source-compatible constructor for callers predating the fine-grained permission section. */
@@ -436,6 +449,20 @@ public record WorkerConfig(
             maxEntryBytes = maxEntryBytes == null ? 1024L * 1024L : maxEntryBytes;
             maxTotalBytes = maxTotalBytes == null ? 16L * 1024L * 1024L : maxTotalBytes;
             maxRetries = maxRetries == null ? 32 : maxRetries;
+        }
+    }
+
+    /**
+     * Local liveness endpoint (worker.yml {@code health-check:}); port 0 or absent disables it.
+     * Mirrors the Python SDK's {@code health_check} section.
+     */
+    public record HealthCheck(Integer port, String host) {
+        public HealthCheck {
+            port = port == null ? 0 : port;
+            host = host == null || host.isBlank() ? "127.0.0.1" : host;
+            if (port < 0 || port > 65535) {
+                throw new IllegalArgumentException("health-check.port must be between 0 and 65535");
+            }
         }
     }
 

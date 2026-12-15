@@ -130,3 +130,11 @@ extensions:
 #   device-id: backend-device-1
 #   credential-file: /var/lib/taiyiflow-credentials/credentials.json
 #   key-file: /var/lib/taiyiflow-credentials/encryption.key
+
+# Local liveness endpoint (container probe); port 0 or absent disables it.
+# Mirrors the Python SDK's health_check section.
+# When enabled, the SDK binds this port after connection.ready; GET /health returns JSON status.
+# ONLINE/BUSY returns 200, OFFLINE/PAUSED returns 503.
+health-check:
+  port: ${TAIYIFLOW_HEALTH_PORT:0}
+  host: ${TAIYIFLOW_HEALTH_HOST:127.0.0.1}
