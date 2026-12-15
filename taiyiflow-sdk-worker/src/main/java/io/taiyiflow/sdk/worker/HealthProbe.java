@@ -19,15 +19,30 @@ import java.time.Duration;
  */
 public final class HealthProbe {
 
+    private HealthProbe() {
+    }
+
     public static void main(String[] args) {
-        String port = System.getenv("TAIYIFLOW_HEALTH_PORT");
-        String host = System.getenv("TAIYIFLOW_HEALTH_HOST");
-        if (port == null || port.isBlank() || "0".equals(port.trim())) {
+        System.exit(probe(System.getenv("TAIYIFLOW_HEALTH_PORT"), System.getenv("TAIYIFLOW_HEALTH_HOST")));
+    }
+
+    /**
+     * Probe the local liveness endpoint and return the process exit code.
+     *
+     * <p>Extracted from {@link #main} so the decision table is unit-testable without spawning a
+     * JVM or mutating environment variables.
+     *
+     * @param portValue raw value of {@code TAIYIFLOW_HEALTH_PORT} (may be null/blank)
+     * @param hostValue raw value of {@code TAIYIFLOW_HEALTH_HOST} (may be null/blank)
+     * @return 0 when the endpoint is disabled or healthy (HTTP 200), 1 otherwise
+     */
+    static int probe(String portValue, String hostValue) {
+        if (portValue == null || portValue.isBlank() || "0".equals(portValue.trim())) {
             // Endpoint disabled; nothing to probe.
-            System.exit(0);
+            return 0;
         }
-        String effectiveHost = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
-        String url = "http://" + effectiveHost + ":" + port.trim() + "/health";
+        String effectiveHost = (hostValue == null || hostValue.isBlank()) ? "127.0.0.1" : hostValue.trim();
+        String url = "http://" + effectiveHost + ":" + portValue.trim() + "/health";
         try {
             HttpClient client = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(3))
@@ -38,10 +53,10 @@ public final class HealthProbe {
                     .GET()
                     .build();
             HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
-            System.exit(response.statusCode() == 200 ? 0 : 1);
+            return response.statusCode() == 200 ? 0 : 1;
         } catch (Exception e) {
             System.err.println("Health probe failed: " + e.getMessage());
-            System.exit(1);
+            return 1;
         }
     }
 }
