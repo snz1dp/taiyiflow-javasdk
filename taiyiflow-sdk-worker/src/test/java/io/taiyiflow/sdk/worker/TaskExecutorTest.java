@@ -106,6 +106,27 @@ class TaskExecutorTest {
     }
 
     @Test
+    void pendingSnapshotDoesNotBlockBackfillDispatch() {
+        RecordingReporter reporter = new RecordingReporter();
+        AtomicInteger executions = new AtomicInteger();
+        TaskExecutor executor = new TaskExecutor((task, progress) -> {
+            executions.incrementAndGet();
+            return "done";
+        }, reporter);
+        CollaborationPlugin.TaskDispatch task = task("task-1");
+
+        // tasks.recent replays the queued task as pending (version 3) right before task.dispatch
+        // delivers the same task (version 4). The pending snapshot must not occupy the registry.
+        executor.reconcile(MAPPER.createObjectNode()
+                .put("task_id", "task-1").put("status", "pending").put("version", 3));
+
+        assertEquals(0, executor.registrySize());
+        assertEquals(TaskExecutionState.SUCCESS, executor.execute(task));
+        assertEquals(1, executions.get());
+        assertEquals(List.of("running", "success:done"), reporter.events);
+    }
+
+    @Test
     void scheduleRunsUseRunRecordIdentity() {
         RecordingReporter reporter = new RecordingReporter();
         AtomicInteger executions = new AtomicInteger();

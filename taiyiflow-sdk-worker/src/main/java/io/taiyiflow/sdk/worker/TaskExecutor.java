@@ -493,11 +493,20 @@ public final class TaskExecutor {
         if (key == null) {
             return;
         }
-        TaskExecutionState platformState = switch (snapshot.path("status").asText("")) {
+        String status = snapshot.path("status").asText("");
+        // A "pending" snapshot must NOT occupy the registry: pending means the platform has not
+        // handed this task to the terminal yet, and tasks.recent replays the same task right
+        // before task.dispatch. Registering it here made prepare() reject that very dispatch as a
+        // duplicate of a non-terminal record, so queued backfill tasks (delivery_policy=
+        // queue_until_online) were never executed while the platform kept them pending.
+        if ("pending".equals(status)) {
+            return;
+        }
+        TaskExecutionState platformState = switch (status) {
             case "success" -> TaskExecutionState.SUCCESS;
             case "failed", "offline", "timeout" -> TaskExecutionState.FAILED;
             case "cancelled" -> TaskExecutionState.CANCELLED;
-            case "dispatched", "acknowledged", "running", "pending" -> TaskExecutionState.REPORT_UNKNOWN;
+            case "dispatched", "acknowledged", "running" -> TaskExecutionState.REPORT_UNKNOWN;
             default -> null;
         };
         if (platformState == null) {

@@ -604,9 +604,11 @@ String principalId();                 // connection.ready 确认的协同主体 
 
 | 平台状态 | 本地处理 |
 |----------|----------|
-| `pending` 且未请求取消 | 自动执行 |
+| `pending` 且未请求取消 | 不占用执行注册表，由随后的 `task.dispatch` 正常执行 |
 | `dispatched`、`acknowledged`、`running` | 只对账，本地记为 `REPORT_UNKNOWN`，不重放 |
 | `success`、`failed`、`offline`、`timeout`、`cancelled` | 作为终态校正本地状态，并清掉待回报的记录 |
+
+`pending` 表示平台尚未把任务交给本终端，`tasks.recent` 回放的 `pending` 快照紧跟着就是同一个任务的 `task.dispatch`。若在这一步就登记执行记录，`prepare` 会把随后的派单判成重复的非终态记录而丢弃，`delivery_policy=queue_until_online` 排队补投的任务就永远停在平台 `pending` 上。因此 `pending` 快照只做对账、不占位。
 
 旧版本的快照不会覆盖本地更新的版本。
 
