@@ -191,6 +191,7 @@ public interface WorkerRegistrar {
 | 后台 API Key | `WorkerAuth.apiKey(key)` | 服务账号接入，最常见 | 静态令牌，不刷新 |
 | JWT | `WorkerAuth.jwt(token)` | 已有签发体系的 service account | 静态令牌，不刷新 |
 | 用户持久令牌 | `WorkerAuth.persistentToken(token, deviceId, store)` | 以某个真人账号身份在线 | 用持久令牌换取会话令牌，可刷新 |
+| 部署票据 | `WorkerAuth.ssoTicket(ticket, store, deviceId)` | 桌面端导出的部署配置 | 首次启动用一次性票据申请实例自己的持久令牌，之后同上 |
 
 #### 静态令牌
 
@@ -207,6 +208,16 @@ API Key 与 JWT 直接作为 `Authorization: Bearer` 的值使用。它们不会
 首次换取发生在 `start()` 的认证阶段。持久令牌或 deviceId 缺失时抛出 `IllegalStateException`。HTTP 400、401、403、410 属于确定性拒绝，SDK 会清空凭据并抛出 `AuthenticationFailureException`；其他失败同样抛出 `AuthenticationFailureException`，但保留凭据以便下次重试。异常文案不包含任何令牌内容。
 
 持久令牌为空时，SDK 会尝试从 `CredentialStore` 加载已保存的凭据，因此重启进程不必重新注入令牌。
+
+#### 部署票据
+
+`ssoTicket` 形态用于桌面端「导出部署配置」或「部署到后台」生成的实例：桌面端只交出一个一次性部署票据（放在 `auth.token-secret` 或 `auth.secrets-file` 的 `token` 里），不交出用户自己的持久令牌。
+
+- 加密凭证存储里已有持久令牌时直接用它换牌，票据不再使用。
+- 没有保存的凭证时，首次启动向 `/xeai/sso` 提交 `websso_token` 换取会话令牌，再带 `Authorization: Bearer <会话令牌>` 向 `/xeai/logged/persistent_token` 提交 `device_id`，申请这个实例**自己的**持久令牌并写入存储。持久令牌按（用户，设备标识）唯一，实例使用自己的设备标识，不会使桌面端的登录失效。
+- `deviceId` 可传空：取顶层 `device-id`，仍为空则由 SDK 生成并随持久令牌保存。
+- 票据自导出起 30 分钟内有效且只能用一次。被拒绝时抛出 `AuthenticationFailureException`，消息为 `部署票据无效或已过期，请在桌面端重新导出部署配置`，已保存的凭据不会被清除，须在桌面端重新导出部署配置。
+- 保存下来的持久令牌被平台拒绝（例如连续 30 天未被使用而过期）时，SDK 清除 `credential-file`，消息为 `助理登录凭证已失效，请在桌面端重新导出部署配置`，同样须重新导出。
 
 #### 换牌基址
 
@@ -283,7 +294,7 @@ tyac- 凭证只能用于「执行」：后端只对它开放执行所需的 REST
 
 ### client-type 与会话归属
 
-协同握手的 `client-type` 与对话首帧的 `client_type` 是两个维度。握手 client-type 默认按认证形态决定：tyac- 形态默认 `assistant`（可覆盖为 `agentbot`），apiKey/jwt 默认 `agentbot`（可覆盖为 `assistant`），persistentToken 固定为 `text`，覆盖为 assistant 或 agentbot 会在建连前抛出 `IllegalArgumentException`。后端会拒绝人类账号自报 assistant 或 agentbot，本地提前失败可以避免一次注定失败的连接。
+协同握手的 `client-type` 与对话首帧的 `client_type` 是两个维度。握手 client-type 默认按认证形态决定：tyac- 形态默认 `assistant`（可覆盖为 `agentbot`），apiKey/jwt 默认 `agentbot`（可覆盖为 `assistant`），未叠加 tyac- 的 persistentToken 固定为 `text`，覆盖为 assistant 或 agentbot 会在建连前抛出 `IllegalArgumentException`；叠加 tyac- 后按 `assistant` 握手。后端会拒绝人类账号自报 assistant 或 agentbot，本地提前失败可以避免一次注定失败的连接。
 
 会话归属的主体 id 采用**请求时惰性读取**，因为 `connection.ready` 是异步到达的，启动时快照会让首条消息丢失归属。规则如下：
 
@@ -471,19 +482,20 @@ DigitalWorker worker = DigitalWorker.builder()
 |----|--------------|
 | `base-url` | 始终。平台地址 |
 | `workspace` | 始终。工作区目录，只放临时文件 |
-| `auth.type` | 始终。`API_KEY`、`JWT` 或 `PERSISTENT_TOKEN` |
-| `auth.token-secret` | 始终。存放令牌的环境变量名，不是令牌本身 |
+| `auth.type` | 始终。`API_KEY`、`JWT`、`PERSISTENT_TOKEN` 或 `SSO_TICKET` |
+| `auth.token-secret` | 始终。存放令牌的环境变量名，不是令牌本身；改用 `auth.secrets-file` 提供两段凭证时省略 |
 | `identity.worker-id` | 预置身份时必填；改用 `extensions.worker-registrar` 注册时可省略 |
 | `identity.display-name` | 始终。展示名 |
-| `extensions.identity-validator` | 始终。身份校验器的全限定类名 |
+| `extensions.identity-validator` | 始终。身份校验器的全限定类名；没有自有身份体系时可用内置的 `io.taiyiflow.sdk.worker.ConfiguredIdentityValidator`（配置了 `identity.worker-id` 时 workerId 必须与之一致，未配置则放行） |
 
 #### 认证
 
 | 键 | 何时需要设置 |
 |----|--------------|
-| `auth.type: PERSISTENT_TOKEN` 下的 `auth.device-id`、`auth.credential-file`、`auth.key-file` | 以真人账号身份在线时。两个文件必须位于工作区之外 |
+| `auth.type: PERSISTENT_TOKEN`、`SSO_TICKET` 下的 `auth.device-id`、`auth.credential-file`、`auth.key-file` | 以真人账号身份在线时。两个文件必须位于工作区之外；`SSO_TICKET` 的 `auth.device-id` 可省略 |
 | `auth.principal-credential-secret` | 需要 assistant 或 agentbot 主体身份时。值为存放 tyac- 凭证的环境变量名 |
-| `auth-base-url` | 网关部署且使用 `PERSISTENT_TOKEN` 时，指向网关 origin |
+| `auth.secrets-file` | 凭证不便于经环境变量注入时。指向部署方提供的明文 JSON 文件，键为 `token`（必填）与 `principal-credential`（可选）；与 `auth.token-secret`、`auth.principal-credential-secret` 互斥。它不是 `auth.credential-file`——后者是 SDK 维护的加密凭证存储 |
+| `auth-base-url` | 网关部署且使用 `PERSISTENT_TOKEN`、`SSO_TICKET` 时，指向网关 origin |
 | `login-path-patterns` | 网关登录页路径不含 `/login` 时 |
 | `identity.principal-id` | 需要显式固定会话归属主体时 |
 
@@ -525,7 +537,7 @@ DigitalWorker worker = DigitalWorker.builder()
 
 `extensions.*` 中的类通过反射加载，必须有公开的无参构造器。
 
-配置文件中未知的键会被拒绝，错误为 `Unknown configuration field: <键名>`。这样设计是为了防止把凭证直接写在配置里却被静默忽略；凭证只能通过 `*-secret` 间接引用环境变量。
+配置文件中未知的键会被拒绝，错误为 `Unknown configuration field: <键名>`。这样设计是为了防止把凭证直接写在配置里却被静默忽略；凭证只能通过 `*-secret` 间接引用环境变量，或经 `auth.secrets-file` 引用独立的凭证文件（文件内容不会回显到错误信息）。
 
 ### 配置化启动
 
@@ -935,7 +947,7 @@ Hook 中的异常会被隔离，只记录告警日志，不影响任务结果。
 
 ### 启动时提示人类账号不能自报主体
 
-错误信息为 `persistentToken auth is a human account and cannot self-report ...`。`persistentToken` 形态代表真人账号，不能以 assistant 或 agentbot 身份上线。要以主体身份运行，请改用 API Key 或 JWT 并叠加 tyac- 凭证。
+错误信息为 `persistentToken auth is a human account and cannot self-report ...`。未叠加 tyac- 的 `persistentToken` 形态代表真人账号，不能以 assistant 或 agentbot 身份上线。在 `persistentToken` 之上叠加 tyac- 接入凭证（`auth.principal-credential-secret` 或 `auth.secrets-file` 的 `principal-credential`）即可按 `assistant` 握手，无需更换基础凭证；仅在不叠加 tyac- 时才须改用 API Key / JWT。
 
 ### 连接建立后被踢下线
 

@@ -12,6 +12,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 
 /**
@@ -35,6 +36,11 @@ public abstract class WorkerAuth {
      */
     public static final String PRINCIPAL_CREDENTIAL_HEADER = "X-Taiyi-Principal-Credential";
 
+    /** Why a deploy ticket was refused; the only way forward is exporting the deploy configuration again. */
+    public static final String BOOTSTRAP_REJECTED_DETAIL = "部署票据无效或已过期，请在桌面端重新导出部署配置";
+    /** A ticket-bootstrapped worker has no usable ticket any more once its own token is rejected. */
+    public static final String STORED_CREDENTIAL_REJECTED_DETAIL = "助理登录凭证已失效，请在桌面端重新导出部署配置";
+
     private final Object refreshMonitor = new Object();
     private volatile long generation;
     private RefreshOutcome lastRefresh;
@@ -51,7 +57,17 @@ public abstract class WorkerAuth {
     }
 
     public static WorkerAuth persistentToken(String persistentToken, String deviceId, CredentialStore store) {
-        return new PersistentWorkerAuth(persistentToken, deviceId, Objects.requireNonNull(store, "store"));
+        return new PersistentWorkerAuth(persistentToken, deviceId, Objects.requireNonNull(store, "store"), null);
+    }
+
+    /**
+     * Bootstraps from a one-time deploy ticket: the worker trades it for a persistent token of its own
+     * and keeps that in the store. A stored credential wins over the ticket, so the ticket is only
+     * used on first start. The device ID falls back to a generated one.
+     */
+    public static WorkerAuth ssoTicket(String ticket, CredentialStore store, String deviceId) {
+        return new PersistentWorkerAuth(null, deviceId, Objects.requireNonNull(store, "store"),
+                isBlank(ticket) ? null : ticket);
     }
 
     /**
@@ -328,17 +344,28 @@ public abstract class WorkerAuth {
         private volatile String deviceId;
         private volatile String accessToken;
         private volatile String baseUrl;
+        /** The one-time deploy ticket, held only until it has been traded for a persistent token. */
+        private final String bootstrapTicket;
 
-        private PersistentWorkerAuth(String persistentToken, String deviceId, CredentialStore store) {
+        private PersistentWorkerAuth(String persistentToken, String deviceId, CredentialStore store,
+                String bootstrapTicket) {
             this.store = store;
-            this.persistentToken = isBlank(persistentToken) ? null : persistentToken;
+            this.bootstrapTicket = bootstrapTicket;
             this.deviceId = isBlank(deviceId) ? null : deviceId;
-            if (this.persistentToken == null) {
-                loadStoredCredentials();
+            if (bootstrapTicket == null) {
+                this.persistentToken = isBlank(persistentToken) ? null : persistentToken;
+                if (this.persistentToken == null) {
+                    loadStoredCredentials(false);
+                }
+                return;
+            }
+            loadStoredCredentials(true);
+            if (this.deviceId == null) {
+                this.deviceId = UUID.randomUUID().toString().replace("-", "");
             }
         }
 
-        private void loadStoredCredentials() {
+        private void loadStoredCredentials(boolean storedDeviceWins) {
             final PersistentCredentials stored;
             try {
                 stored = store.load();
@@ -349,7 +376,7 @@ public abstract class WorkerAuth {
                 return;
             }
             persistentToken = isBlank(stored.getPersistentToken()) ? null : stored.getPersistentToken();
-            if (deviceId == null && !isBlank(stored.getDeviceId())) {
+            if ((deviceId == null || storedDeviceWins) && !isBlank(stored.getDeviceId())) {
                 deviceId = stored.getDeviceId();
             }
             accessToken = isBlank(stored.getAccessToken()) ? null : stored.getAccessToken();
@@ -391,11 +418,18 @@ public abstract class WorkerAuth {
             String currentPersistentToken = persistentToken;
             String currentDeviceId = deviceId;
             String currentBaseUrl = baseUrl;
-            if (isBlank(currentPersistentToken) || isBlank(currentDeviceId)) {
+            if (isBlank(currentDeviceId)) {
                 throw new IllegalStateException("Persistent token and deviceId are required");
             }
             if (isBlank(currentBaseUrl)) {
                 throw new IllegalStateException("authenticate must be called before refreshing credentials");
+            }
+            if (isBlank(currentPersistentToken)) {
+                if (bootstrapTicket == null) {
+                    throw new AuthenticationFailureException("A deploy ticket or stored credentials are required");
+                }
+                bootstrap();
+                return;
             }
 
             try {
@@ -428,19 +462,61 @@ public abstract class WorkerAuth {
                 int status = exception.getStatusCode();
                 if (isDefinitiveRejection(status)) {
                     clearAfterRejection();
-                    throw new AuthenticationFailureException(
-                            "Persistent credentials were rejected (HTTP " + status + ")");
+                    throw new AuthenticationFailureException(rejectedDetail() + " (HTTP " + status + ")");
                 }
                 throw new AuthenticationFailureException(
                         "Credential exchange failed (HTTP " + status + ")");
             } catch (RejectedException exception) {
                 clearAfterRejection();
-                throw new AuthenticationFailureException("Persistent credentials were rejected");
+                throw new AuthenticationFailureException(rejectedDetail());
             } catch (Exception exception) {
                 if (exception instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                 }
                 throw new AuthenticationFailureException("Persistent credential exchange failed");
+            }
+        }
+
+        /** A ticket-bootstrapped worker cannot fall back to its ticket, so it must say to export again. */
+        private String rejectedDetail() {
+            return bootstrapTicket == null
+                    ? "Persistent credentials were rejected"
+                    : STORED_CREDENTIAL_REJECTED_DETAIL;
+        }
+
+        /**
+         * Trades the one-time deploy ticket for a session token and then for a persistent token of
+         * this worker's own, and stores it. A rejected ticket leaves the store untouched.
+         */
+        private void bootstrap() throws Exception {
+            String ticket = bootstrapTicket;
+            String currentDeviceId = deviceId;
+            String currentBaseUrl = baseUrl;
+            try {
+                RestClient client = new RestClient(currentBaseUrl, null, AUTHENTICATION_TIMEOUT);
+                JsonNode sessionData = successfulData(client.postForm("/xeai/sso",
+                        Map.of("websso_token", ticket)));
+                String sessionToken = requiredText(sessionData, "access_token");
+                RestClient sessionClient = new RestClient(currentBaseUrl, sessionToken, AUTHENTICATION_TIMEOUT);
+                JsonNode issued = successfulData(sessionClient.postForm("/xeai/logged/persistent_token",
+                        Map.of("device_id", currentDeviceId)));
+                String issuedPersistentToken = requiredText(issued, "ticket");
+                store.save(new PersistentCredentials(issuedPersistentToken, currentDeviceId, sessionToken));
+                persistentToken = issuedPersistentToken;
+                accessToken = sessionToken;
+            } catch (RestClient.RestException exception) {
+                int status = exception.getStatusCode();
+                if (isDefinitiveRejection(status)) {
+                    throw new AuthenticationFailureException(BOOTSTRAP_REJECTED_DETAIL);
+                }
+                throw new AuthenticationFailureException("SSO ticket exchange failed (HTTP " + status + ")");
+            } catch (RejectedException exception) {
+                throw new AuthenticationFailureException(BOOTSTRAP_REJECTED_DETAIL);
+            } catch (Exception exception) {
+                if (exception instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new AuthenticationFailureException("SSO ticket exchange failed");
             }
         }
 

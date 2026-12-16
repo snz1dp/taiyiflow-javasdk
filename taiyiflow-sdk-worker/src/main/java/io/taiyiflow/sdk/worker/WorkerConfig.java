@@ -356,20 +356,34 @@ public record WorkerConfig(
     public enum AuthType {
         API_KEY,
         JWT,
-        PERSISTENT_TOKEN
+        PERSISTENT_TOKEN,
+        /** One-time deploy ticket traded for a persistent token of the worker's own on first start. */
+        SSO_TICKET
     }
 
+    /**
+     * Authentication section (worker.yml {@code auth:}). The {@code *Secret} components name environment
+     * variables; {@code secretsFile} is a path to a deployment-provided plaintext JSON file. None of them
+     * holds credential material, so the record's toString never exposes a credential.
+     */
     public record Auth(
             AuthType type,
             String tokenSecret,
             String deviceId,
             Path credentialFile,
             Path keyFile,
-            String principalCredentialSecret) {
+            String principalCredentialSecret,
+            Path secretsFile) {
+
+        /** Source-compatible constructor for callers predating auth.secrets-file. */
+        public Auth(AuthType type, String tokenSecret, String deviceId, Path credentialFile, Path keyFile,
+                    String principalCredentialSecret) {
+            this(type, tokenSecret, deviceId, credentialFile, keyFile, principalCredentialSecret, null);
+        }
 
         /** Source-compatible constructor for callers predating auth.principal-credential-secret. */
         public Auth(AuthType type, String tokenSecret, String deviceId, Path credentialFile, Path keyFile) {
-            this(type, tokenSecret, deviceId, credentialFile, keyFile, null);
+            this(type, tokenSecret, deviceId, credentialFile, keyFile, null, null);
         }
     }
 

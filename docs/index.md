@@ -71,5 +71,6 @@ features:
 | 不使用数字人运行时，只接收平台下发的任务与通知 | [协同插件](collaboration.md) |
 | 在 Spring Boot 项目中使用 | [Spring Boot 集成](spring-boot.md) |
 | 构建、容器化、接入网关并上线 | [构建与容器部署](deployment.md) |
+| 让数字人以 assistant 或 agentbot 主体上线，含签发接入凭证 | [assistant / agentbot 主体部署](assistant-agentbot-deployment.md) |
 | 日常运维一个已上线的数字人容器 | [单实例容器运维手册](single-instance-container.md) |
 | 查协议字段、事件类型与关闭码 | [传输协议参考](protocol.md)

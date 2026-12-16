@@ -20,7 +20,7 @@ base-url: ${TAIYIFLOW_BASE_URL:http://taiyiflow-platform:8080}
 # 非网关基址原样复用。自定义网关前缀时需显式设置。
 # service-base-url: ${TAIYIFLOW_SERVICE_BASE_URL:http://gateway/taiyi/backend}
 auth:
-  # 认证形态：API_KEY | JWT | PERSISTENT_TOKEN。支持环境变量注入，默认 API_KEY。
+  # 认证形态：API_KEY | JWT | PERSISTENT_TOKEN | SSO_TICKET（一次性部署票据，见 docs/assistant-agentbot-deployment.md）。支持环境变量注入，默认 API_KEY。
   type: ${TAIYIFLOW_AUTH_TYPE:API_KEY}
   # 持有凭证的环境变量名（secret 间接引用，D1=A）。
   # 值在启动时经 System.getenv 读取，绝不写入本文件。
@@ -30,6 +30,9 @@ auth:
   # tyac- 凭证经 X-Taiyi-Principal-Credential 独立头传输。
   # 【不 ENV 化】同上，仅支持 secret 间接引用——内联凭证值会被拒绝（D1=A）。
   # principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL
+  # 可选凭证文件引用：部署方提供的明文 JSON 文件（键 token / principal-credential），
+  # 与上面两个 *-secret 互斥；值是路径，可用 ${...} 占位符，文件内容不进本文件。
+  # secrets-file: ${TAIYIFLOW_SECRETS_FILE:/etc/taiyiflow/taiyiflow-worker.secrets.json}
   # 可选：持久令牌形态下的设备标识。支持环境变量注入。
   # device-id: ${TAIYIFLOW_DEVICE_ID:backend-device-1}
 identity:
@@ -45,7 +48,7 @@ identity:
   # 【不 ENV 化】列表结构，按实际实现显式声明。
   abilities: []
   # 可选：显式指定会话归属主体；默认跟随认证形态
-  # （tyac-/service-account：connection.ready principal_id；persistentToken：无）。
+  # （tyac-/service-account：connection.ready principal_id；persistentToken 人类形态：无）。
   # principal-id: ${TAIYIFLOW_PRINCIPAL_ID:}
 workspace: ${TAIYIFLOW_WORKSPACE:/var/lib/taiyiflow/worker}
 state-dir: ${TAIYIFLOW_STATE_DIR:/var/lib/taiyiflow/runtime-state}

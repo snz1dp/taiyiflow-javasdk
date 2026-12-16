@@ -89,6 +89,7 @@ const config = defineConfig({
         items: [
           { text: 'Spring Boot 集成', link: '/spring-boot' },
           { text: '构建与容器部署', link: '/deployment' },
+          { text: 'assistant / agentbot 主体部署', link: '/assistant-agentbot-deployment' },
           { text: '单实例容器运维手册', link: '/single-instance-container' }
         ]
       },

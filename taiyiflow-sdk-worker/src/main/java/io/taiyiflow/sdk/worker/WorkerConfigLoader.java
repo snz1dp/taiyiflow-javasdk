@@ -32,7 +32,8 @@ public final class WorkerConfigLoader {
                 .setPropertyNamingStrategy(PropertyNamingStrategies.KEBAB_CASE)
                 // D1=A (PN-B): unknown keys are rejected so an inline credential field
                 // (e.g. auth.principal-credential / auth.token) can never be silently
-                // ignored — secrets must come from *-secret indirection only.
+                // ignored — secrets must come from *-secret indirection or the
+                // auth.secrets-file reference (D8), never inline.
                 .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
     }
 
@@ -45,7 +46,7 @@ public final class WorkerConfigLoader {
             // that could contain an inline credential value (D1=A). Report the property name
             // only and drop the cause so no raw material escapes through stack traces.
             throw new IOException("Unknown configuration field: " + exception.getPropertyName()
-                    + "; credentials must be provided via *-secret indirection, never inline");
+                    + "; credentials must be provided via *-secret indirection or auth.secrets-file, never inline");
         }
         resolveEnvironmentVariables(tree);
         return mapper.treeToValue(tree, WorkerConfig.class);

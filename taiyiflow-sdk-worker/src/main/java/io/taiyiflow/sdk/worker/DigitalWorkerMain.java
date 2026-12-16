@@ -1,6 +1,8 @@
 package io.taiyiflow.sdk.worker;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.taiyiflow.sdk.hooks.PermissionHook;
+import io.taiyiflow.sdk.worker.auth.CredentialStore;
 import io.taiyiflow.sdk.worker.auth.EncryptedFileCredentialStore;
 import io.taiyiflow.sdk.worker.auth.WorkerAuth;
 import org.slf4j.Logger;
@@ -43,6 +45,12 @@ public final class DigitalWorkerMain {
         WorkerConfig.Execution execution = config.execution();
         WorkerConfig.Extensions extensions = config.extensions();
         Ability[] abilities = identity.abilities().stream().map(Ability::of).toArray(Ability[]::new);
+        WorkerIdentityValidator identityValidator = instantiateRequired(
+                extensions.identityValidator(), WorkerIdentityValidator.class, "extensions.identity-validator");
+        if (identityValidator instanceof ConfiguredIdentityValidator configured) {
+            // D7: the built-in validator checks against identity.worker-id from worker.yml.
+            configured.configuredWorkerId(identity.workerId());
+        }
         DigitalWorker.Builder builder = DigitalWorker.builder()
                 .baseUrl(config.baseUrl())
                 .serviceBaseUrl(config.serviceBaseUrl())
@@ -71,8 +79,7 @@ public final class DigitalWorkerMain {
                 .permissionSettings(config.permission().toSettings(
                         config.permissionPolicy(), config.tools().browser().permissionMode()))
                 .approvalChannel(config.approval().channel())
-                .identityValidator(instantiateRequired(
-                        extensions.identityValidator(), WorkerIdentityValidator.class, "extensions.identity-validator"));
+                .identityValidator(identityValidator);
         if (identity.workerId() != null && !identity.workerId().isBlank()) {
             builder.identity(WorkerIdentity.of(identity.workerId(), identity.displayName()));
         }
@@ -212,29 +219,81 @@ public final class DigitalWorkerMain {
 
     private static WorkerAuth createAuth(WorkerConfig config, SecretProvider secrets) throws Exception {
         WorkerConfig.Auth auth = config.auth();
+        Path secretsFile = auth.secretsFile() == null || auth.secretsFile().toString().isBlank()
+                ? null : auth.secretsFile();
         String secretName = auth.tokenSecret();
-        String token = secretName == null || secretName.isBlank() ? null : secrets.get(secretName);
+        String principalSecretName = auth.principalCredentialSecret();
+        if (secretsFile != null && (!isBlank(secretName) || !isBlank(principalSecretName))) {
+            // D8: the secrets file supplies both credentials; the *-secret indirections are mutually
+            // exclusive with it. Field names and path only — never file contents.
+            throw new IllegalArgumentException("auth.secrets-file cannot be combined with auth.token-secret or"
+                    + " auth.principal-credential-secret: " + secretsFile);
+        }
+        JsonNode fileSecrets = secretsFile == null ? null : readSecretsFile(secretsFile);
+        String token;
+        if (fileSecrets != null) {
+            token = requiredFileSecret(fileSecrets, "token", secretsFile);
+        } else {
+            token = secretName == null || secretName.isBlank() ? null : secrets.get(secretName);
+        }
         WorkerAuth resolved = switch (auth.type()) {
             case API_KEY -> WorkerAuth.apiKey(requireSecret(token, secretName));
             case JWT -> WorkerAuth.jwt(requireSecret(token, secretName));
-            case PERSISTENT_TOKEN -> {
+            case PERSISTENT_TOKEN, SSO_TICKET -> {
                 if (auth.credentialFile() == null || auth.keyFile() == null) {
-                    throw new IllegalArgumentException(
-                            "auth.credential-file and auth.key-file are required for persistent tokens");
+                    throw new IllegalArgumentException("auth.credential-file and auth.key-file are required"
+                            + " for persistent tokens and SSO tickets");
                 }
                 String deviceId = auth.deviceId() == null ? config.deviceId() : auth.deviceId();
-                yield WorkerAuth.persistentToken(token, deviceId,
-                        new EncryptedFileCredentialStore(
-                                auth.credentialFile(), auth.keyFile(), config.workspace()));
+                CredentialStore store = new EncryptedFileCredentialStore(
+                        auth.credentialFile(), auth.keyFile(), config.workspace());
+                yield auth.type() == WorkerConfig.AuthType.SSO_TICKET
+                        ? WorkerAuth.ssoTicket(requireSecret(token, secretName), store, deviceId)
+                        : WorkerAuth.persistentToken(token, deviceId, store);
             }
         };
         // PN-B (D1=A): optional tyac- principal credential overlay, secret-indirection only.
-        String principalSecretName = auth.principalCredentialSecret();
-        if (principalSecretName != null && !principalSecretName.isBlank()) {
-            resolved = resolved.withPrincipalCredential(
-                    requireSecret(secrets.get(principalSecretName), principalSecretName));
+        // D8: alternatively read from the secrets file; withPrincipalCredential keeps the tyac- prefix check.
+        String principalCredential;
+        if (fileSecrets != null) {
+            JsonNode value = fileSecrets.get("principal-credential");
+            principalCredential = value == null || value.isNull() ? null : value.asText();
+        } else {
+            principalCredential = principalSecretName == null || principalSecretName.isBlank()
+                    ? null : requireSecret(secrets.get(principalSecretName), principalSecretName);
+        }
+        if (principalCredential != null) {
+            resolved = resolved.withPrincipalCredential(principalCredential);
         }
         return resolved;
+    }
+
+    private static JsonNode readSecretsFile(Path path) {
+        JsonNode root;
+        try {
+            root = JSON.readTree(path.toFile());
+        } catch (java.io.IOException exception) {
+            // Sanitized: no cause chain — Jackson's parse message embeds a source snippet, i.e.
+            // credential material. Report the path only.
+            throw new IllegalArgumentException("Unable to read auth.secrets-file as JSON: " + path);
+        }
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("auth.secrets-file must contain a JSON object: " + path);
+        }
+        return root;
+    }
+
+    private static String requiredFileSecret(JsonNode secrets, String key, Path path) {
+        JsonNode value = secrets.get(key);
+        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+            throw new IllegalArgumentException(
+                    "auth.secrets-file is missing required key \"" + key + "\": " + path);
+        }
+        return value.asText();
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static String requireSecret(String value, String name) {

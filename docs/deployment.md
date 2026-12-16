@@ -51,13 +51,17 @@ worker 模块用 maven-shade-plugin 产出一个 classifier 为 `all` 的可执�
 | `IMAGE` | `taiyiflow-worker:local` | 产出镜像的标签 |
 | `BUILD_IMAGE` | `docker.m.daocloud.io/library/eclipse-temurin:21-jdk` | 构建阶段的基础镜像 |
 | `RUNTIME_IMAGE` | `docker.m.daocloud.io/library/eclipse-temurin:21-jre` | 运行阶段的基础镜像 |
+| `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | apt 换源用的主机名，须同时提供 Ubuntu 主仓库与 security 仓库 |
+| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.npmmirror.com/binaries/playwright` | Chromium 下载源；境外可改为 `https://playwright.azureedge.net` |
 | `DOCKER_PLATFORM` | 空 | 非空时传给 `--platform`，用于跨架构构建 |
+
+镜像构建默认使用国内镜像源，境外构建时用 `--build-arg` 换回官方源。Maven 依赖经 `deploy/maven-settings.xml` 走阿里云镜像，只在镜像构建时引用，不影响本机的 `./mvnw`。
 
 ### 镜像构成
 
 镜像由仓库根的 `Dockerfile` 构建，分两个阶段：
 
-- **构建阶段**使用 JDK 镜像。它执行 `./mvnw -B -ntp -pl taiyiflow-sdk-worker -am clean install -DskipTests` 打出 worker 全量包，并另行拷出 Playwright 与 Gson 的依赖 jar 供后续使用。注意镜像构建**跳过测试**，测试应在 `make test` 中单独执行。
+- **构建阶段**使用 JDK 镜像。它执行 `./mvnw -B -ntp -s deploy/maven-settings.xml -pl taiyiflow-sdk-worker -am clean install -DskipTests` 打出 worker 全量包，并另行拷出 Playwright 与 Gson 的依赖 jar 供后续使用。注意镜像构建**跳过测试**，测试应在 `make test` 中单独执行。
 - **运行阶段**只保留 JRE。镜像以非 root 的系统用户 `taiyiflow` 运行，入口命令是 `java -cp /app/worker.jar:/app/lib/* io.taiyiflow.sdk.worker.DigitalWorkerMain`。
 
 镜像预建了以下目录，并把属主设为 `taiyiflow`：

@@ -641,4 +641,416 @@ class WorkerConfigLoaderTest {
         assertEquals("backend-worker-1", loaded.identity().workerId());
         assertEquals(java.nio.file.Path.of("/var/lib/taiyiflow/worker"), loaded.workspace());
     }
+
+    // ── auth.secrets-file（D8）：部署方提供的明文凭证文件，与 *-secret 互斥 ─────────────────
+
+    private static final String FILE_TOKEN = "fake-gateway-token";
+    private static final String FILE_PRINCIPAL = "tyac-fake-principal-credential";
+
+    /** Minimal worker.yml with the given (already two-space indented) auth lines. */
+    private static Path writeConfig(Path directory, String name, String... authLines) throws IOException {
+        Path config = directory.resolve(name);
+        Files.writeString(config, """
+                base-url: http://127.0.0.1:1
+                workspace: <dir>/worker
+                auth:
+                <auth>
+                identity:
+                  worker-id: worker-1
+                  display-name: Test Worker
+                extensions:
+                  identity-validator: %s
+                """.formatted(DigitalWorkerMainTest.TestValidator.class.getName())
+                .replace("<dir>", directory.toString())
+                .replace("<auth>", String.join("\n", authLines)));
+        return config;
+    }
+
+    private static Path writeSecrets(Path directory, String name, String json) throws IOException {
+        Path secrets = directory.resolve(name);
+        Files.createDirectories(secrets.getParent());
+        Files.writeString(secrets, json);
+        return secrets;
+    }
+
+    private static io.taiyiflow.sdk.worker.auth.WorkerAuth authOf(DigitalWorker worker) throws Exception {
+        java.lang.reflect.Field field = DigitalWorker.class.getDeclaredField("auth");
+        field.setAccessible(true);
+        return (io.taiyiflow.sdk.worker.auth.WorkerAuth) field.get(worker);
+    }
+
+    private static IllegalArgumentException buildFails(WorkerConfig config) {
+        return org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                // name -> null proves the *-secret environment path is never consulted
+                () -> DigitalWorkerMain.build(config, name -> null));
+    }
+
+    @Test
+    void secretsFileBindsFromKebabCaseYamlAndExpandsPathPlaceholders(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "secure/taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\"}");
+        Path config = directory.resolve("worker.yml");
+        Files.writeString(config, """
+                auth:
+                  type: API_KEY
+                  secrets-file: ${TAIYIFLOW_SECRETS_FILE}
+                """);
+
+        WorkerConfig loaded = loaderWithEnv(java.util.Map.of(
+                "TAIYIFLOW_SECRETS_FILE", secrets.toString())).load(config);
+
+        assertEquals(secrets, loaded.auth().secretsFile());
+        assertNull(loaded.auth().tokenSecret());
+        assertNull(loaded.auth().principalCredentialSecret());
+    }
+
+    @Test
+    void secretsFileSuppliesTokenAndPrincipalCredential(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\", \"principal-credential\": \"" + FILE_PRINCIPAL + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets));
+
+        // Secrets never enter the config record: toString carries the path only.
+        assertFalse(loaded.toString().contains(FILE_TOKEN));
+        assertFalse(loaded.toString().contains(FILE_PRINCIPAL));
+
+        DigitalWorker worker = DigitalWorkerMain.build(loaded, name -> null);
+        try {
+            assertEquals(FILE_TOKEN, authOf(worker).accessToken());
+            assertEquals(FILE_PRINCIPAL, authOf(worker).principalCredential());
+        } finally {
+            worker.stop();
+        }
+    }
+
+    @Test
+    void secretsFileWithoutPrincipalCredentialSuppliesTokenOnly(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets));
+
+        DigitalWorker worker = DigitalWorkerMain.build(loaded, name -> null);
+        try {
+            assertEquals(FILE_TOKEN, authOf(worker).accessToken());
+            assertNull(authOf(worker).principalCredential());
+        } finally {
+            worker.stop();
+        }
+    }
+
+    @Test
+    void secretsFileCannotBeCombinedWithTokenSecret(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  token-secret: TAIYIFLOW_API_KEY", "  secrets-file: " + secrets));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("auth.secrets-file"));
+        assertTrue(error.getMessage().contains("auth.token-secret"));
+        assertTrue(error.getMessage().contains(secrets.toString()));
+        assertFalse(error.getMessage().contains(FILE_TOKEN));
+    }
+
+    @Test
+    void secretsFileCannotBeCombinedWithPrincipalCredentialSecret(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets,
+                "  principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL"));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("auth.secrets-file"));
+        assertTrue(error.getMessage().contains("auth.principal-credential-secret"));
+        assertTrue(error.getMessage().contains(secrets.toString()));
+        assertFalse(error.getMessage().contains(FILE_TOKEN));
+    }
+
+    @Test
+    void missingSecretsFileFailsWithPathOnly(@TempDir Path directory) throws Exception {
+        Path secrets = directory.resolve("missing/taiyiflow-worker.secrets.json");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("auth.secrets-file"));
+        assertTrue(error.getMessage().contains(secrets.toString()));
+        assertNull(error.getCause(), "cause chain could carry file content");
+    }
+
+    @Test
+    void invalidSecretsFileFailsWithPathOnlyWithoutContents(@TempDir Path directory) throws Exception {
+        Path invalid = writeSecrets(directory, "broken.json",
+                "{\"token\": \"" + FILE_TOKEN + "\", \"principal-credential\": " + FILE_PRINCIPAL + "}");
+        IllegalArgumentException error = buildFails(new WorkerConfigLoader().load(
+                writeConfig(directory, "invalid.yml", "  type: API_KEY", "  secrets-file: " + invalid)));
+        assertTrue(error.getMessage().contains("auth.secrets-file"));
+        assertTrue(error.getMessage().contains(invalid.toString()));
+        assertFalse(error.getMessage().contains(FILE_TOKEN));
+        assertFalse(error.getMessage().contains(FILE_PRINCIPAL));
+        assertNull(error.getCause(), "Jackson's parse message embeds a source snippet");
+
+        Path array = writeSecrets(directory, "array.json", "[]");
+        error = buildFails(new WorkerConfigLoader().load(
+                writeConfig(directory, "array.yml", "  type: API_KEY", "  secrets-file: " + array)));
+        assertTrue(error.getMessage().contains(array.toString()));
+    }
+
+    @Test
+    void secretsFileWithoutTokenKeyFailsWithPathOnly(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"principal-credential\": \"" + FILE_PRINCIPAL + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("token"));
+        assertTrue(error.getMessage().contains(secrets.toString()));
+        assertFalse(error.getMessage().contains(FILE_PRINCIPAL));
+    }
+
+    @Test
+    void secretsFilePrincipalCredentialKeepsPrefixValidation(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\", \"principal-credential\": \"fake-without-prefix\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("tyac-"));
+        assertFalse(error.getMessage().contains("fake-without-prefix"));
+    }
+
+    @Test
+    void blankSecretsFileIsTreatedAsNotConfigured(@TempDir Path directory) throws Exception {
+        // 现状：loader 原样保留空白路径（空串 / 空白 / 空默认值 `${VAR:}` 解析出的空串），
+        // DigitalWorkerMain.createAuth 才把 toString 为空白的 secrets-file 视为「未配置」，
+        // 回落到 token-secret 环境变量；此时即使同时写了 token-secret 也不触发 D8 互斥报错。
+        for (String blank : new String[] {"\"\"", "\"   \"", "${TAIYIFLOW_SECRETS_FILE:}"}) {
+            WorkerConfig loaded = new WorkerConfigLoader(
+                    name -> name.equals("TAIYIFLOW_API_KEY") ? "token-from-env" : null)
+                    .load(writeConfig(directory, "blank.yml", "  type: API_KEY",
+                            "  token-secret: TAIYIFLOW_API_KEY", "  secrets-file: " + blank));
+
+            assertTrue(loaded.auth().secretsFile().toString().isBlank(), "loader keeps: " + blank);
+
+            DigitalWorker worker = DigitalWorkerMain.build(loaded, name -> "token-from-env");
+            try {
+                assertEquals("token-from-env", authOf(worker).accessToken(),
+                        "blank secrets-file must not be read: " + blank);
+                assertNull(authOf(worker).principalCredential());
+            } finally {
+                worker.stop();
+            }
+        }
+    }
+
+    @Test
+    void secretsFileTokenMustBeAStringAndErrorOmitsFileContents(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": 1234567890123456789, \"principal-credential\": \"" + FILE_PRINCIPAL + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("auth.secrets-file"));
+        assertTrue(error.getMessage().contains("\"token\""));
+        assertTrue(error.getMessage().contains(secrets.toString()));
+        // The non-string value is reported by key name only — never the file contents.
+        assertFalse(error.getMessage().contains("1234567890123456789"));
+        assertFalse(error.getMessage().contains(FILE_PRINCIPAL));
+        assertNull(error.getCause());
+    }
+
+    @Test
+    void unresolvedSecretsFilePlaceholderFailsByVariableNameOnly(@TempDir Path directory) throws Exception {
+        Path config = writeConfig(directory, "worker.yml", "  type: API_KEY",
+                "  secrets-file: ${TAIYIFLOW_SECRETS_FILE}");
+
+        IOException error = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> loaderWithEnv(java.util.Map.of()).load(config));
+
+        // The generic ${VAR} resolver fails fast before any auth wiring; the message names the
+        // variable and the ${VAR:default} escape hatch, never a path or file contents.
+        assertEquals("Missing required environment variable(s) for worker configuration: "
+                + "TAIYIFLOW_SECRETS_FILE; set them or provide a ${VAR:default} fallback", error.getMessage());
+        assertNull(error.getCause());
+    }
+
+    @Test
+    void emptySecretsFileFailsWithPathOnly(@TempDir Path directory) throws Exception {
+        // 零字节文件：Jackson 读不到任何 JSON 值（非对象），按「必须包含 JSON 对象」报错。
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json", "");
+        assertEquals(0L, Files.size(secrets));
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  secrets-file: " + secrets));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertEquals("auth.secrets-file must contain a JSON object: " + secrets, error.getMessage());
+        assertNull(error.getCause());
+    }
+
+    @Test
+    void secretsFileTokenIsTheOneInEffectForPersistentTokenAuth(@TempDir Path directory) throws Exception {
+        // PERSISTENT_TOKEN + secrets-file：持久令牌只在换牌时使用（accessToken 换牌前为 null），
+        // 因此以本地桩网关的 /xeai/sso/salt 与 /xeai/sso 请求取证——两处携带的
+        // persistent_token 都必须是文件里的 token；secrets provider 一律返回 null，证明未读环境变量。
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: PERSISTENT_TOKEN", "  secrets-file: " + secrets, "  device-id: device-1",
+                "  credential-file: " + directory.resolve("secure/credentials.enc"),
+                "  key-file: " + directory.resolve("secure/credentials.key")));
+        java.util.concurrent.atomic.AtomicReference<String> saltQuery = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> ssoForm = new java.util.concurrent.atomic.AtomicReference<>();
+        com.sun.net.httpserver.HttpServer gateway = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        gateway.createContext("/xeai/sso/salt", exchange -> {
+            saltQuery.set(exchange.getRequestURI().getRawQuery());
+            respondJson(exchange, "{\"code\":0,\"data\":{\"ticket\":\"salt-ticket\",\"value\":\"salt-value\"}}");
+        });
+        gateway.createContext("/xeai/sso", exchange -> {
+            ssoForm.set(new String(exchange.getRequestBody().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8));
+            respondJson(exchange, "{\"code\":0,\"data\":{\"access_token\":\"access-exchanged-on-file-token\"}}");
+        });
+        gateway.start();
+        try {
+            DigitalWorker worker = DigitalWorkerMain.build(loaded, name -> null);
+            try {
+                authOf(worker).authenticate("http://127.0.0.1:" + gateway.getAddress().getPort());
+
+                assertEquals("access-exchanged-on-file-token", authOf(worker).accessToken());
+                assertEquals("device-1", authOf(worker).deviceId());
+                assertTrue(authOf(worker).humanAccount());
+                assertEquals(FILE_TOKEN, parameterValue(saltQuery.get(), "persistent_token"));
+                assertEquals(FILE_TOKEN, parameterValue(ssoForm.get(), "persistent_token"));
+            } finally {
+                worker.stop();
+            }
+        } finally {
+            gateway.stop(0);
+        }
+    }
+
+    @Test
+    void ssoTicketInSecretsFileBootstrapsTheWorkerOwnPersistentToken(@TempDir Path directory) throws Exception {
+        // SSO_TICKET + secrets-file：token 是一次性部署票据，首次启动用它换会话令牌并申请实例自己的持久令牌；
+        // 之后换牌用的是申请到的持久令牌而不是票据，票据也不再发送。
+        String ticket = "one-time-ticket";
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + ticket + "\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: SSO_TICKET", "  secrets-file: " + secrets,
+                "  credential-file: " + directory.resolve("secure/credentials.enc"),
+                "  key-file: " + directory.resolve("secure/credentials.key")));
+        java.util.concurrent.atomic.AtomicReference<String> saltQuery = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> ticketForm = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> ssoForm = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> issueForm = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> issueAuthorization = new java.util.concurrent.atomic.AtomicReference<>();
+        com.sun.net.httpserver.HttpServer gateway = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        gateway.createContext("/xeai/sso/salt", exchange -> {
+            saltQuery.set(exchange.getRequestURI().getRawQuery());
+            respondJson(exchange, "{\"code\":0,\"data\":{\"ticket\":\"salt-ticket\",\"value\":\"salt-value\"}}");
+        });
+        gateway.createContext("/xeai/sso", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            if (parameterValue(body, "websso_token") != null) {
+                ticketForm.set(body);
+                respondJson(exchange, "{\"code\":0,\"data\":{\"access_token\":\"session-1\"}}");
+                return;
+            }
+            ssoForm.set(body);
+            respondJson(exchange, "{\"code\":0,\"data\":{\"access_token\":\"access-exchanged-on-issued-token\"}}");
+        });
+        gateway.createContext("/xeai/logged/persistent_token", exchange -> {
+            issueForm.set(new String(exchange.getRequestBody().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8));
+            issueAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            respondJson(exchange, "{\"code\":0,\"data\":{\"ticket\":\"issued-persistent\"}}");
+        });
+        gateway.start();
+        try {
+            DigitalWorker worker = DigitalWorkerMain.build(loaded, name -> null);
+            try {
+                io.taiyiflow.sdk.worker.auth.WorkerAuth auth = authOf(worker);
+                auth.authenticate("http://127.0.0.1:" + gateway.getAddress().getPort());
+
+                assertEquals(ticket, parameterValue(ticketForm.get(), "websso_token"));
+                assertTrue(auth.deviceId().matches("[0-9a-f]{32}"));
+                assertEquals(auth.deviceId(), parameterValue(issueForm.get(), "device_id"));
+                assertEquals("Bearer session-1", issueAuthorization.get());
+                assertEquals("session-1", auth.accessToken());
+
+                assertTrue(auth.refreshAfterUnauthorized(auth.generation()));
+
+                assertEquals("access-exchanged-on-issued-token", auth.accessToken());
+                assertEquals("issued-persistent", parameterValue(saltQuery.get(), "persistent_token"));
+                assertEquals("issued-persistent", parameterValue(ssoForm.get(), "persistent_token"));
+                assertEquals(ticket, parameterValue(ticketForm.get(), "websso_token"),
+                        "The ticket is sent once only");
+            } finally {
+                worker.stop();
+            }
+        } finally {
+            gateway.stop(0);
+        }
+    }
+
+    @Test
+    void ssoTicketRequiresTheEncryptedCredentialFiles(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"one-time-ticket\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: SSO_TICKET", "  secrets-file: " + secrets));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("auth.credential-file and auth.key-file"));
+    }
+
+    @Test
+    void ssoTicketRequiresATicket(@TempDir Path directory) throws Exception {
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: SSO_TICKET", "  token-secret: TEST_TICKET",
+                "  credential-file: <dir>/secure/credentials.enc",
+                "  key-file: <dir>/secure/credentials.key"));
+
+        IllegalArgumentException error = buildFails(loaded);
+
+        assertTrue(error.getMessage().contains("Secret is missing or blank: TEST_TICKET"));
+    }
+
+    /** Extracts a URL-encoded parameter from a raw query string or an application/x-www-form-urlencoded body. */
+    private static String parameterValue(String raw, String name) {
+        for (String pair : raw.split("&")) {
+            if (pair.startsWith(name + "=")) {
+                return java.net.URLDecoder.decode(pair.substring(name.length() + 1),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            }
+        }
+        return null;
+    }
+
+    private static void respondJson(com.sun.net.httpserver.HttpExchange exchange, String body)
+            throws IOException {
+        byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.close();
+    }
 }

@@ -45,10 +45,20 @@ class WorkerAuthTest {
     private AtomicBoolean rotate;
     private AtomicReference<String> saltQuery;
     private AtomicReference<Map<String, String>> ssoForm;
+    private AtomicReference<Map<String, String>> ticketForm;
+    private AtomicReference<Map<String, String>> issueForm;
+    private AtomicReference<String> issueAuthorization;
+    private AtomicInteger issueCalls;
+    private AtomicBoolean rejectTicket;
 
     @BeforeEach
     void startServer() throws Exception {
         ssoCalls = new AtomicInteger();
+        ticketForm = new AtomicReference<>();
+        issueForm = new AtomicReference<>();
+        issueAuthorization = new AtomicReference<>();
+        issueCalls = new AtomicInteger();
+        rejectTicket = new AtomicBoolean();
         httpStatus = new AtomicInteger(200);
         rotate = new AtomicBoolean(true);
         saltQuery = new AtomicReference<>();
@@ -61,8 +71,21 @@ class WorkerAuthTest {
                     + "\"ticket\":\"salt-ticket\",\"value\":\"salt-value\"}}");
         });
         server.createContext("/xeai/sso", exchange -> {
+            Map<String, String> form = parseForm(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8));
+            if (form.containsKey("websso_token")) {
+                // 一次性部署票据换会话令牌
+                ticketForm.set(form);
+                if (rejectTicket.get()) {
+                    respond(exchange, 200, "{\"code\":1,\"message\":\"invalid ticket\"}");
+                    return;
+                }
+                respond(exchange, httpStatus.get(),
+                        "{\"code\":0,\"data\":{\"access_token\":\"session-1\"}}");
+                return;
+            }
             int call = ssoCalls.incrementAndGet();
-            ssoForm.set(parseForm(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+            ssoForm.set(form);
             int status = httpStatus.get();
             if (status != 200) {
                 respond(exchange, status, "{\"message\":\"" + INITIAL_PERSISTENT_TOKEN + "\"}");
@@ -73,6 +96,13 @@ class WorkerAuthTest {
                     : "";
             respond(exchange, 200, "{\"code\":0,\"message\":\"ok\",\"data\":{"
                     + "\"access_token\":\"access-" + call + "\"" + persistentField + "}}");
+        });
+        server.createContext("/xeai/logged/persistent_token", exchange -> {
+            issueCalls.incrementAndGet();
+            issueForm.set(parseForm(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8)));
+            issueAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            respond(exchange, 200, "{\"code\":0,\"data\":{\"ticket\":\"issued-persistent\"}}");
         });
         server.start();
         baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -346,6 +376,107 @@ class WorkerAuthTest {
         assertEquals("stored-device", auth.deviceId());
         assertEquals("access-1", auth.accessToken());
         assertEquals("stored-device", store.credentials.getDeviceId());
+    }
+
+    @Test
+    void ssoTicketBootstrapsItsOwnPersistentTokenThenRefreshesWithIt() throws Exception {
+        WorkerAuth auth = WorkerAuth.ssoTicket("one-time-ticket", store, "");
+
+        auth.authenticate(baseUrl);
+
+        assertEquals(Map.of("websso_token", "one-time-ticket"), ticketForm.get());
+        assertEquals(Map.of("device_id", auth.deviceId()), issueForm.get());
+        // 持久令牌按 (用户, device_id) 唯一，实例用自己的 device_id 才不会挤掉桌面端登录
+        assertTrue(auth.deviceId().matches("[0-9a-f]{32}"));
+        assertEquals("Bearer session-1", issueAuthorization.get());
+        assertEquals("session-1", auth.accessToken());
+        assertEquals("issued-persistent", store.credentials.getPersistentToken());
+        assertEquals("session-1", store.credentials.getAccessToken());
+
+        assertTrue(auth.refreshAfterUnauthorized(auth.generation()));
+
+        assertEquals(1, ssoCalls.get());
+        assertEquals(1, issueCalls.get());
+        assertEquals("issued-persistent", decodeQuery(saltQuery.get()).get("persistent_token"));
+        assertEquals("issued-persistent", ssoForm.get().get("persistent_token"));
+        assertEquals(expectedSign(auth.deviceId(), "salt-value"), ssoForm.get().get("sign"));
+    }
+
+    @Test
+    void ssoTicketUsesTheGivenDeviceId() throws Exception {
+        WorkerAuth auth = WorkerAuth.ssoTicket("one-time-ticket", store, "device-1");
+
+        auth.authenticate(baseUrl);
+
+        assertEquals("device-1", auth.deviceId());
+        assertEquals(Map.of("device_id", "device-1"), issueForm.get());
+    }
+
+    @Test
+    void ssoTicketPrefersStoredCredentialsOverTheTicket() throws Exception {
+        store.credentials = new PersistentCredentials(INITIAL_PERSISTENT_TOKEN, "stored-device", "old-access");
+
+        WorkerAuth auth = WorkerAuth.ssoTicket("one-time-ticket", store, "configured-device");
+
+        assertEquals("stored-device", auth.deviceId());
+        assertEquals("old-access", auth.accessToken());
+        auth.authenticate(baseUrl);
+
+        assertEquals("access-1", auth.accessToken());
+        assertNull(ticketForm.get());
+        assertEquals(0, issueCalls.get());
+        assertEquals(INITIAL_PERSISTENT_TOKEN, decodeQuery(saltQuery.get()).get("persistent_token"));
+    }
+
+    @Test
+    void ssoTicketRejectedPersistentTokenAsksToExportTheDeployConfigurationAgain() throws Exception {
+        store.credentials = new PersistentCredentials(INITIAL_PERSISTENT_TOKEN, "stored-device", "old-access");
+        WorkerAuth auth = WorkerAuth.ssoTicket("one-time-ticket", store, "");
+        httpStatus.set(401);
+
+        WorkerAuth.AuthenticationFailureException failure = assertThrows(
+                WorkerAuth.AuthenticationFailureException.class, () -> auth.authenticate(baseUrl));
+
+        assertEquals(WorkerAuth.STORED_CREDENTIAL_REJECTED_DETAIL + " (HTTP 401)", failure.getMessage());
+        assertEquals(1, store.clearCalls.get());
+        assertNull(ticketForm.get());
+    }
+
+    @Test
+    void ssoTicketRejectionAsksToExportTheDeployConfigurationAgain() throws Exception {
+        WorkerAuth rejectedCode = WorkerAuth.ssoTicket("one-time-ticket", store, "");
+        rejectTicket.set(true);
+
+        WorkerAuth.AuthenticationFailureException codeFailure = assertThrows(
+                WorkerAuth.AuthenticationFailureException.class, () -> rejectedCode.authenticate(baseUrl));
+
+        assertEquals(WorkerAuth.BOOTSTRAP_REJECTED_DETAIL, codeFailure.getMessage());
+        assertEquals(0, issueCalls.get());
+        assertEquals(0, store.clearCalls.get());
+
+        rejectTicket.set(false);
+        httpStatus.set(401);
+        WorkerAuth rejectedStatus = WorkerAuth.ssoTicket("one-time-ticket", store, "");
+
+        WorkerAuth.AuthenticationFailureException statusFailure = assertThrows(
+                WorkerAuth.AuthenticationFailureException.class, () -> rejectedStatus.authenticate(baseUrl));
+
+        assertEquals(WorkerAuth.BOOTSTRAP_REJECTED_DETAIL, statusFailure.getMessage());
+        assertFalse(statusFailure.getMessage().contains("one-time-ticket"));
+        assertEquals(0, store.clearCalls.get());
+    }
+
+    @Test
+    void ssoTicketBootstrapFailureNeverEchoesTheTicket() throws Exception {
+        server.stop(0);
+
+        WorkerAuth auth = WorkerAuth.ssoTicket("one-time-ticket", store, "");
+
+        WorkerAuth.AuthenticationFailureException failure = assertThrows(
+                WorkerAuth.AuthenticationFailureException.class, () -> auth.authenticate(baseUrl));
+
+        assertFalse(failure.getMessage().contains("one-time-ticket"));
+        assertEquals(0, store.clearCalls.get());
     }
 
     @Test
