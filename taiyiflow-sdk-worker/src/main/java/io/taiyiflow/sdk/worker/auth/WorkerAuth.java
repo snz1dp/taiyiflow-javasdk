@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.taiyiflow.sdk.transport.rest.RestClient;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -128,22 +129,25 @@ public abstract class WorkerAuth {
     }
 
     /**
-     * Authenticates with an optional dedicated credential-exchange base URL
+     * Authenticates with an optional credential-exchange base URL
      * (D-AUTH-BASE, decision A). The persistentToken SSO exchange
-     * ({@code /xeai/sso/salt} → {@code /xeai/sso}) lives at the gateway root
-     * ({@code /xeai} routes), NOT under the business channel
-     * ({@code /taiyi/composer}); mirroring Electron ({@code 服务器根地址 + /xeai})
-     * and CLI ({@code backend_base_url + auth_api_prefix}). When
-     * {@code authBaseUrl} is non-blank it is used for the initial exchange and
-     * all subsequent 401 refreshes; otherwise the business {@code baseUrl} is
-     * used unchanged (direct-connect deployments keep working). Static
-     * apiKey/jwt forms ignore {@code authBaseUrl} — they never exchange.
+     * ({@code /sso/salt} → {@code /sso}) calls the routes under the xeai
+     * service, NOT under the business channel ({@code /taiyi/composer});
+     * mirroring Electron ({@code 服务器根地址 + /xeai}). When
+     * {@code authBaseUrl} is non-blank it must be the xeai service's own URL
+     * (ending with {@code /xeai}), however deep a parent path it is mounted
+     * under, and is used for the initial exchange and all subsequent 401
+     * refreshes; otherwise xeai is assumed at the origin of the business
+     * {@code baseUrl}. Static apiKey/jwt forms ignore {@code authBaseUrl} —
+     * they never exchange.
      */
     public void authenticate(String baseUrl, String authBaseUrl) throws Exception {
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new IllegalArgumentException("baseUrl must not be blank");
         }
-        String exchangeBase = authBaseUrl == null || authBaseUrl.isBlank() ? baseUrl : authBaseUrl;
+        String exchangeBase = authBaseUrl == null || authBaseUrl.isBlank()
+                ? defaultAuthBaseUrl(baseUrl)
+                : authBaseUrl;
         if (!supportsRefresh()) {
             doAuthenticate(exchangeBase);
             return;
@@ -232,6 +236,12 @@ public abstract class WorkerAuth {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    /** Unset authBaseUrl means the xeai service sits at the origin of the business base URL. */
+    private static String defaultAuthBaseUrl(String baseUrl) {
+        URI base = URI.create(baseUrl);
+        return base.getScheme() + "://" + base.getRawAuthority() + "/xeai";
     }
 
     /**
@@ -434,7 +444,7 @@ public abstract class WorkerAuth {
 
             try {
                 RestClient client = new RestClient(currentBaseUrl, null, AUTHENTICATION_TIMEOUT);
-                String saltPath = RestClient.appendQuery("/xeai/sso/salt",
+                String saltPath = RestClient.appendQuery("/sso/salt",
                         Map.of("persistent_token", currentPersistentToken));
                 JsonNode saltData = successfulData(client.get(saltPath));
                 String ticket = requiredText(saltData, "ticket");
@@ -446,7 +456,7 @@ public abstract class WorkerAuth {
                 form.put("salt_ticket", ticket);
                 form.put("sign", sign);
                 form.put("alg", "SHA-256");
-                JsonNode tokenData = successfulData(client.postForm("/xeai/sso", form));
+                JsonNode tokenData = successfulData(client.postForm("/sso", form));
                 String newAccessToken = requiredText(tokenData, "access_token");
                 String rotatedPersistentToken = tokenData.path("persistent_token").isTextual()
                         && !tokenData.path("persistent_token").asText().isBlank()
@@ -494,11 +504,11 @@ public abstract class WorkerAuth {
             String currentBaseUrl = baseUrl;
             try {
                 RestClient client = new RestClient(currentBaseUrl, null, AUTHENTICATION_TIMEOUT);
-                JsonNode sessionData = successfulData(client.postForm("/xeai/sso",
+                JsonNode sessionData = successfulData(client.postForm("/sso",
                         Map.of("websso_token", ticket)));
                 String sessionToken = requiredText(sessionData, "access_token");
                 RestClient sessionClient = new RestClient(currentBaseUrl, sessionToken, AUTHENTICATION_TIMEOUT);
-                JsonNode issued = successfulData(sessionClient.postForm("/xeai/logged/persistent_token",
+                JsonNode issued = successfulData(sessionClient.postForm("/logged/persistent_token",
                         Map.of("device_id", currentDeviceId)));
                 String issuedPersistentToken = requiredText(issued, "ticket");
                 store.save(new PersistentCredentials(issuedPersistentToken, currentDeviceId, sessionToken));

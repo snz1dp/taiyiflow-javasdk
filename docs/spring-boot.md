@@ -196,7 +196,7 @@ taiyiflow:
 | `flow-id` | 无 | 智能体绑定的 Flow，可以是 ID 或名称 | 希望启动不依赖平台可达性时设置 |
 | `use-default-flow` | `false` | 为 `true` 时在启动时读取平台 `/config` 的 `default_flow_id` 作为 Flow | 平台会调整默认 Flow 且不希望改配置时设置。不能与 `flow-id` 同时设置 |
 | `service-base-url` | 从 `base-url` 推导 | 外部审批回填使用的服务通道地址。推导规则是把 `base-url` 尾部的 `/taiyi/composer` 换成 `/taiyi/backend`，其他形态原样复用 | 网关前缀不是默认值，或服务通道在另一个域名时设置。只影响 `externalToolResults()` |
-| `auth-base-url` | `base-url` | 持久令牌换发访问令牌时使用的地址 | 网关部署且数字人使用持久令牌时设置，填网关的源地址。只对数字人生效 |
+| `auth-base-url` | `<base-url 源站>/xeai` | 持久令牌换发访问令牌时使用的地址 | 身份服务的地址，须写到 `/xeai`（如 `http://gateway/xeai`），SDK 只在其后拼接 `/sso` 等路径；`/xeai` 不在 `base-url` 源站根路径下时设置。只对数字人生效 |
 | `login-path-patterns` | 只匹配 `/login` | 网关登录页的路径片段，用于把重定向识别为凭证失效 | 网关登录页不在 `/login` 下时设置。声明后替换默认值。只对数字人生效 |
 
 未配置 `flow-id` 且 `use-default-flow` 为 `false` 时，`build()` 同样会解析服务端默认 Flow。两者的区别只在于语义是否显式。

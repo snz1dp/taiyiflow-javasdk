@@ -182,9 +182,10 @@ extensions:
 #   device-id: ${TAIYIFLOW_DEVICE_ID:backend-device-1}
 #   credential-file: ${TAIYIFLOW_CREDENTIAL_FILE:/var/lib/taiyiflow-credentials/credentials.json}
 #   key-file: ${TAIYIFLOW_KEY_FILE:/var/lib/taiyiflow-credentials/encryption.key}
-# 网关部署：/xeai SSO 路由挂在网关根路径，不在 /taiyi/composer 之下——
-# 需把令牌换发（及 401 刷新）指向网关源站：
-# auth-base-url: ${TAIYIFLOW_AUTH_BASE_URL:http://gateway}
+# 令牌换发（及 401 刷新）访问身份服务 /xeai 下的路由：auth-base-url 须写到 /xeai
+# （SDK 只在其后拼 /sso、/sso/salt、/logged/persistent_token），/xeai 挂在任意上级目录均可；
+# 不配置时使用 base-url 源站下的 /xeai：
+# auth-base-url: ${TAIYIFLOW_AUTH_BASE_URL:http://gateway/xeai}
 #
 # 路径不含 /login 的网关登录面必须显式声明，否则凭证拒绝重定向会以
 # 裸 3xx 逃逸，persistentToken 换发永远不会触发。声明的模式会

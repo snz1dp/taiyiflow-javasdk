@@ -236,7 +236,7 @@ tyac- 凭证**不是**独立的认证形态，而是叠加在基础凭证之上�
 
 三点必须注意：
 
-- **网关部署下使用 `PERSISTENT_TOKEN` 或 `SSO_TICKET` 时，`auth-base-url` 要指向网关 origin**（例如 `http://localhost`）。换牌接口挂在网关根路径 `/xeai` 下，不在业务通道 `/taiyi/composer` 之内。配错会导致换牌 404。
+- **使用 `PERSISTENT_TOKEN` 或 `SSO_TICKET` 时，`auth-base-url` 要写到身份服务的 `/xeai`**（例如 `http://localhost/xeai`）。SDK 只在该地址后拼接 `/sso/salt`、`/sso`、`/logged/persistent_token`，`/xeai` 挂在任意上级目录下都可以写；不配置时使用 `base-url` 源站下的 `/xeai`，而不在业务通道 `/taiyi/composer` 之内。配错会导致换牌 404。
 - **`persistentToken` 与 tyac- 接入凭证可以叠加。** 未叠加 tyac- 的 `persistentToken` 是真人账号形态，后端会拒绝人类账号自报 assistant 或 agentbot，SDK 也在建连前抛 `IllegalArgumentException`；叠加 tyac- 后按 `assistant` 握手，`human_account` 判定让位于主体声明。以主体身份上线时三种基础凭证任选其一，再叠加 tyac-。
 - **`persistentToken` 与 `device-id` 成对，且必须是签发时绑定的**，不能事后更换，否则换牌签名校验失败。`SSO_TICKET` 不受此限：它的 `device-id` 可省略，由 SDK 生成并随申请到的持久令牌一起保存。
 
@@ -316,8 +316,8 @@ YAML 里的键名一律 kebab-case，枚举值（`auth.type`、`identity.role` �
 
 ```yaml
 base-url: https://gateway.example.com/taiyi/backend
-# 网关部署下换牌接口挂在网关根路径 /xeai，auth-base-url 必须是网关 origin
-auth-base-url: https://gateway.example.com
+# auth-base-url 须写到身份服务的 /xeai；/xeai 挂在任意上级目录下均可
+auth-base-url: https://gateway.example.com/xeai
 auth:
   type: PERSISTENT_TOKEN
   token-secret: TAIYIFLOW_INITIAL_PERSISTENT_TOKEN        # 持久令牌所在的环境变量名

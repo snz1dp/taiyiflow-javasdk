@@ -567,8 +567,8 @@ class WorkerAuthTest {
 
     @Test
     void explicitAuthBaseUrlDirectsExchangeAndRefreshesAwayFromBusinessBase() throws Exception {
-        // D-AUTH-BASE (decision A): a second server stands in for the gateway root
-        // hosting /xeai; the business base must receive ZERO exchange traffic.
+        // D-AUTH-BASE (decision A): the xeai service stands in at a non-root parent
+        // path; the business base must receive ZERO exchange traffic.
         AtomicInteger businessHits = new AtomicInteger();
         HttpServer business = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         business.createContext("/", exchange -> {
@@ -579,7 +579,7 @@ class WorkerAuthTest {
         try {
             String businessBase = "http://127.0.0.1:" + business.getAddress().getPort() + "/taiyi/composer";
             WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store);
-            auth.authenticate(businessBase, baseUrl);
+            auth.authenticate(businessBase, baseUrl + "/xeai");
             assertEquals("access-1", auth.accessToken());
             assertEquals(0, businessHits.get(), "exchange must not touch the business channel");
 
@@ -594,10 +594,11 @@ class WorkerAuthTest {
     }
 
     @Test
-    void blankAuthBaseUrlFallsBackToBusinessBaseUnchanged() throws Exception {
-        // 缺省行为反证：不传/空白 authBaseUrl 时仍在业务 baseUrl 上换牌（直连部署零变化）。
+    void blankAuthBaseUrlUsesXeaiAtTheOriginOfTheBusinessBase() throws Exception {
+        // 缺省行为：不传/空白 authBaseUrl 时，换牌落在业务 baseUrl 的源站 /xeai 下，
+        // 而不是业务通道前缀之下（直连部署的地址不变）。
         WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store);
-        auth.authenticate(baseUrl, "  ");
+        auth.authenticate(baseUrl + "/taiyi/composer", "  ");
         assertEquals("access-1", auth.accessToken());
         assertEquals(1, ssoCalls.get());
     }
@@ -623,7 +624,7 @@ class WorkerAuthTest {
             String businessBase = "http://127.0.0.1:" + business.getAddress().getPort() + "/taiyi/composer";
             WorkerAuth overlay = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store)
                     .withPrincipalCredential("tyac-secret-material");
-            overlay.authenticate(businessBase, baseUrl);
+            overlay.authenticate(businessBase, baseUrl + "/xeai");
             assertEquals("access-1", overlay.accessToken());
             assertEquals(0, businessHits.get());
             assertTrue(overlay.refreshAfterUnauthorized(overlay.generation()));
@@ -658,7 +659,7 @@ class WorkerAuthTest {
         try {
             String businessBase = "http://127.0.0.1:" + business.getAddress().getPort() + "/taiyi/composer";
             WorkerAuth auth = WorkerAuth.persistentToken(INITIAL_PERSISTENT_TOKEN, "device-1", store);
-            auth.authenticate(businessBase, baseUrl);
+            auth.authenticate(businessBase, baseUrl + "/xeai");
             RestClient rest = new RestClient(businessBase, auth::accessToken,
                     java.time.Duration.ofSeconds(5), auth.principalCredentialHeaders());
 

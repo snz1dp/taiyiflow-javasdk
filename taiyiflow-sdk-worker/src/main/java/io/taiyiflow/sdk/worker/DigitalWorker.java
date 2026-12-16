@@ -353,10 +353,10 @@ public final class DigitalWorker {
             // authentication or connection attempt — the backend would refuse with
             // credential_required; fail fast locally instead.
             resolveCollaborationClientType();
-            // D-AUTH-BASE (decision A): the persistentToken SSO exchange lives at the
-            // gateway root (/xeai routes), not under the business channel. An explicit
-            // auth-base-url points the exchange (and 401 refreshes) there; unset keeps
-            // the business baseUrl (direct-connect deployments unchanged).
+            // D-AUTH-BASE (decision A): the persistentToken SSO exchange calls the routes under
+            // the xeai service (/xeai), not under the business channel. An explicit
+            // auth-base-url is the xeai service's own URL (ending with /xeai), whichever
+            // parent path it is mounted under; unset means <origin of baseUrl>/xeai.
             auth.authenticate(baseUrl, authBaseUrl);
             if (identity == null) {
                 WorkerRegistrationResult registration = workerRegistrar.register(
@@ -1132,11 +1132,13 @@ public final class DigitalWorker {
 
         /**
          * Credential-exchange base URL (worker.yml {@code auth-base-url}) for the
-         * persistentToken SSO exchange — gateway deployments register {@code /xeai}
-         * routes at the gateway root, not under the business channel
-         * ({@code /taiyi/composer}). Optional (D-AUTH-BASE, decision A): when unset,
-         * the business {@link #baseUrl(String)} is used unchanged (direct-connect
-         * deployments). Static apiKey/jwt forms never exchange and ignore this value.
+         * persistentToken SSO exchange — the xeai service's own URL, ending with
+         * {@code /xeai}, however deep a parent path it is mounted under; the SDK
+         * appends only {@code /sso}, {@code /sso/salt} and
+         * {@code /logged/persistent_token} under it, never under the business
+         * channel ({@code /taiyi/composer}). Optional (D-AUTH-BASE, decision A):
+         * when unset, {@code <origin of baseUrl>/xeai} is used. Static apiKey/jwt
+         * forms never exchange and ignore this value.
          */
         public Builder authBaseUrl(String value) {
             this.authBaseUrl = value;

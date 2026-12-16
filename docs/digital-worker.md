@@ -221,7 +221,7 @@ API Key 与 JWT 直接作为 `Authorization: Bearer` 的值使用。它们不会
 
 #### 换牌基址
 
-单点登录接口 `/xeai/sso/salt` 与 `/xeai/sso` 在网关部署下挂在**网关根路径**，不在业务通道 `/taiyi/composer` 之下。网关部署加 `persistentToken` 形态必须设置 `authBaseUrl(...)`（worker.yml `auth-base-url`，Spring Boot 配置 `taiyiflow.auth-base-url`）为网关 origin。不设置时在业务 `baseUrl` 上换牌，适用于直连部署。初次换牌与 401 刷新都走该基址。API Key 与 JWT 形态不换牌，忽略此项。
+单点登录接口 `/xeai/sso/salt` 与 `/xeai/sso` 挂在**身份服务 `/xeai`** 下，不在业务通道 `/taiyi/composer` 之下。`persistentToken` 形态下 `authBaseUrl(...)`（worker.yml `auth-base-url`，Spring Boot 配置 `taiyiflow.auth-base-url`）须写到 `/xeai`（如 `http://gateway/xeai`）：SDK 只在该地址后拼接 `/sso`、`/sso/salt`、`/logged/persistent_token`，`/xeai` 挂在任意上级目录下都可以写。不设置时使用业务 `baseUrl` 源站下的 `/xeai`。初次换牌与 401 刷新都走该基址。API Key 与 JWT 形态不换牌，忽略此项。
 
 ### 令牌刷新与 REST 调用规则
 
@@ -430,7 +430,7 @@ DigitalWorker worker = DigitalWorker.builder()
 | `role(WorkerRole)` | `COLLABORATION_WORKER` | 另有 `PRIMARY_CLI`，持久化 instanceId |
 | `abilities(Ability...)` | 空集 | 只声明已实现的能力 |
 | `serviceBaseUrl(String)` | 自动推导 | 服务通道地址，供外部工具结果回填使用；缺省把 baseUrl 尾段的 `/taiyi/composer` 换成 `/taiyi/backend` |
-| `authBaseUrl(String)` | 与 baseUrl 相同 | 单点登录换牌基址，网关部署下指向网关 origin；静态令牌形态忽略 |
+| `authBaseUrl(String)` | `<baseUrl 源站>/xeai` | 单点登录换牌基址，须写到身份服务的 `/xeai`；静态令牌形态忽略 |
 | `loginPathPatterns(List<String>)` | `/login` | 网关登录面路径片段，声明即替换默认值 |
 | `stateDir(Path)` | null，使用内存发件箱 | 非 null 时使用 `FileReportOutbox`，重启后可补传 |
 | `outboxLimits(ReportOutbox.Limits)` | 1000 条 / 1MiB / 16MiB / 32 次 | 发件箱容量，见 [execution-control.md](execution-control.md) |
@@ -495,7 +495,7 @@ DigitalWorker worker = DigitalWorker.builder()
 | `auth.type: PERSISTENT_TOKEN`、`SSO_TICKET` 下的 `auth.device-id`、`auth.credential-file`、`auth.key-file` | 以真人账号身份在线时。两个文件必须位于工作区之外；`SSO_TICKET` 的 `auth.device-id` 可省略 |
 | `auth.principal-credential-secret` | 需要 assistant 或 agentbot 主体身份时。值为存放 tyac- 凭证的环境变量名 |
 | `auth.secrets-file` | 凭证不便于经环境变量注入时。指向部署方提供的明文 JSON 文件，键为 `token`（必填）与 `principal-credential`（可选）；与 `auth.token-secret`、`auth.principal-credential-secret` 互斥。它不是 `auth.credential-file`——后者是 SDK 维护的加密凭证存储 |
-| `auth-base-url` | 网关部署且使用 `PERSISTENT_TOKEN`、`SSO_TICKET` 时，指向网关 origin |
+| `auth-base-url` | 使用 `PERSISTENT_TOKEN`、`SSO_TICKET` 且 `/xeai` 不在 `base-url` 源站根路径下时，写到身份服务的 `/xeai` |
 | `login-path-patterns` | 网关登录页路径不含 `/login` 时 |
 | `identity.principal-id` | 需要显式固定会话归属主体时 |
 
@@ -942,7 +942,7 @@ Hook 中的异常会被隔离，只记录告警日志，不影响任务结果。
 
 1. 确认 `auth.token-secret` 指向的环境变量存在且非空，缺失时报错为 `Secret is missing or blank`。
 2. 网关部署下，确认握手能通过网关的 Bearer 校验。
-3. 若使用 `persistentToken`，确认 `auth-base-url` 指向网关 origin。
+3. 若使用 `persistentToken`，确认 `auth-base-url` 写到了身份服务的 `/xeai`。
 4. 若使用 tyac- 凭证，确认凭证以 `tyac-` 开头且未失效。
 
 ### 启动时提示人类账号不能自报主体

@@ -31,12 +31,13 @@ public class TaiyiFlowProperties {
 
     /**
      * Credential-exchange base URL for the persistentToken SSO exchange
-     * (D-AUTH-BASE, decision A). Gateway deployments register {@code /xeai}
-     * routes at the gateway root, not under the business channel
-     * ({@code /taiyi/composer}); set this to the gateway origin (e.g.
-     * {@code http://gateway-host}). Optional: when unset, the business
-     * {@link #baseUrl} is used unchanged (direct-connect deployments).
-     * Static apiKey/jwt forms never exchange and ignore this value.
+     * (D-AUTH-BASE, decision A): the xeai service's own URL, ending with
+     * {@code /xeai} (e.g. {@code http://gateway-host/xeai}), however deep a
+     * parent path it is mounted under. The SDK appends only {@code /sso},
+     * {@code /sso/salt} and {@code /logged/persistent_token} under it, never
+     * under the business channel ({@code /taiyi/composer}). Optional: when
+     * unset, {@code <origin of baseUrl>/xeai} is used. Static apiKey/jwt forms
+     * never exchange and ignore this value.
      */
     private String authBaseUrl;
 

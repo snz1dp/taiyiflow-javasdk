@@ -124,10 +124,9 @@ WorkerAuth.persistentToken(persistentToken, deviceId, credentialStore)
 - 权限设为 0600（POSIX 文件系统）
 
 **换牌基址（重要）**：
-- 网关部署下，`/xeai/sso/salt` 与 `/xeai/sso` 挂在**网关根路径**
-- 不在业务通道 `/taiyi/composer` 之下
-- 必须配置 `authBaseUrl` 为网关 origin（如 `http://localhost`）
-- 直连部署可不配置，使用业务 `baseUrl`
+- `/xeai/sso/salt` 与 `/xeai/sso` 挂在**身份服务的 `/xeai`** 下，不在业务通道 `/taiyi/composer` 之内
+- `authBaseUrl` 须写到身份服务的 `/xeai`（如 `http://localhost/xeai`）；SDK 只在其后拼接 `/sso` 等路径，`/xeai` 挂在任意上级目录下都可以写
+- 不配置时使用业务 `baseUrl` 源站下的 `/xeai`
 
 ---
 
@@ -256,7 +255,7 @@ auth:
   principal-credential-secret: TAIYIFLOW_PRINCIPAL_CREDENTIAL
 
 # 网关部署 + persistentToken 形态必须配置
-auth-base-url: http://localhost  # 网关 origin
+auth-base-url: http://localhost/xeai  # 身份服务地址，须带 /xeai
 ```
 
 ---
