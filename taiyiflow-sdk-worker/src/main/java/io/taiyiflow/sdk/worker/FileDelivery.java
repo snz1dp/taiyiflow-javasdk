@@ -276,7 +276,10 @@ public final class FileDelivery implements ToolExecutionHook {
             JsonNode item = entry.getValue();
             if (RUN_FLAGS.contains(key) && item.isBoolean()) {
                 options.put(key, item);
-            } else if (RUN_TEXTS.contains(key) && item.isTextual() && !item.asText().isBlank()) {
+            } else if (RUN_TEXTS.contains(key) && item.isTextual() && !item.asText().isBlank()
+                    // A custom model may need the user's desktop tunnel; a background Worker has no
+                    // client network, so it keeps the default model instead.
+                    && !("model".equals(key) && item.asText().trim().startsWith("custom:"))) {
                 options.put(key, MAPPER.getNodeFactory().textNode(item.asText().trim()));
             } else if (RUN_LISTS.contains(key) && item.isArray() && !item.isEmpty()
                     && allText(item)) {

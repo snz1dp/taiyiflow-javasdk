@@ -1923,6 +1923,46 @@ class AgentSessionTaskHandlerTest {
     }
 
     @Test
+    void todoResultTextIsTheLastAssistantSegment() throws Exception {
+        // Earlier rounds only narrate tool calls; the todo result is the final AI message.
+        String body = "event: message\ndata: {\"chunk\":\"let me check the browser\",\"run_id\":\"run-1\"}\n\n"
+                + "event: message\ndata: {\"split_assistant_message\":true}\n\n"
+                + "event: message\ndata: {\"chunk\":\"screenshot sent\",\"run_id\":\"run-1\"}\n\n"
+                + "event: close\ndata: {\"run_finished\":true}\n\n";
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, body));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(todoTask("flow-1", "agent"), progress -> { });
+
+            assertEquals("screenshot sent", result.required("text").asText());
+        }
+    }
+
+    @Test
+    void todoResultKeepsPreviousVisibleSegmentWhenTailIsPureThinking() throws Exception {
+        String thinkOpen = String.valueOf('\u003C') + "think" + String.valueOf('\u003E');
+        String thinkClose = String.valueOf('\u003C') + "/think" + String.valueOf('\u003E');
+        String body = "event: message\ndata: {\"chunk\":\"final answer\",\"run_id\":\"run-1\"}\n\n"
+                + "event: message\ndata: {\"split_assistant_message\":true}\n\n"
+                + "event: message\ndata: {\"chunk\":\"" + thinkOpen + "only reasoning" + thinkClose
+                + "\",\"run_id\":\"run-1\"}\n\n"
+                + "event: close\ndata: {\"run_finished\":true}\n\n";
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, body));
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode result = (ObjectNode) handler.execute(todoTask("flow-1", "agent"), progress -> { });
+
+            assertEquals("final answer", result.required("text").asText());
+        }
+    }
+
+    @Test
     void todoTaskWithoutRequestModeFallsBackToAgentDefaults() throws Exception {
         List<JsonNode> requests = new CopyOnWriteArrayList<>();
         server.createContext("/api/v1/run/flow-1/stream", exchange -> {
@@ -2053,6 +2093,27 @@ class AgentSessionTaskHandlerTest {
             }
             assertFalse(request.required("input_value").asText().contains("deliver_file"));
             assertTrue(result.path("files").isMissingNode());
+        }
+    }
+
+    @Test
+    void todoRunOptionsDropACustomModel() throws Exception {
+        // A custom model may need the user's desktop tunnel; a background Worker keeps the default.
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode options = mapper.createObjectNode()
+                    .put("reasoning", true)
+                    .put("model", " custom:abc123 ");
+            CollaborationPlugin.TaskDispatch task = todoTaskWithRunOptions(options);
+            handler.execute(task, progress -> { });
+
+            JsonNode request = requests.get(0);
+            assertTrue(!request.has("model") || request.path("model").isNull());
+            assertTrue(request.path("reasoning").asBoolean());
         }
     }
 

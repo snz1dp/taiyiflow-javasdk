@@ -690,6 +690,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         // ever arrives, the whole run is one segment and the summary falls back to `text`.
         private final StringBuilder segmentText = new StringBuilder();
         private final AtomicReference<String> lastSegmentText = new AtomicReference<>("");
+        // The last closed segment that had visible text; the todo result is the final AI message
+        // and a pure-thinking tail must not replace it.
+        private final AtomicReference<String> lastVisibleText = new AtomicReference<>("");
         private final AtomicReference<String> protocolError = new AtomicReference<>();
         private final AtomicReference<Throwable> transportError = new AtomicReference<>();
         // One reusable resume-ack hook (registered once below) instead of a new permanent StreamHook
@@ -732,6 +735,9 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                     // the summary takes the LAST one, so the closed segment becomes the candidate
                     // and a fresh segment starts accumulating.
                     if (event.isSplitAssistantMessage()) {
+                        if (!stripThinking(segmentText.toString()).isEmpty()) {
+                            lastVisibleText.set(segmentText.toString());
+                        }
                         lastSegmentText.set(segmentText.toString());
                         segmentText.setLength(0);
                     }
@@ -753,6 +759,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             text.setLength(0);
             segmentText.setLength(0);
             lastSegmentText.set("");
+            lastVisibleText.set("");
             protocolError.set(null);
             transportError.set(null);
             AtomicBoolean waitingNotified = new AtomicBoolean();
@@ -872,8 +879,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                         result.set("files", delivery.flush(session.getSessionId()));
                         delivery = null;
                     }
-                    String visible = visibleResultText();
-                    result.put("text", visible);
+                    result.put("text", "todo".equals(task.taskKind) ? todoResultText() : visibleResultText());
                     // S-11: schedule results carry a summary (last assistant segment, thinking
                     // stripped, <=100 chars) and duration_ms for the schedule panel. Non-schedule
                     // tasks keep the historical session_id/run_id/text-only shape.
@@ -937,6 +943,20 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
          */
         private String visibleResultText() {
             return stripThinking(text.toString());
+        }
+
+        /**
+         * The todo result is the final AI message: earlier rounds only narrate tool calls. The
+         * current segment wins, then the last closed segment with visible text, then the whole
+         * run text when no split ever occurred.
+         */
+        private String todoResultText() {
+            String current = stripThinking(segmentText.toString());
+            if (!current.isEmpty()) {
+                return current;
+            }
+            String last = stripThinking(lastVisibleText.get());
+            return last.isEmpty() ? visibleResultText() : last;
         }
 
         private boolean isExecuting() {
