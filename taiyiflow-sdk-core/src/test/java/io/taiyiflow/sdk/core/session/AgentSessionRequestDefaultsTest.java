@@ -96,7 +96,6 @@ class AgentSessionRequestDefaultsTest {
             assertTrue(closed.await(5, TimeUnit.SECONDS));
             JsonNode pkg = bodies.get(0).required("client_instructions");
             assertEquals(1, pkg.required("layers").size());
-            assertEquals(1, pkg.required("layers").size());
             assertTrue(pkg.required("merged").asText().endsWith("project rule\n\ndeliver hint"));
             assertEquals("hello", bodies.get(0).required("input_value").asText());
 
