@@ -472,13 +472,15 @@ public abstract class WorkerAuth {
                 int status = exception.getStatusCode();
                 if (isDefinitiveRejection(status)) {
                     clearAfterRejection();
-                    throw new AuthenticationFailureException(rejectedDetail() + " (HTTP " + status + ")");
+                    throw new AuthenticationFailureException(rejectedDetail()
+                            + rejectionSuffix(rejectionReason(status, exception.getDetail()), currentPersistentToken));
                 }
                 throw new AuthenticationFailureException(
                         "Credential exchange failed (HTTP " + status + ")");
             } catch (RejectedException exception) {
                 clearAfterRejection();
-                throw new AuthenticationFailureException(rejectedDetail());
+                throw new AuthenticationFailureException(rejectedDetail()
+                        + rejectionSuffix(exception.reason, currentPersistentToken));
             } catch (Exception exception) {
                 if (exception instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
@@ -517,11 +519,13 @@ public abstract class WorkerAuth {
             } catch (RestClient.RestException exception) {
                 int status = exception.getStatusCode();
                 if (isDefinitiveRejection(status)) {
-                    throw new AuthenticationFailureException(BOOTSTRAP_REJECTED_DETAIL);
+                    throw new AuthenticationFailureException(BOOTSTRAP_REJECTED_DETAIL
+                            + rejectionSuffix(rejectionReason(status, exception.getDetail()), ticket));
                 }
                 throw new AuthenticationFailureException("SSO ticket exchange failed (HTTP " + status + ")");
             } catch (RejectedException exception) {
-                throw new AuthenticationFailureException(BOOTSTRAP_REJECTED_DETAIL);
+                throw new AuthenticationFailureException(BOOTSTRAP_REJECTED_DETAIL
+                        + rejectionSuffix(exception.reason, ticket));
             } catch (Exception exception) {
                 if (exception instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
@@ -533,7 +537,7 @@ public abstract class WorkerAuth {
         private static JsonNode successfulData(JsonNode response) throws Exception {
             if (response == null || !response.path("code").isIntegralNumber()
                     || response.path("code").asInt() != 0) {
-                throw new RejectedException();
+                throw new RejectedException(rejectionReason(-1, response));
             }
             JsonNode data = response.get("data");
             if (data == null || !data.isObject()) {
@@ -584,6 +588,56 @@ public abstract class WorkerAuth {
     }
 
     private static final class RejectedException extends Exception {
+        private final String reason;
+
+        private RejectedException(String reason) {
+            this.reason = reason;
+        }
+    }
+
+    /**
+     * The upstream status, code and message behind a rejection (status &lt; 0 when only the
+     * envelope is known); never the request itself.
+     */
+    private static String rejectionReason(int status, JsonNode detail) {
+        StringBuilder reason = new StringBuilder();
+        if (status >= 0) {
+            reason.append("HTTP ").append(status);
+        }
+        if (detail != null && detail.isObject()) {
+            JsonNode code = detail.get("code");
+            if (code != null && !code.isNull() && code.asInt(-1) != 0) {
+                if (reason.length() > 0) {
+                    reason.append("，");
+                }
+                reason.append("code=").append(code.asText());
+            }
+            String message = rejectionMessage(detail);
+            if (!message.isEmpty()) {
+                if (reason.length() > 0) {
+                    reason.append("，");
+                }
+                reason.append(message);
+            }
+        }
+        return reason.toString();
+    }
+
+    private static String rejectionMessage(JsonNode detail) {
+        for (String field : new String[] {"msg", "message", "data"}) {
+            JsonNode value = detail.get(field);
+            if (value != null && value.isTextual() && !value.asText().isBlank()) {
+                String message = value.asText().trim().replaceAll("\\s+", " ");
+                return message.length() > 200 ? message.substring(0, 200) : message;
+            }
+        }
+        return "";
+    }
+
+    private static String rejectionSuffix(String reason, String secret) {
+        // xeai may echo the ticket in its message; keep it out of logs and conversations
+        String detail = secret == null || secret.isEmpty() ? reason : reason.replace(secret, "***");
+        return detail.isEmpty() ? "" : "（拒绝原因：" + detail + "）";
     }
 
     /** An authentication failure whose message never contains credential material. */

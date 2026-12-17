@@ -88,7 +88,7 @@ class WorkerAuthTest {
             ssoForm.set(form);
             int status = httpStatus.get();
             if (status != 200) {
-                respond(exchange, status, "{\"message\":\"" + INITIAL_PERSISTENT_TOKEN + "\"}");
+                respond(exchange, status, "{\"message\":\"" + form.get("persistent_token") + "\"}");
                 return;
             }
             String persistentField = rotate.getAndSet(false)
@@ -437,7 +437,8 @@ class WorkerAuthTest {
         WorkerAuth.AuthenticationFailureException failure = assertThrows(
                 WorkerAuth.AuthenticationFailureException.class, () -> auth.authenticate(baseUrl));
 
-        assertEquals(WorkerAuth.STORED_CREDENTIAL_REJECTED_DETAIL + " (HTTP 401)", failure.getMessage());
+        assertEquals(WorkerAuth.STORED_CREDENTIAL_REJECTED_DETAIL + "（拒绝原因：HTTP 401，***）",
+                failure.getMessage());
         assertEquals(1, store.clearCalls.get());
         assertNull(ticketForm.get());
     }
@@ -450,7 +451,8 @@ class WorkerAuthTest {
         WorkerAuth.AuthenticationFailureException codeFailure = assertThrows(
                 WorkerAuth.AuthenticationFailureException.class, () -> rejectedCode.authenticate(baseUrl));
 
-        assertEquals(WorkerAuth.BOOTSTRAP_REJECTED_DETAIL, codeFailure.getMessage());
+        assertEquals(WorkerAuth.BOOTSTRAP_REJECTED_DETAIL + "（拒绝原因：code=1，invalid ticket）",
+                codeFailure.getMessage());
         assertEquals(0, issueCalls.get());
         assertEquals(0, store.clearCalls.get());
 
@@ -461,7 +463,8 @@ class WorkerAuthTest {
         WorkerAuth.AuthenticationFailureException statusFailure = assertThrows(
                 WorkerAuth.AuthenticationFailureException.class, () -> rejectedStatus.authenticate(baseUrl));
 
-        assertEquals(WorkerAuth.BOOTSTRAP_REJECTED_DETAIL, statusFailure.getMessage());
+        assertEquals(WorkerAuth.BOOTSTRAP_REJECTED_DETAIL + "（拒绝原因：HTTP 401）",
+                statusFailure.getMessage());
         assertFalse(statusFailure.getMessage().contains("one-time-ticket"));
         assertEquals(0, store.clearCalls.get());
     }
