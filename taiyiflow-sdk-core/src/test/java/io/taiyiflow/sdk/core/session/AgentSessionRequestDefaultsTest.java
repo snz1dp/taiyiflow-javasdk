@@ -79,6 +79,41 @@ class AgentSessionRequestDefaultsTest {
     }
 
     @Test
+    void extraInstructionsFollowTheInstructionFilesAndStayOutOfTheMessage() throws Exception {
+        Files.writeString(temp.resolve("AGENTS.md"), "project rule");
+        List<JsonNode> bodies = new CopyOnWriteArrayList<>();
+        HttpServer server = capturingServer(bodies);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        TaiyiAgent withFiles = TaiyiAgent.builder().baseUrl(baseUrl).apiKey("key").flowId("flow")
+                .streamProtocol(StreamProtocol.SSE).instructionDirectories(List.of(temp))
+                .extraClientInstructions("deliver hint").build();
+        TaiyiAgent bare = TaiyiAgent.builder().baseUrl(baseUrl).apiKey("key").flowId("flow")
+                .streamProtocol(StreamProtocol.SSE).extraClientInstructions("deliver hint").build();
+        try {
+            AgentSession session = withFiles.newSession("session");
+            CountDownLatch closed = closedLatch(session);
+            session.chat("hello");
+            assertTrue(closed.await(5, TimeUnit.SECONDS));
+            JsonNode pkg = bodies.get(0).required("client_instructions");
+            assertEquals(1, pkg.required("layers").size());
+            assertEquals(1, pkg.required("layers").size());
+            assertTrue(pkg.required("merged").asText().endsWith("project rule\n\ndeliver hint"));
+            assertEquals("hello", bodies.get(0).required("input_value").asText());
+
+            AgentSession bareSession = bare.newSession("session");
+            CountDownLatch bareClosed = closedLatch(bareSession);
+            bareSession.chat("hello");
+            assertTrue(bareClosed.await(5, TimeUnit.SECONDS));
+            assertEquals("deliver hint", bodies.get(1).required("client_instructions").asText());
+            assertEquals("hello", bodies.get(1).required("input_value").asText());
+        } finally {
+            withFiles.shutdown();
+            bare.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void instructionsDisabledByDefaultAndPerRequestPackageWins() throws Exception {
         Files.writeString(temp.resolve("AGENTS.md"), "project rule");
         List<JsonNode> bodies = new CopyOnWriteArrayList<>();

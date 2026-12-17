@@ -119,6 +119,8 @@ public class TaiyiAgent {
     // the supplier is read lazily per request (worker ready is async) and fills only unset fields.
     private final Supplier<String> principalIdSupplier;
     private final List<Path> instructionDirectories;
+    /** Extra text appended to client_instructions with every request; the server places it in the system prompt. */
+    private final String extraClientInstructions;
     private final Integer maxSessionConcurrency;
     private final int fallbackSessionConcurrency;
     private final String clientType;
@@ -179,6 +181,7 @@ public class TaiyiAgent {
         this.requestDefaults = builder.requestDefaults;
         this.principalIdSupplier = builder.principalIdSupplier;
         this.instructionDirectories = List.copyOf(builder.instructionDirectories);
+        this.extraClientInstructions = builder.extraClientInstructions;
         this.maxSessionConcurrency = builder.maxSessionConcurrency;
         this.fallbackSessionConcurrency = builder.fallbackSessionConcurrency;
         this.clientType = builder.clientType;
@@ -594,6 +597,10 @@ public class TaiyiAgent {
         return instructionDirectories;
     }
 
+    public String getExtraClientInstructions() {
+        return extraClientInstructions;
+    }
+
     /**
      * Effective limit for concurrently executing sessions started via chat().
      * Explicit builder override wins; otherwise the server /config quota
@@ -703,6 +710,7 @@ public class TaiyiAgent {
         private RequestDefaults requestDefaults = RequestDefaults.defaults();
         private Supplier<String> principalIdSupplier;
         private List<Path> instructionDirectories = List.of();
+        private String extraClientInstructions;
         private ToolRuntime.Config toolRuntimeConfig = ToolRuntime.Config.defaults();
         private boolean toolRuntimeConfigSet;
         private boolean sseFallbackEnabled = true;
@@ -892,6 +900,16 @@ public class TaiyiAgent {
         public Builder instructionDirectories(List<Path> directories) {
             this.instructionDirectories = directories == null ? List.of()
                     : directories.stream().map(dir -> dir.toAbsolutePath().normalize()).toList();
+            return this;
+        }
+
+        /**
+         * Text appended to {@code client_instructions} with every request, after the instruction
+         * files when {@link #instructionDirectories(List)} is set. The server places it in the
+         * system prompt; {@code null} (the default) adds nothing.
+         */
+        public Builder extraClientInstructions(String text) {
+            this.extraClientInstructions = text == null || text.isBlank() ? null : text;
             return this;
         }
 

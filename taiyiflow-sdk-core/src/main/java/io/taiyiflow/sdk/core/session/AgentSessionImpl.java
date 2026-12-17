@@ -581,6 +581,11 @@ public class AgentSessionImpl implements AgentSession {
                         io.taiyiflow.sdk.core.instructions.ClientInstructionsLoader.load(
                                 agent.getInstructionDirectories()));
             }
+            if (agent.getExtraClientInstructions() != null) {
+                request.setClientInstructions(
+                        io.taiyiflow.sdk.core.instructions.ClientInstructionsLoader.append(
+                                request.getClientInstructions(), agent.getExtraClientInstructions()));
+            }
             io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.apply(request,
                     agent.getWorkspace() == null ? null : agent.workspaceFor(agent.getFlowId(), sessionId),
                     agent.getClientKind());

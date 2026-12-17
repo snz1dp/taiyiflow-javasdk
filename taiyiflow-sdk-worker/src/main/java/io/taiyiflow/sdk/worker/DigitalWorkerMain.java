@@ -165,7 +165,7 @@ public final class DigitalWorkerMain {
         if (tools.subtask().maxTasks() != null) builder.subtaskMaxTasks(tools.subtask().maxTasks());
         if (tools.media()) builder.enableMediaUnderstanding();
         configureBrowser(builder, tools.browser(), secrets);
-        if (config.mcp().enabled()) builder.platformMcp(config.mcp().allowedCommands(), config.mcp().requestTimeout());
+        if (config.mcp().enabled()) builder.platformMcp(config.mcp().requestTimeout());
         WorkerConfig.Skills skills = tools.skills();
         if (!skills.enabled()) return;
         if (skills.syncMode() != null && !"DISABLED".equalsIgnoreCase(skills.syncMode())) {

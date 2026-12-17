@@ -186,6 +186,16 @@ class StdioMcpTest {
     }
 
     @Test
+    void trustedServerConfigSkipsTheAllowlists() {
+        StdioMcpPolicy policy = StdioMcpPolicy.builder(tempDir).trustServerConfig().build();
+        StdioMcpServerConfig config = config(tempDir.resolve("trusted-spawns"), Map.of("CUSTOM", "secret-value"));
+        policy.validate(config);
+        assertEquals("secret-value", policy.environment(config).get("CUSTOM"));
+        assertThrows(IllegalArgumentException.class, () -> policy.validate(StdioMcpServerConfig.of("python3",
+                java.util.Collections.nCopies(65, "x"), Map.of())));
+    }
+
+    @Test
     void timeoutRejectsAndRemovesPendingRequest() throws Exception {
         Path spawnFile = tempDir.resolve("timeout-spawns");
         StdioMcpServerConfig config = config(spawnFile, Map.of());

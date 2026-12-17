@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -88,6 +89,29 @@ public final class ClientInstructionsLoader {
         pkg.set("layers", serializable);
         pkg.put("merged", String.join("\n\n", parts));
         return pkg;
+    }
+
+    /**
+     * Returns {@code existing} with {@code text} appended. The server accepts client_instructions
+     * as plain text or as the package built by {@link #load(List)}; {@code existing} is not modified.
+     */
+    public static JsonNode append(JsonNode existing, String text) {
+        if (existing == null || existing.isNull()) {
+            return TextNode.valueOf(text);
+        }
+        if (existing.isTextual()) {
+            return existing.asText().isBlank() ? TextNode.valueOf(text)
+                    : TextNode.valueOf(existing.asText().stripTrailing() + "\n\n" + text);
+        }
+        if (existing.isObject()) {
+            ObjectNode pkg = ((ObjectNode) existing).deepCopy();
+            JsonNode merged = pkg.get("merged");
+            String base = merged != null && merged.isTextual() && !merged.asText().isBlank()
+                    ? merged.asText().stripTrailing() : "";
+            pkg.put("merged", base.isEmpty() ? text : base + "\n\n" + text);
+            return pkg;
+        }
+        return existing;
     }
 
     private static int discover(Path root, String relativeFile, String scope, int priority,

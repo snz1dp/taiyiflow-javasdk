@@ -169,6 +169,7 @@ class WorkerConfigLoaderTest {
         Files.writeString(configured, """
                 mcp:
                   enabled: false
+                  # 已删除的配置项：旧配置里保留它不影响加载
                   allowed-commands: [npx, node]
                   request-timeout: PT5S
                 tools:
@@ -180,12 +181,10 @@ class WorkerConfigLoaderTest {
         WorkerConfigLoader loader = new WorkerConfigLoader();
         WorkerConfig.Mcp defaults = loader.load(omitted).mcp();
         assertTrue(defaults.enabled());
-        assertEquals(java.util.List.of(), defaults.allowedCommands());
         assertEquals(Duration.ofSeconds(30), defaults.requestTimeout());
 
         WorkerConfig custom = loader.load(configured);
         assertFalse(custom.mcp().enabled());
-        assertEquals(java.util.List.of("npx", "node"), custom.mcp().allowedCommands());
         assertEquals(Duration.ofSeconds(5), custom.mcp().requestTimeout());
         assertFalse(custom.tools().skills().enabled());
         assertFalse(custom.tools().skills().platformEnabled());

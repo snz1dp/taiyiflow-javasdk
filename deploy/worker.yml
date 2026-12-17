@@ -172,9 +172,7 @@ tools:
 # （仅 stdio；Java SDK 无 streamable HTTP MCP 客户端，其他类型跳过并记录日志）。
 mcp:
   enabled: ${TAIYIFLOW_MCP_ENABLED:true}
-  # 【不 ENV 化】安全白名单（stdio 启动命令），保持配置面显式声明，防环境注入绕过。
-  # 留空则所有 stdio 服务跳过并告警。
-  allowed-commands: []
+  # stdio 服务按平台上的配置原样启动（与桌面端一致），不另设命令白名单。
   request-timeout: ${TAIYIFLOW_MCP_REQUEST_TIMEOUT:PT30S}
 # 【不 ENV 化】以下为代码装配类全限定名，编译期绑定，非部署环境变量。
 extensions:

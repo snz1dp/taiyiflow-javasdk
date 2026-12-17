@@ -1,5 +1,6 @@
 package io.taiyiflow.sdk.worker;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.taiyiflow.sdk.RecoveryPolicy;
 import io.taiyiflow.sdk.hooks.PermissionPolicy;
 
@@ -65,7 +66,7 @@ public record WorkerConfig(
         // Null keeps the RestClient built-in defaults; blank entries are dropped there.
         loginPathPatterns = loginPathPatterns == null ? null : List.copyOf(loginPathPatterns);
         healthCheck = healthCheck == null ? new HealthCheck(null, null) : healthCheck;
-        mcp = mcp == null ? new Mcp(null, null, null) : mcp;
+        mcp = mcp == null ? new Mcp(null, null) : mcp;
     }
 
     /** Source-compatible constructor for callers predating the fine-grained permission section. */
@@ -360,13 +361,14 @@ public record WorkerConfig(
 
     /**
      * D9: platform MCP auto-assembly ({@code mcp:} in worker.yml). The Worker replaces the desktop
-     * client and connects the flow's enabled via-client MCP servers itself. {@code allowedCommands}
-     * is the stdio security allowlist: an empty list skips every stdio server with a log.
+     * client and connects the flow's enabled via-client MCP servers itself, starting stdio servers
+     * as configured on the platform. Unknown keys are ignored so that configs exported with the
+     * removed {@code allowed-commands} key still load.
      */
-    public record Mcp(Boolean enabled, List<String> allowedCommands, Duration requestTimeout) {
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Mcp(Boolean enabled, Duration requestTimeout) {
         public Mcp {
             enabled = enabled == null ? Boolean.TRUE : enabled;
-            allowedCommands = allowedCommands == null ? List.of() : List.copyOf(allowedCommands);
             requestTimeout = requestTimeout == null ? Duration.ofSeconds(30) : requestTimeout;
             if (requestTimeout.isZero() || requestTimeout.isNegative()) {
                 throw new IllegalArgumentException("mcp.request-timeout must be positive");

@@ -45,17 +45,16 @@ public final class PlatformMcpConnector {
     private final Map<String, Map<String, List<JsonNode>>> groups = new ConcurrentHashMap<>();
     private final Map<String, Long> listedAt = new ConcurrentHashMap<>();
 
-    public PlatformMcpConnector(ListClient listClient, Path workspace, List<String> allowedCommands,
-                                Duration requestTimeout) {
-        StdioMcpPolicy.Builder policy = StdioMcpPolicy.builder(workspace);
-        allowedCommands.forEach(policy::allowCommand);
-        this.stdio = new StdioMcpManager(policy.build(), requestTimeout);
+    public PlatformMcpConnector(ListClient listClient, Path workspace, Duration requestTimeout) {
+        // Like the desktop client, the Worker starts the platform's stdio servers as configured:
+        // their command and environment variables need no allowlist.
+        this.stdio = new StdioMcpManager(StdioMcpPolicy.builder(workspace).trustServerConfig().build(),
+                requestTimeout);
         this.listClient = listClient;
     }
 
-    public static PlatformMcpConnector forAgent(McpClient client, Path workspace,
-                                               List<String> allowedCommands, Duration requestTimeout) {
-        return new PlatformMcpConnector(client::list, workspace, allowedCommands, requestTimeout);
+    public static PlatformMcpConnector forAgent(McpClient client, Path workspace, Duration requestTimeout) {
+        return new PlatformMcpConnector(client::list, workspace, requestTimeout);
     }
 
     /** Server name -> tool definitions ({@code name} is the raw tool name; the platform prefixes it). */

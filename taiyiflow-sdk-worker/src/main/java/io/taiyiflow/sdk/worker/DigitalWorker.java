@@ -885,9 +885,8 @@ public final class DigitalWorker {
     }
 
     /** worker.yml {@code mcp:} section (D9). */
-    public record PlatformMcpSettings(List<String> allowedCommands, Duration requestTimeout) {
+    public record PlatformMcpSettings(Duration requestTimeout) {
         public PlatformMcpSettings {
-            allowedCommands = allowedCommands == null ? List.of() : List.copyOf(allowedCommands);
             requestTimeout = requestTimeout == null ? Duration.ofSeconds(30) : requestTimeout;
         }
     }
@@ -909,6 +908,7 @@ public final class DigitalWorker {
                 .streamIdleTimeout(streamIdleTimeout)
                 .toolExecutionTimeout(toolExecutionTimeout)
                 .workspace(workspace)
+                .extraClientInstructions(FileDelivery.DELIVER_PROMPT_HINT)
                 .recoveryPolicy(recoveryPolicy)
                 .permissionPolicy(permissionPolicy)
                 .permissionHook(approvalHook)
@@ -951,7 +951,7 @@ public final class DigitalWorker {
         agent.getGlobalToolHooks().add(fileDelivery);
         if (platformMcp != null) {
             platformMcps.put(flowId, PlatformMcpConnector.forAgent(agent.mcpServers(), workspace,
-                    platformMcp.allowedCommands(), platformMcp.requestTimeout()));
+                    platformMcp.requestTimeout()));
         }
         agentCustomizer.accept(agent);
         SubtaskOrchestrator orchestrator = subtaskOrchestrator;
@@ -1560,9 +1560,8 @@ public final class DigitalWorker {
         }
 
         /** D9: auto-assemble the flow's platform via-client MCP servers (stdio only). */
-        public Builder platformMcp(List<String> allowedCommands, Duration requestTimeout) {
-            this.platformMcp = new PlatformMcpSettings(
-                    allowedCommands == null ? List.of() : List.copyOf(allowedCommands), requestTimeout);
+        public Builder platformMcp(Duration requestTimeout) {
+            this.platformMcp = new PlatformMcpSettings(requestTimeout);
             return this;
         }
 

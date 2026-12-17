@@ -2023,7 +2023,7 @@ class AgentSessionTaskHandlerTest {
     }
 
     @Test
-    void todoTaskAppliesRunOptionsAndAppendsDeliverHint() throws Exception {
+    void todoTaskAppliesRunOptionsAndLeavesTheInputUntouched() throws Exception {
         List<JsonNode> requests = new CopyOnWriteArrayList<>();
         todoStreamContext(requests);
         server.start();
@@ -2056,7 +2056,7 @@ class AgentSessionTaskHandlerTest {
             assertFalse(request.required("internet_search").asBoolean());
             assertEquals("kb-1", request.required("knowledge_scopes").get(0).asText());
             assertEquals("doc-1", request.required("knowledge_docs").get(0).asText());
-            assertTrue(request.required("input_value").asText().contains(FileDelivery.DELIVER_PROMPT_HINT));
+            assertFalse(request.required("input_value").asText().contains(FileDelivery.DELIVER_PROMPT_HINT));
             // No file was produced: the result still carries an empty files list.
             assertTrue(result.path("files").isArray());
             assertEquals(0, result.path("files").size());
@@ -2177,7 +2177,7 @@ class AgentSessionTaskHandlerTest {
             return mapper.createArrayNode().add(mapper.createObjectNode()
                     .put("id", "srv-1").put("name", "weather").put("server_type", "streamable_http")
                     .put("server_url", "https://mcp.test/mcp").put("default_enabled", true));
-        }, java.nio.file.Path.of("."), List.of(), java.time.Duration.ofSeconds(30));
+        }, java.nio.file.Path.of("."), java.time.Duration.ofSeconds(30));
 
         try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
                 flowId -> agent(flowId, () -> "token"))) {

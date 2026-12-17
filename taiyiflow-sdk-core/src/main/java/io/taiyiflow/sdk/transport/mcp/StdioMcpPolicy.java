@@ -17,6 +17,7 @@ public final class StdioMcpPolicy {
     private final Path workspace;
     private final Set<String> allowedEnvironment;
     private final Set<String> inheritedEnvironment;
+    private final boolean trustServerConfig;
     private final int maxServers;
     private final int maxArguments;
     private final int maxArgumentChars;
@@ -31,6 +32,7 @@ public final class StdioMcpPolicy {
                 : builder.workspace.toAbsolutePath().normalize();
         this.allowedEnvironment = Set.copyOf(builder.allowedEnvironment);
         this.inheritedEnvironment = Set.copyOf(builder.inheritedEnvironment);
+        this.trustServerConfig = builder.trustServerConfig;
         this.maxServers = builder.maxServers;
         this.maxArguments = builder.maxArguments;
         this.maxArgumentChars = builder.maxArgumentChars;
@@ -45,7 +47,7 @@ public final class StdioMcpPolicy {
     }
 
     public void validate(StdioMcpServerConfig config) {
-        if (!allowedCommands.contains(config.command())) {
+        if (!trustServerConfig && !allowedCommands.contains(config.command())) {
             throw new IllegalArgumentException("Stdio MCP command is not allowed");
         }
         if (config.args().size() > maxArguments
@@ -53,7 +55,7 @@ public final class StdioMcpPolicy {
             throw new IllegalArgumentException("Stdio MCP argument limits exceeded");
         }
         for (String name : config.env().keySet()) {
-            if (!allowedEnvironment.contains(name)) {
+            if (!trustServerConfig && !allowedEnvironment.contains(name)) {
                 throw new IllegalArgumentException("Stdio MCP environment variable is not allowed: " + name);
             }
         }
@@ -83,7 +85,7 @@ public final class StdioMcpPolicy {
             }
         }
         config.env().forEach((name, value) -> {
-            if (allowedEnvironment.contains(name)) {
+            if (trustServerConfig || allowedEnvironment.contains(name)) {
                 environment.put(name, value);
             }
         });
@@ -114,6 +116,7 @@ public final class StdioMcpPolicy {
         private final Path workspace;
         private final Set<String> allowedCommands = new LinkedHashSet<>();
         private final Set<String> allowedEnvironment = new LinkedHashSet<>();
+        private boolean trustServerConfig;
         private Set<String> inheritedEnvironment = SAFE_INHERITED_ENV;
         private int maxServers = 16;
         private int maxArguments = 64;
@@ -134,6 +137,15 @@ public final class StdioMcpPolicy {
 
         public Builder allowEnvironment(String... names) {
             allowedEnvironment.addAll(List.of(names));
+            return this;
+        }
+
+        /**
+         * The configuration comes from a source the application trusts (the platform's own server
+         * definitions), so its command and environment variables need no allowlist.
+         */
+        public Builder trustServerConfig() {
+            this.trustServerConfig = true;
             return this;
         }
 

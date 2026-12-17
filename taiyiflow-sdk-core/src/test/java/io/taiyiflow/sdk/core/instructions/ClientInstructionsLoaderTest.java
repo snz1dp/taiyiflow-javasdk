@@ -1,6 +1,8 @@
 package io.taiyiflow.sdk.core.instructions;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.TextNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -55,6 +57,25 @@ class ClientInstructionsLoaderTest {
         assertFalse(merged.contains("UNRELATED"));
         assertFalse(merged.contains(temp.toAbsolutePath().toString()));
         assertEquals(4, merged.split("\n\n").length);
+    }
+
+    @Test
+    void appendJoinsTextToPlainValuesAndPackagesWithoutChangingThem() throws Exception {
+        assertEquals("hint", ClientInstructionsLoader.append(null, "hint").asText());
+        assertEquals("hint", ClientInstructionsLoader.append(TextNode.valueOf("  \n"), "hint").asText());
+        assertEquals("policy\n\nhint",
+                ClientInstructionsLoader.append(TextNode.valueOf("policy"), "hint").asText());
+
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode pkg = mapper.readTree(
+                "{\"layers\":[{\"filePath\":\"AGENTS.md\"}],\"merged\":\"[Instructions from AGENTS.md]\\npolicy\"}");
+        JsonNode merged = ClientInstructionsLoader.append(pkg, "hint");
+        assertEquals(1, merged.required("layers").size());
+        assertEquals("[Instructions from AGENTS.md]\npolicy\n\nhint", merged.required("merged").asText());
+        assertEquals("[Instructions from AGENTS.md]\npolicy", pkg.required("merged").asText());
+        assertEquals("hint", ClientInstructionsLoader.append(mapper.readTree("{\"layers\":[]}"), "hint")
+                .required("merged").asText());
+        assertEquals("[]", ClientInstructionsLoader.append(mapper.readTree("[]"), "hint").toString());
     }
 
     @Test

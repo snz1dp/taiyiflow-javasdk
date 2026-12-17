@@ -253,9 +253,6 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 default -> { }
             }
         });
-        if (fileDeliveryFor.apply(task.flowId) != null) {
-            request.setInputValue(task.inputValue + "\n\n" + FileDelivery.DELIVER_PROMPT_HINT);
-        }
         // Caller identity: forward the dispatching principal as actor_principal_id only when
         // the platform marked the source as an agent principal AND a read-only ownership
         // probe confirms it belongs to this worker's account (backend process.py rejects an

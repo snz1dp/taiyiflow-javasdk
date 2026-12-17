@@ -194,6 +194,7 @@ StdioMcpServerConfig.fromJson(jsonNode);
 |---------------|--------|------|
 | `allowCommand(String)` | 空，全部拒绝 | 命令白名单，按命令名精确匹配，可多次调用 |
 | `allowEnvironment(String...)` | 空，全部拒绝 | 显式环境变量白名单。配置的 `env` 中出现不在白名单内的变量名时校验失败 |
+| `trustServerConfig()` | 未开启 | 配置来自可信来源（如平台自己的服务定义）时开启，命令与环境变量免白名单；参数上限与工作目录检查仍然生效 |
 | `inheritedEnvironment(Set<String>)` | `HOME, LOGNAME, PATH, SHELL, TERM, USER` | 从当前进程继承的环境变量名，可进一步收敛 |
 | `maxServers(int)` | `16` | 同时存在的子进程数上限，必须为正数 |
 | `maxArguments(int)` | `64` | 参数个数上限，必须为正数 |
@@ -209,9 +210,9 @@ StdioMcpServerConfig.fromJson(jsonNode);
 
 | 校验项 | 失败时的消息 |
 |--------|-------------|
-| 命令在白名单内 | `Stdio MCP command is not allowed` |
+| 命令在白名单内（开启 `trustServerConfig()` 时跳过） | `Stdio MCP command is not allowed` |
 | 参数个数与长度不超限 | `Stdio MCP argument limits exceeded` |
-| 配置的环境变量名都在白名单内 | `Stdio MCP environment variable is not allowed: <变量名>` |
+| 配置的环境变量名都在白名单内（开启 `trustServerConfig()` 时跳过） | `Stdio MCP environment variable is not allowed: <变量名>` |
 | 工作目录可访问、是目录，且真实路径位于工作区内 | `Stdio MCP cwd escapes its workspace` 或 `Stdio MCP cwd is not accessible` |
 
 工作目录的解析规则是：配置了 `cwd` 时使用它，否则使用策略的工作区目录。相对路径按工作区目录解析。校验使用 `toRealPath()` 取真实路径，因此符号链接指向工作区外部时同样被拒绝。
@@ -335,7 +336,7 @@ sequenceDiagram
 - Streamable HTTP 的附加请求头适用于简单场景。令牌需要定期刷新时，应重建客户端，或在调用前通过新的实例发起请求。
 - stdio 形态的 `stdio://` 字符串不支持带空格的参数，也不支持引号。参数复杂时使用 `of(...)` 直接构造或 `fromJson(...)`。
 - stdio 形态的标准输出只接受每行一个 JSON-RPC 消息。标准输出中混入日志会触发协议帧错误，子进程随后被关闭。标准错误输出被读取后丢弃，不写入日志。
-- stdio 子进程只能访问白名单内的命令与环境变量。这缩小了子进程被滥用的影响范围，但不是操作系统级的沙箱，子进程仍以当前账号的权限运行。
+- stdio 子进程默认只能访问白名单内的命令与环境变量。这缩小了子进程被滥用的影响范围，但不是操作系统级的沙箱，子进程仍以当前账号的权限运行。开启 `trustServerConfig()` 后这两项白名单不再生效，只应在配置来自可信来源时使用。
 - MCP 工具的参数结构来自服务器。SDK 原样转发给模型，不校验也不改写。
 - `McpClient` 管理的是平台记录，不会在本地建立连接，也不影响已经注册的本地处理器。
 
