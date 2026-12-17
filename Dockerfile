@@ -1,7 +1,9 @@
 # 默认使用国内镜像源；境外构建或走内部仓库时用 --build-arg 覆盖，例如：
 #   --build-arg BUILD_IMAGE=eclipse-temurin:21-jdk --build-arg RUNTIME_IMAGE=eclipse-temurin:21-jre \
 #   --build-arg NODE_IMAGE=node:22-bookworm-slim --build-arg PIP_INDEX_URL=https://pypi.org/simple \
-#   --build-arg APT_MIRROR=archive.ubuntu.com --build-arg PLAYWRIGHT_DOWNLOAD_HOST=https://playwright.azureedge.net
+#   --build-arg APT_MIRROR=archive.ubuntu.com
+# Chromium comes from the official CDN: the npmmirror copy lacks chromium-headless-shell
+# for Playwright 1.49.0, which headless mode needs.
 # Maven 依赖的镜像源在 deploy/maven-settings.xml。
 # 镜像自带与桌面端一致的运行时：Chromium、git、node 22、python 3、rg、uv。
 # 不需要浏览器时加 --build-arg INSTALL_CHROMIUM=false。
@@ -10,7 +12,7 @@ ARG RUNTIME_IMAGE=docker.m.daocloud.io/library/eclipse-temurin:21-jre
 ARG NODE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
+ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.playwright.dev
 
 FROM ${NODE_IMAGE} AS node
 

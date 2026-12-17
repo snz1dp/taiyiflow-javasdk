@@ -52,13 +52,13 @@ worker 模块用 maven-shade-plugin 产出一个 classifier 为 `all` 的可执�
 | `BUILD_IMAGE` | `docker.m.daocloud.io/library/eclipse-temurin:21-jdk` | 构建阶段的基础镜像 |
 | `RUNTIME_IMAGE` | `docker.m.daocloud.io/library/eclipse-temurin:21-jre` | 运行阶段的基础镜像 |
 | `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | apt 换源用的主机名，须同时提供 Ubuntu 主仓库与 security 仓库 |
-| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.npmmirror.com/binaries/playwright` | Chromium 下载源；境外可改为 `https://playwright.azureedge.net` |
+| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.playwright.dev` | Chromium 下载源，走官方 CDN：`cdn.npmmirror.com` 上缺少 Playwright 1.49.0 无头模式需要的 `chromium-headless-shell`，不要改成它 |
 | `NODE_IMAGE` | `docker.m.daocloud.io/library/node:22-bookworm-slim` | 提供 node 22 二进制；境外可改为 `node:22-bookworm-slim` |
 | `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple` | pip 安装 `uv` 的包索引；境外可改为 `https://pypi.org/simple` |
 | `INSTALL_CHROMIUM` | `true` | 设为 `false` 时不安装 Chromium 与 Playwright 运行时（见下文） |
 | `DOCKER_PLATFORM` | 空 | 非空时传给 `--platform`，用于跨架构构建 |
 
-镜像构建默认使用国内镜像源，境外构建时用 `--build-arg` 换回官方源。Maven 依赖经 `deploy/maven-settings.xml` 走阿里云镜像，只在镜像构建时引用，不影响本机的 `./mvnw`。
+镜像构建默认使用国内镜像源（Chromium 下载除外，见上表），境外构建时用 `--build-arg` 换回官方源。Maven 依赖经 `deploy/maven-settings.xml` 走阿里云镜像，只在镜像构建时引用，不影响本机的 `./mvnw`。
 
 ### 镜像构成
 
