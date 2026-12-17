@@ -171,6 +171,8 @@ agent.shutdown();                                       // 停止协同连接、
 | `toolRuntime(ToolRuntime)` | SDK 自建 | 注入共享运行时。注入后 `agent.shutdown()` 不负责关闭它；与 `toolRuntimeConfig` 互斥 | 多个智能体或数字人需要共享同一个运行时与发件箱时 |
 | `restClient(RestClient)` | SDK 自建 | 高级传输注入 | 需要让所有 REST 调用经过自定义鉴权重试时 |
 | `workspace(Path)` | 未配置 | 会话工作区根目录。配置后，`workspaceFor(flowId, sessionId)` 为每个会话创建确定性的隔离子目录 | 使用文件、搜索等需要沙盒目录的内置工具时 |
+
+每次新发起对话时，SDK 都会以 `tweaks.taiyiflow_environment` 随首帧发送「客户端环境」（操作系统、CPU 架构、会话工作目录——未配置 `workspace` 时为 `(未设置)`、`执行目标: client`，以及进程内探测一次的 PATH 上的 node、python3、rg、uv 版本），格式与桌面端一致；`clientKind(String)`（`assistant` / `agentbot` / `text`）给出时追加 `客户端类型` 一行，数字人 Worker 按凭证形态自动传入（主体凭证为 `assistant`，人类账号为 `text`，其余为 `agentbot`，可用 `collaboration_client_type` 覆盖）。调用方自带的同名键会被覆盖，`attach()`/`resume()` 不发送。
 | `skillSupplier(SkillSupplier, List<String>)` | 无 | 技能供应器与默认全文技能名单，见 [skills.md](skills.md) | 需要向模型供应本地技能时 |
 
 ```java

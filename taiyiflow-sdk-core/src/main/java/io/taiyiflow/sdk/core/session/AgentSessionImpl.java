@@ -571,6 +571,9 @@ public class AgentSessionImpl implements AgentSession {
                         io.taiyiflow.sdk.core.instructions.ClientInstructionsLoader.load(
                                 agent.getInstructionDirectories()));
             }
+            io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.apply(request,
+                    agent.getWorkspace() == null ? null : agent.workspaceFor(agent.getFlowId(), sessionId),
+                    agent.getClientKind());
             io.taiyiflow.sdk.core.skill.SkillPackageValidator.validate(request.getClientSkillPackages());
         } catch (Exception exception) {
             throw new IllegalStateException("Unable to prepare first-frame tool definitions for flow "

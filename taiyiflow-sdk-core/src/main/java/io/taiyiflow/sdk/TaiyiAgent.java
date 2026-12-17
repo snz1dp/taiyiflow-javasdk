@@ -117,6 +117,7 @@ public class TaiyiAgent {
     private final Integer maxSessionConcurrency;
     private final int fallbackSessionConcurrency;
     private final String clientType;
+    private final String clientKind;
     private volatile FlowMetadata flowMetadata;
     private final Object metadataLock = new Object();
     private volatile ServiceConfig serverConfig;
@@ -176,6 +177,7 @@ public class TaiyiAgent {
         this.maxSessionConcurrency = builder.maxSessionConcurrency;
         this.fallbackSessionConcurrency = builder.fallbackSessionConcurrency;
         this.clientType = builder.clientType;
+        this.clientKind = builder.clientKind;
         this.executionController = new ExecutionController(restClient, clientId, deviceId);
         this.streamProtocolResolver = new StreamProtocolResolver(restClient, builder.streamProtocol);
 
@@ -271,6 +273,11 @@ public class TaiyiAgent {
      */
     public String getClientType() {
         return clientType;
+    }
+
+    /** Collaboration client kind reported in the environment hint; a worker passes its resolved type, else empty. */
+    public String getClientKind() {
+        return clientKind;
     }
 
     public RestClient getRestClient() {
@@ -678,6 +685,7 @@ public class TaiyiAgent {
         private Integer maxSessionConcurrency;
         private int fallbackSessionConcurrency = -1;
         private String clientType = "device";
+        private String clientKind = "";
         private int eventQueueCapacity = 1024;
         private ToolRuntime toolRuntime;
         private RestClient restClient;
@@ -783,6 +791,16 @@ public class TaiyiAgent {
                 throw new IllegalArgumentException("clientType must not be blank");
             }
             this.clientType = clientType;
+            return this;
+        }
+
+        /** Environment-hint client kind: {@code assistant}, {@code agentbot}, {@code text} or empty. */
+        public Builder clientKind(String clientKind) {
+            if (clientKind == null || !(clientKind.isBlank() || "assistant".equals(clientKind)
+                    || "agentbot".equals(clientKind) || "text".equals(clientKind))) {
+                throw new IllegalArgumentException("clientKind must be empty, assistant, agentbot or text");
+            }
+            this.clientKind = clientKind.isBlank() ? "" : clientKind;
             return this;
         }
 

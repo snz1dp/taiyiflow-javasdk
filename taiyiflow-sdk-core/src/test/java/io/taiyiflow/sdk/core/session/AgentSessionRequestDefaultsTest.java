@@ -141,6 +141,62 @@ class AgentSessionRequestDefaultsTest {
     }
 
     @Test
+    void firstFrameCarriesClientEnvironmentHintAndOverridesCallerKey() throws Exception {
+        List<JsonNode> bodies = new CopyOnWriteArrayList<>();
+        HttpServer server = capturingServer(bodies);
+        TaiyiAgent agent = TaiyiAgent.builder().baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .apiKey("key").flowId("flow").streamProtocol(StreamProtocol.SSE).workspace(temp)
+                .clientKind("assistant").build();
+        try {
+            AgentSession session = agent.newSession("session");
+            CountDownLatch closed = closedLatch(session);
+            ChatRequest request = new ChatRequest("hello", "session");
+            java.util.Map<String, JsonNode> tweaks = new java.util.LinkedHashMap<>();
+            tweaks.put("custom", MAPPER.readTree("1"));
+            tweaks.put("taiyiflow_environment", MAPPER.readTree("\"caller\""));
+            request.setTweaks(tweaks);
+            session.chat(request);
+            assertTrue(closed.await(5, TimeUnit.SECONDS));
+            JsonNode sent = bodies.get(0).required("tweaks");
+            assertEquals(1, sent.required("custom").asInt());
+            String hint = sent.required("taiyiflow_environment").asText();
+            assertTrue(hint.startsWith("<taiyiflow_environment>\n"));
+            assertTrue(hint.endsWith("\n</taiyiflow_environment>"));
+            assertTrue(hint.contains("\n执行目标: client\n客户端类型: assistant\n"));
+            assertTrue(hint.contains("\n工作目录: " + agent.workspaceFor("flow", "session") + "\n"));
+            assertTrue(hint.contains("\n操作系统: " + io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.goos() + "\n"));
+            assertTrue(hint.contains("\nCPU架构: " + io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.goarch() + "\n"));
+            for (String line : hint.split("\n")) {
+                if (line.startsWith("可用工具: ")) {
+                    assertTrue(line.matches("可用工具: (node [^,]+(, )?|python3 [^,]+(, )?|rg [^,]+(, )?|uv [^,]+(, )?)*"));
+                }
+            }
+        } finally {
+            agent.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void clientEnvironmentHintBuildsWithoutToolsAndWithoutWorkingDir() {
+        String hint = io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.build(null, "", "");
+        assertEquals("<taiyiflow_environment>\n"
+                + "操作系统: " + io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.goos() + "\n"
+                + "CPU架构: " + io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.goarch() + "\n"
+                + "工作目录: (未设置)\n"
+                + "执行目标: client\n"
+                + "</taiyiflow_environment>", hint);
+        assertTrue(io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.build(temp, "node v20.19.4", "")
+                .endsWith("工作目录: " + temp + "\n执行目标: client\n可用工具: node v20.19.4\n</taiyiflow_environment>"));
+        for (String kind : List.of("assistant", "agentbot", "text")) {
+            assertTrue(io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.build(temp, "", kind)
+                    .endsWith("工作目录: " + temp + "\n执行目标: client\n客户端类型: " + kind + "\n</taiyiflow_environment>"));
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> TaiyiAgent.builder().clientKind("desktop"));
+    }
+
+    @Test
     void retryReusesRequestOptionsSnapshot() throws Exception {
         List<JsonNode> bodies = new CopyOnWriteArrayList<>();
         HttpServer server = capturingServer(bodies);

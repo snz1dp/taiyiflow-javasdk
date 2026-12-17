@@ -879,6 +879,7 @@ public final class DigitalWorker {
                 .requestDefaults(requestDefaults)
                 .instructionDirectories(instructionDirectories);
         if (clientType != null) agentBuilder.clientType(clientType);
+        agentBuilder.clientKind(resolveCollaborationClientType());
         agentBuilder.maxSessionConcurrency(maxSessionConcurrency)
                 .fallbackSessionConcurrency(fallbackSessionConcurrency);
         if (skillSupplier != null) agentBuilder.skillSupplier(skillSupplier, defaultSkillNames);
