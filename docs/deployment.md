@@ -53,6 +53,9 @@ worker 模块用 maven-shade-plugin 产出一个 classifier 为 `all` 的可执�
 | `RUNTIME_IMAGE` | `docker.m.daocloud.io/library/eclipse-temurin:21-jre` | 运行阶段的基础镜像 |
 | `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | apt 换源用的主机名，须同时提供 Ubuntu 主仓库与 security 仓库 |
 | `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.npmmirror.com/binaries/playwright` | Chromium 下载源；境外可改为 `https://playwright.azureedge.net` |
+| `NODE_IMAGE` | `docker.m.daocloud.io/library/node:22-bookworm-slim` | 提供 node 22 二进制；境外可改为 `node:22-bookworm-slim` |
+| `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple` | pip 安装 `uv` 的包索引；境外可改为 `https://pypi.org/simple` |
+| `INSTALL_CHROMIUM` | `true` | 设为 `false` 时不安装 Chromium 与 Playwright 运行时（见下文） |
 | `DOCKER_PLATFORM` | 空 | 非空时传给 `--platform`，用于跨架构构建 |
 
 镜像构建默认使用国内镜像源，境外构建时用 `--build-arg` 换回官方源。Maven 依赖经 `deploy/maven-settings.xml` 走阿里云镜像，只在镜像构建时引用，不影响本机的 `./mvnw`。
@@ -77,12 +80,12 @@ worker 模块用 maven-shade-plugin 产出一个 classifier 为 `all` 的可执�
 
 镜像还设置了 `TAIYIFLOW_WORKER_CONFIG=/config/worker.yml`、声明了三个持久卷，并把停止信号设为 SIGTERM。
 
-#### 无头浏览器镜像变体
+#### 无头浏览器
 
-默认构建参数 `INSTALL_CHROMIUM=false`，镜像不包含浏览器，体积更小。需要无头浏览器（`tools.browser.mode: HEADLESS`）时，构建时显式安装：
+镜像默认自带与桌面端一致的常用工具：`git`、`node` 22、`python` 3、`rg`、`uv`（含 `uvx`），后台助理在容器里可以直接使用。默认构建参数 `INSTALL_CHROMIUM=true`，镜像同时自带 Chromium，`tools.browser.mode: HEADLESS` 开箱可用。不需要浏览器时，构建时显式去掉以缩小镜像：
 
 ```bash
-docker build --build-arg INSTALL_CHROMIUM=true -t taiyiflow-worker:chromium .
+docker build --build-arg INSTALL_CHROMIUM=false -t taiyiflow-worker:slim .
 ```
 
 安装的 Chromium 版本与 SDK 依赖的 Playwright 1.49.0 匹配。浏览器固定安装在 `PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`，运行期不会联网下载。浏览器进程默认不使用 `--no-sandbox` 参数。
@@ -566,7 +569,7 @@ curl -sS -o /dev/null -D - \
 - [ ] 终止宽限期大于 `execution.drain-timeout`。
 - [ ] `state-dir` 已配置并挂载了持久卷；工作区、发件箱和凭证使用三个独立的卷。
 - [ ] 容器探针没有配置成访问容器的 HTTP 端口。
-- [ ] 使用无头浏览器时，镜像按 `INSTALL_CHROMIUM=true` 构建，且没有把适配器目录挂载到 `/app/lib`。
+- [ ] 使用无头浏览器时，镜像没有按 `INSTALL_CHROMIUM=false` 构建，且没有把适配器目录挂载到 `/app/lib`。
 
 **网关**
 
