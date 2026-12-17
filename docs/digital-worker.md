@@ -310,6 +310,8 @@ tyac- 凭证只能用于「执行」：后端只对它开放执行所需的 REST
 
 - **能力声明**：`COLLABORATION_WORKER` 角色的握手能力串固定包含 `task.todo.v1` 与 `coordination.v1`。后端按前者决定是否派发与排队补投。desktop 主体的连接即使声明该能力也无副作用，因为 todo 的目标校验按主体 kind 而不是按能力进行。
 - **执行链**：todo 与 `remote_task` 同构，命令包含 `prompt`、`request_mode`、`flow_id`，走同一个会话任务处理器。`request_mode` 显式透传到对话请求，取值为 ask、plan、agent 之一，非法值直接失败；缺失时回落到请求默认值。taskId 幂等、取消、暂停、断线恢复的语义与 `remote_task` 完全一致。
+- **执行选项**：派单命令里的 `reasoning`、`thinking_effort`（`low`/`medium`/`high`）、`model`、`internet_search`、`knowledge_scopes`、`knowledge_docs` 原样应用到本次对话请求，非法值被忽略，未下发的键沿用请求默认值。例外是 `model`：以 `custom:` 开头的自定义模型不设置，对话使用默认模型——自定义模型可能需要经派活人的桌面客户端转发请求，后台 worker 没有这条网络通道。SDK 作为发起方派发时（`dispatchTodo`）目前不能指定这些选项，需要时直接调用接口。
+- **结果文本**：待办结果里的 `text` 是最后一条 AI 回复（去掉思考内容），前面轮次叙述工具调用的文本不包含在内；没有任何可见回复时回落为完整文本。定时任务的结果不受影响，`text` 仍是完整文本，`summary` 取最后一条回复。
 - **跨 flow 守卫**：todo 的 `flow_id` 由平台按目标主体绑定的 flow 解析。worker 绑定了 flow（显式 `defaultFlowId` 或 `SERVER_DEFAULT` 的解析值）且与 payload 不一致时，拒绝执行并回报 failed，不会静默切换 flow。未绑定 flow 时以 payload 为准。
 - **子会话标识**：平台为每条 todo 预生成 `child_session_id` 与 `child_run_id`。worker 在这两个标识下执行，服务端据此从本次运行反查派活人，作为工具挂起时的审批人。标识缺失时保持临时新建会话的旧行为。
 - **终态通知**：`notify_on_terminal` 由服务端消费，由服务端向来源主体发送 `task_result` 通知。SDK 不自行发通知，只照常回报任务结果。`TaskDispatch.targetPrincipalId` 与 `notifyOnTerminal` 是可空的观察字段，仅供 Hook 观察。
