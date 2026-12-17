@@ -169,8 +169,6 @@ public final class DigitalWorker {
                         builder.permissionSettings != null ? builder.permissionSettings
                                 : io.taiyiflow.sdk.core.security.PermissionSettings.builder()
                                         .policy(builder.permissionPolicy).build());
-        this.approvalHook = new WorkerApprovalHook(
-                baseGate, approvalChannel, builder.approvalHandler, builder.approvalAudit);
         this.workerHooks = List.copyOf(builder.workerHooks);
         this.agentSessionTaskHandler = new AgentSessionTaskHandler(this::newAgent);
         if (builder.subtaskMcpResolver != null) {
@@ -205,6 +203,13 @@ public final class DigitalWorker {
         Map<String, String> principalHeaders = auth.principalCredentialHeaders();
         this.restClient = new WorkerRestClient(baseUrl, auth, builder.requestTimeout, principalHeaders,
                 builder.loginPathPatterns);
+        // 信任助手模式：没有审批 handler 时，需要确认的调用挂起交给桌面端审批面板
+        this.approvalHook = new WorkerApprovalHook(
+                baseGate, approvalChannel, builder.approvalHandler, builder.approvalAudit,
+                new DesktopApprovalForwarder(
+                        () -> new ConfigClient(restClient).getServiceConfig().supportSuspend(),
+                        (runId, callId) -> new io.taiyiflow.sdk.transport.rest.SuspendedToolCallClient(restClient)
+                                .get(runId, callId).status()));
         TaskReporter reporter = builder.taskReporter != null ? builder.taskReporter
                 : new PlatformTaskReporter(auth,
                 new RestClient(baseUrl, auth::accessToken, builder.requestTimeout, principalHeaders,

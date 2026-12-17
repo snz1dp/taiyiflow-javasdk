@@ -17,13 +17,21 @@ final class WorkerApprovalHook implements PermissionHook {
     private final ApprovalChannel channel;
     private final PermissionHook approvalHandler;
     private final ApprovalAudit approvalAudit;
+    private final DesktopApprovalForwarder approvalForwarder;
 
     WorkerApprovalHook(PermissionHook policy, ApprovalChannel channel,
                        PermissionHook approvalHandler, ApprovalAudit approvalAudit) {
+        this(policy, channel, approvalHandler, approvalAudit, null);
+    }
+
+    WorkerApprovalHook(PermissionHook policy, ApprovalChannel channel,
+                       PermissionHook approvalHandler, ApprovalAudit approvalAudit,
+                       DesktopApprovalForwarder approvalForwarder) {
         this.policy = policy;
         this.channel = channel;
         this.approvalHandler = approvalHandler;
         this.approvalAudit = approvalAudit;
+        this.approvalForwarder = approvalForwarder;
     }
 
     @Override
@@ -52,6 +60,9 @@ final class WorkerApprovalHook implements PermissionHook {
             return CompletableFuture.completedFuture(policyResult);
         }
         if (approvalHandler == null) {
+            if (channel == ApprovalChannel.PLATFORM && approvalForwarder != null) {
+                return approvalForwarder.evaluate(sessionId, toolCall, policyResult.reason());
+            }
             return CompletableFuture.failedFuture(new IllegalStateException(
                     channel == ApprovalChannel.PLATFORM
                             ? "Platform approval is unavailable; configure an approvalHandler backed by the platform"

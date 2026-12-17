@@ -594,7 +594,7 @@ public class WorkerMonitor implements WorkerHook {
 | `WorkerRegistrar` | `worker.worker-id` 为空时必须 | 启动失败，错误为 `identity or workerRegistrar is required` |
 | `WorkerTaskHandler` | 可选 | 使用内置的智能体会话任务路由 |
 | `TaskReporter` | 可选 | 使用默认的平台回报器 |
-| `PermissionHook`，Bean 名必须是 `workerApprovalHandler` | 可选 | 审批通道为 `PLATFORM` 时，需要审批的工具调用失败，错误为 `Platform approval is unavailable` |
+| `PermissionHook`，Bean 名必须是 `workerApprovalHandler` | 可选 | 不配置时需要审批的工具调用转交桌面端审批面板；平台不支持挂起时工具调用失败，错误为 `Platform approval is unavailable` |
 | `ApprovalAudit` | 审批通道为 `LOCAL_CALLBACK` 时必须 | 本地决策发生时工具调用失败，错误为 `Local approval decisions require a platform approvalAudit` |
 | `WorkerHook` | 可选 | 无观察回调 |
 

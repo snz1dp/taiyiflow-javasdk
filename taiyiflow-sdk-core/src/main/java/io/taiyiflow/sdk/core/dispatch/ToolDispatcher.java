@@ -7,12 +7,14 @@ import io.taiyiflow.sdk.hooks.PermissionPolicy;
 import io.taiyiflow.sdk.hooks.ToolExecutionHook;
 import io.taiyiflow.sdk.transport.envelope.ToolCall;
 import io.taiyiflow.sdk.transport.envelope.ToolResult;
+import io.taiyiflow.sdk.transport.envelope.ToolSuspendPayload;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -137,6 +139,13 @@ public class ToolDispatcher {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return ToolResult.error(toolCall.getId(), "Permission check interrupted");
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof ApprovalSuspendedException suspended) {
+                    return ToolResult.suspend(toolCall.getId(),
+                            new ToolSuspendPayload(null, suspended.getResponse(), null));
+                }
+                log.error("PermissionHook failed", e);
+                return ToolResult.error(toolCall.getId(), "Permission check failed: " + e.getMessage());
             } catch (Exception e) {
                 log.error("PermissionHook failed", e);
                 return ToolResult.error(toolCall.getId(), "Permission check failed: " + e.getMessage());

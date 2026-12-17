@@ -688,7 +688,7 @@ String principalId();                 // connection.ready 确认的协同主体 
 
 权限判定分两层。第一层是 `PermissionGate`，由 `permissionSettings` 或 `permissionPolicy` 构造，规则、类别、写确认与浏览器模式的语义见 [hooks.md](hooks.md)。它给出 ALLOW、DENY 或 ASK：ALLOW 与 DENY 直接生效，DENY 会把原因回传给模型；只有 ASK 才进入第二层，即审批通道。
 
-- **PLATFORM**：必须配置 `approvalHandler`，由它对接真实的审批服务；未配置时需要审批的工具调用失败，错误为 `Platform approval is unavailable`。处理器必须返回 ALLOW 或 DENY，返回 ASK 视为非法。
+- **PLATFORM**：配置了 `approvalHandler` 时由它对接真实的审批服务，处理器必须返回 ALLOW 或 DENY，返回 ASK 视为非法。未配置时由 SDK 内置的 `DesktopApprovalForwarder` 转交桌面端审批面板：平台支持挂起（`/api/v1/config` 的 `feature_flags.support_suspend`）时，本次工具调用以挂起结果上报并出现在桌面端审批面板；用户批准后平台续跑，模型重新发起同一个工具调用（工具名与参数相同），Worker 查到该调用已通过就放行一次；驳回或过期后再次发起会重新挂起等待审批；审批仍在等待中则拒绝并提示 `Approval is still pending in the desktop approval panel`。平台不支持挂起时工具调用失败，错误为 `Platform approval is unavailable`。转交桌面端的挂起记录只保存在 Worker 进程内，Worker 重启后会重新发起审批。
 - **LOCAL_CALLBACK**：必须同时配置 `approvalAudit`。本地的 ALLOW 或 DENY 要等平台审计写入完成后才返回工具执行链，缺少审计配置时工具调用失败。
 
 ```java
@@ -711,9 +711,14 @@ flowchart TD
     G -- ALLOW --> RUN["执行工具"]
     G -- DENY --> ERR["返回拒绝原因给模型"]
     G -- ASK --> H{"审批通道"}
-    H -- "PLATFORM" --> PH["approvalHandler 决策"]
+    H -- "PLATFORM，已配置 handler" --> PH["approvalHandler 决策"]
     H -- "LOCAL_CALLBACK" --> PH
-    PH -- "返回 ASK 或缺失" --> FAIL["工具调用失败"]
+    PH -- "返回 ASK" --> FAIL["工具调用失败"]
+    H -- "PLATFORM，未配置 handler" --> DF["DesktopApprovalForwarder 转交桌面端"]
+    DF -- "已批准" --> RUN
+    DF -- "等待中" --> ERR
+    DF -- "平台不支持挂起" --> FAIL
+    DF -- "其余" --> SUSP["挂起，等待桌面端审批"]
     PH -- "超过 300s 未返回" --> TO["返回确认超时，非 DENY"]
     PH -- "ALLOW / DENY" --> AU{"LOCAL_CALLBACK 需要<br/>approvalAudit 写入审计"}
     AU -- 完成 --> RUN
