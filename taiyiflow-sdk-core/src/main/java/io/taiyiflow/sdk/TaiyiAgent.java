@@ -1,5 +1,7 @@
 package io.taiyiflow.sdk;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import io.taiyiflow.sdk.collaboration.CollaborationPlugin;
 import io.taiyiflow.sdk.core.dispatch.ToolRuntime;
 import io.taiyiflow.sdk.core.fs.WorkspacePaths;
@@ -40,6 +42,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -77,6 +80,8 @@ public class TaiyiAgent {
     private final String deviceId;
     private final SessionManager sessionManager;
     private final PluginManager pluginManager;
+    /** Server name -> raw tool definitions of platform MCP servers connected by a worker (D9). */
+    private final Map<String, List<JsonNode>> clientToolGroups = new ConcurrentHashMap<>();
     private final ToolRuntime toolRuntime;
     private final boolean ownsToolRuntime;
     private final RestClient restClient;
@@ -423,6 +428,10 @@ public class TaiyiAgent {
 
     public PluginManager getPluginManager() {
         return pluginManager;
+    }
+
+    public Map<String, List<JsonNode>> getClientToolGroups() {
+        return clientToolGroups;
     }
 
     /** Shared by sessions and available for a worker that owns cross-flow tool resources. */

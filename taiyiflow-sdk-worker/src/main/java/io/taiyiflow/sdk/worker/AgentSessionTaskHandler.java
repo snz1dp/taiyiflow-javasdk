@@ -72,9 +72,17 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             (task, result) -> { };
     private volatile BiConsumer<CollaborationPlugin.TaskDispatch, String> adoptedTaskFailure =
             (task, error) -> { };
+    // D6/D9: per-flow task file delivery and platform MCP connector owned by DigitalWorker.
+    private volatile Function<String, FileDelivery> fileDeliveryFor = flowId -> null;
+    private volatile Function<String, PlatformMcpConnector> platformMcpFor = flowId -> null;
 
     public AgentSessionTaskHandler(Function<String, TaiyiAgent> agentFactory) {
         this.agentFactory = agentFactory;
+    }
+
+    void platformTools(Function<String, FileDelivery> delivery, Function<String, PlatformMcpConnector> mcp) {
+        this.fileDeliveryFor = delivery == null ? flowId -> null : delivery;
+        this.platformMcpFor = mcp == null ? flowId -> null : mcp;
     }
 
     void onControl(BiConsumer<CollaborationPlugin.TaskDispatch, TaskControl> registered,
@@ -227,6 +235,26 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         }
         if (task.childRunId != null && !task.childRunId.isBlank()) {
             request.setRunId(task.childRunId);
+        }
+        // D1-D5: dialog run options ride as top-level keys of the dispatch command (next to the
+        // backend's own fields); invalid values are dropped by FileDelivery.runOptions instead
+        // of failing the task.
+        JsonNode command = task.payload == null ? null
+                : (task.payload.path("command_payload").isObject()
+                        ? task.payload.path("command_payload") : task.payload.path("command"));
+        FileDelivery.runOptions(command).forEach((key, value) -> {
+            switch (key) {
+                case "reasoning" -> request.setReasoning(value.asBoolean());
+                case "thinking_effort" -> request.setThinkingEffort(value.asText());
+                case "model" -> request.setModel(value.asText());
+                case "internet_search" -> request.setInternetSearch(value.asBoolean());
+                case "knowledge_scopes" -> request.setKnowledgeScopes(value.deepCopy());
+                case "knowledge_docs" -> request.setKnowledgeDocs(value.deepCopy());
+                default -> { }
+            }
+        });
+        if (fileDeliveryFor.apply(task.flowId) != null) {
+            request.setInputValue(task.inputValue + "\n\n" + FileDelivery.DELIVER_PROMPT_HINT);
         }
         // Caller identity: forward the dispatching principal as actor_principal_id only when
         // the platform marked the source as an agent principal AND a read-only ownership
@@ -728,6 +756,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
             protocolError.set(null);
             transportError.set(null);
             AtomicBoolean waitingNotified = new AtomicBoolean();
+            FileDelivery delivery = null;
             // S-10: schedule tasks carry a client-side timeout budget; dialogue_subtask/todo do
             // not (their lifecycle is driven by the platform/subtask protocol). startedAt anchors
             // both the budget deadline and the reported duration_ms.
@@ -745,6 +774,19 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 if ("dialogue_subtask".equals(task.taskKind)) {
                     session.chat(chatRequest(task));
                 } else if ("todo".equals(task.taskKind)) {
+                                delivery = fileDeliveryFor.apply(task.flowId);
+                    connectPlatformMcp(task);
+                    if (delivery != null && agent != null) {
+                        try {
+                            delivery.begin(session.getSessionId(), task.flowId,
+                                    agent.workspaceFor(task.flowId, session.getSessionId()));
+                        } catch (Exception exception) {
+                            // Without a workspace there is nothing to collect; the run proceeds.
+                            log.debug("Task file delivery is off for todo {}: {}", task.taskId,
+                                    exception.getMessage());
+                            delivery = null;
+                        }
+                    }
                     session.chat(todoChatRequest(task));
                 } else {
                     // S-8: schedule dialogue tasks consume metadata.reasoning/model and the
@@ -824,6 +866,12 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                     ObjectNode result = mapper.createObjectNode();
                     result.put("session_id", session.getSessionId());
                     result.put("run_id", session.getRunContext().getRunId());
+                    if (delivery != null) {
+                        // D6: task output files are uploaded with the task's session; a failed
+                        // upload drops that file only and never fails the task.
+                        result.set("files", delivery.flush(session.getSessionId()));
+                        delivery = null;
+                    }
                     String visible = visibleResultText();
                     result.put("text", visible);
                     // S-11: schedule results carry a summary (last assistant segment, thinking
@@ -837,6 +885,24 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 }
             } finally {
                 controlUnregistered.accept(task, control);
+                if (delivery != null) {
+                    delivery.discard(session.getSessionId());
+                }
+            }
+        }
+
+        /** D9: connects the flow's platform MCP servers and supplies their tools to the session. */
+        private void connectPlatformMcp(CollaborationPlugin.TaskDispatch task) {
+            PlatformMcpConnector connector = platformMcpFor.apply(task.flowId);
+            if (connector == null || agent == null) {
+                return;
+            }
+            try {
+                agent.getClientToolGroups().clear();
+                connector.connect(task.flowId, agent.getPluginManager())
+                        .forEach((name, group) -> agent.getClientToolGroups().put(name, group));
+            } catch (Exception exception) {
+                log.warn("Platform MCP servers for flow {} unavailable: {}", task.flowId, exception.getMessage());
             }
         }
 

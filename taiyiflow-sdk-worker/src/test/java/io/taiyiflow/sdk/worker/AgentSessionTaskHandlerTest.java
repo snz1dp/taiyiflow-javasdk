@@ -1967,6 +1967,169 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    /** D1-D5: dialog run options ride as top-level keys of the dispatch command_payload. */
+    private CollaborationPlugin.TaskDispatch todoTaskWithRunOptions(ObjectNode runOptions) {
+        CollaborationPlugin.TaskDispatch task = todoTask("flow-1", "agent");
+        ObjectNode commandPayload = ((ObjectNode) task.payload).putObject("command_payload");
+        commandPayload.put("schema_version", 1);
+        commandPayload.put("prompt", "整理会议纪要");
+        commandPayload.put("request_mode", "agent");
+        commandPayload.put("flow_id", "flow-1");
+        commandPayload.put("notify_on_terminal", true);
+        if (runOptions != null) {
+            commandPayload.setAll(runOptions);
+        }
+        return task;
+    }
+
+    @Test
+    void todoTaskAppliesRunOptionsAndAppendsDeliverHint() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+        FileDelivery delivery = new FileDelivery((flowId, sessionId, file) -> "/remote/" + file.getFileName());
+        java.nio.file.Path workspace = java.nio.file.Files.createTempDirectory("ty-run-options-");
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .accessToken(() -> "token")
+                .flowId("flow-1")
+                .workspace(workspace)
+                .streamProtocol(StreamProtocol.SSE)
+                .recoveryPolicy(RecoveryPolicy.MANUAL)
+                .build();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> agent)) {
+            handler.platformTools(flowId -> delivery, flowId -> null);
+            ObjectNode options = mapper.createObjectNode()
+                    .put("reasoning", true)
+                    .put("thinking_effort", "high")
+                    .put("model", " gpt-x ")
+                    .put("internet_search", false);
+            options.putArray("knowledge_scopes").add("kb-1");
+            options.putArray("knowledge_docs").add("doc-1");
+            ObjectNode result = (ObjectNode) handler.execute(todoTaskWithRunOptions(options), progress -> { });
+
+            JsonNode request = requests.get(0);
+            assertTrue(request.required("reasoning").asBoolean());
+            assertEquals("high", request.required("thinking_effort").asText());
+            assertEquals("gpt-x", request.required("model").asText());
+            assertFalse(request.required("internet_search").asBoolean());
+            assertEquals("kb-1", request.required("knowledge_scopes").get(0).asText());
+            assertEquals("doc-1", request.required("knowledge_docs").get(0).asText());
+            assertTrue(request.required("input_value").asText().contains(FileDelivery.DELIVER_PROMPT_HINT));
+            // No file was produced: the result still carries an empty files list.
+            assertTrue(result.path("files").isArray());
+            assertEquals(0, result.path("files").size());
+        } finally {
+            agent.shutdown();
+        }
+    }
+
+    @Test
+    void todoTaskDropsInvalidRunOptionsAndIgnoresNestedOnes() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            ObjectNode options = mapper.createObjectNode()
+                    .put("reasoning", "yes")
+                    .put("model", " ")
+                    .put("internet_search", 1);
+            options.putArray("knowledge_scopes").add("kb-1").add("");
+            CollaborationPlugin.TaskDispatch task = todoTaskWithRunOptions(options);
+            // Options outside the dispatch command (nested under run_options, or on the payload
+            // root) are not part of the contract and must not be read.
+            ((ObjectNode) task.payload.path("command_payload")).set("run_options",
+                    mapper.createObjectNode().put("reasoning", true).put("model", "nested-model"));
+            ((ObjectNode) task.payload).put("reasoning", true);
+            ObjectNode result = (ObjectNode) handler.execute(task, progress -> { });
+
+            JsonNode request = requests.get(0);
+            for (String field : List.of("reasoning", "thinking_effort", "model", "internet_search",
+                    "knowledge_scopes", "knowledge_docs")) {
+                assertTrue(!request.has(field) || request.path(field).isNull(), field);
+            }
+            assertFalse(request.required("input_value").asText().contains("deliver_file"));
+            assertTrue(result.path("files").isMissingNode());
+        }
+    }
+
+    @Test
+    void todoTaskDeliversWrittenFilesInTheResult() throws Exception {
+        @SuppressWarnings("unchecked")
+        List<String> uploaded = new CopyOnWriteArrayList<>();
+        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("ty-delivery-");
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .accessToken(() -> "token")
+                .flowId("flow-1")
+                .workspace(root)
+                .streamProtocol(StreamProtocol.SSE)
+                .recoveryPolicy(RecoveryPolicy.MANUAL)
+                .build();
+        // Tool paths are resolved against the session workspace (<root>/<session id>).
+        java.nio.file.Path report = agent.workspaceFor("flow-1", "child-1").resolve("report.md");
+        java.nio.file.Files.writeString(report, "done");
+        FileDelivery delivery = new FileDelivery((flowId, sessionId, file) -> {
+            uploaded.add(flowId + "\0" + sessionId + "\0" + file);
+            return "/remote/" + file.getFileName();
+        });
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/api/v1/run/flow-1/stream", exchange -> {
+            requests.add(mapper.readTree(exchange.getRequestBody()));
+            // The run wrote a workspace file (c_local_write_file result shape).
+            delivery.after("child-1", new io.taiyiflow.sdk.transport.envelope.ToolCall("call-1",
+                            "c_local_write_file", mapper.createObjectNode()),
+                    io.taiyiflow.sdk.transport.envelope.ToolResult.success("call-1",
+                            mapper.createObjectNode().put("path", report.toString()).put("written", true)));
+            respond(exchange, 200, "event: message\ndata: {\"chunk\":\"todo-done\",\"run_id\":\"run-1\"}\n\n"
+                    + "event: close\ndata: {\"run_finished\":true}\n\n");
+        });
+        server.start();
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> agent)) {
+            handler.platformTools(flowId -> delivery, flowId -> null);
+            CollaborationPlugin.TaskDispatch task = todoTaskWithRunOptions(null);
+            task.childSessionId = "child-1";
+            ObjectNode result = (ObjectNode) handler.execute(task, progress -> { });
+
+            assertEquals(1, result.path("files").size());
+            assertEquals("/remote/report.md", result.path("files").get(0).required("file_path").asText());
+            assertEquals("report.md", result.path("files").get(0).required("name").asText());
+            assertEquals(4, result.path("files").get(0).required("size").asLong());
+            assertEquals(List.of("flow-1\0child-1\0" + report.toRealPath()), uploaded);
+        } finally {
+            agent.shutdown();
+        }
+    }
+
+    @Test
+    void todoTaskConnectsPlatformMcpToolsForTheSession() throws Exception {
+        List<JsonNode> requests = new CopyOnWriteArrayList<>();
+        todoStreamContext(requests);
+        server.start();
+        List<String> asked = new CopyOnWriteArrayList<>();
+        PlatformMcpConnector connector = new PlatformMcpConnector((flowId, clientType) -> {
+            asked.add(clientType);
+            return mapper.createArrayNode().add(mapper.createObjectNode()
+                    .put("id", "srv-1").put("name", "weather").put("server_type", "streamable_http")
+                    .put("server_url", "https://mcp.test/mcp").put("default_enabled", true));
+        }, java.nio.file.Path.of("."), List.of(), java.time.Duration.ofSeconds(30));
+
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(
+                flowId -> agent(flowId, () -> "token"))) {
+            handler.platformTools(flowId -> null, flowId -> connector);
+            handler.execute(todoTask("flow-1", "agent"), progress -> { });
+
+            // streamable_http is unsupported in the Java SDK: listed, skipped, never fatal.
+            assertEquals(List.of("desktop", "web"), asked);
+            assertTrue(requests.get(0).path("client_mcp_servers").isMissingNode()
+                    || requests.get(0).path("client_mcp_servers").path("weather").isMissingNode());
+        }
+    }
+
     @Test
     void todoTaskWithMismatchedFlowFailsWithoutChat() throws Exception {
         AtomicInteger chatRequests = new AtomicInteger();

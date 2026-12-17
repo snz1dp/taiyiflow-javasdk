@@ -452,9 +452,26 @@ public class CollaborationPlugin {
 
     private volatile RestPoster restPoster;
 
+    /** Re-exchanges the credential after a 401 handshake; failures are logged and the reconnect loop continues. */
+    @FunctionalInterface
+    public interface UnauthorizedRefresher {
+        void refresh() throws Exception;
+    }
+
+    private volatile UnauthorizedRefresher unauthorizedRefresher;
+
     /** Supplies the REST route for resume-notification acks; without it the plugin posts with the current access token only. */
     public CollaborationPlugin restPoster(RestPoster poster) {
         this.restPoster = java.util.Objects.requireNonNull(poster, "poster");
+        return this;
+    }
+
+    /**
+     * A 401 handshake means the access token expired while the socket was up. Without a refresher an
+     * idle worker never re-exchanges (no REST call triggers it) and keeps reconnecting with the stale token.
+     */
+    public CollaborationPlugin unauthorizedRefresher(UnauthorizedRefresher refresher) {
+        this.unauthorizedRefresher = java.util.Objects.requireNonNull(refresher, "refresher");
         return this;
     }
 
@@ -550,9 +567,22 @@ public class CollaborationPlugin {
                 .exceptionally(ex -> {
                     log.error("Collaboration WS connection failed", ex);
                     notifyConnectionError(ex);
+                    refreshRejectedHandshake(ex);
                     scheduleReconnect();
                     return null;
                 });
+    }
+
+    private void refreshRejectedHandshake(Throwable error) {
+        UnauthorizedRefresher refresher = unauthorizedRefresher;
+        if (refresher == null || !Integer.valueOf(401).equals(httpStatusIn(error))) {
+            return;
+        }
+        try {
+            refresher.refresh();
+        } catch (Exception exception) {
+            log.warn("Collaboration credential refresh failed: {}", exception.getClass().getSimpleName());
+        }
     }
 
     void onConnected(WebSocket ws) {

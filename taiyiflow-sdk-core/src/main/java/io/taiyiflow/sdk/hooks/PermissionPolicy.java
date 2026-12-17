@@ -30,6 +30,7 @@ public enum PermissionPolicy implements PermissionHook {
     private static final Set<String> READONLY_TOOLS = Set.of(
             "read_file", "glob_files", "search_files", "list_files", "search", "grep",
             "task_list", "task_output", "process_list", "process_output", "ask_user",
+            "deliver_file",
             "skill_list", "skill_fetch", "image_understanding", "audio_understanding",
             "video_understanding", "schedule_list", "schedule_runs", "session_context");
 

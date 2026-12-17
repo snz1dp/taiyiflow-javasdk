@@ -27,17 +27,18 @@ public record WorkerConfig(
         String serviceBaseUrl,
         String authBaseUrl,
         List<String> loginPathPatterns,
-        HealthCheck healthCheck) {
+        HealthCheck healthCheck,
+        Mcp mcp) {
 
-    /** Source-compatible constructor for callers predating health-check. */
+    /** Source-compatible constructor for callers predating platform MCP (D9). */
     public WorkerConfig(String baseUrl, Auth auth, Identity identity, Path workspace, String clientId,
                         String deviceId, RecoveryPolicy recoveryPolicy, PermissionPolicy permissionPolicy,
                         Approval approval, Execution execution, Extensions extensions, Path stateDir, Outbox outbox,
                         Tools tools, Request request, Permission permission, String serviceBaseUrl,
-                        String authBaseUrl, List<String> loginPathPatterns) {
+                        String authBaseUrl, List<String> loginPathPatterns, HealthCheck healthCheck) {
         this(baseUrl, auth, identity, workspace, clientId, deviceId, recoveryPolicy, permissionPolicy,
                 approval, execution, extensions, stateDir, outbox, tools, request, permission,
-                serviceBaseUrl, authBaseUrl, loginPathPatterns, null);
+                serviceBaseUrl, authBaseUrl, loginPathPatterns, healthCheck, null);
     }
 
     /** Source-compatible constructor for callers predating login-path-patterns. */
@@ -64,6 +65,7 @@ public record WorkerConfig(
         // Null keeps the RestClient built-in defaults; blank entries are dropped there.
         loginPathPatterns = loginPathPatterns == null ? null : List.copyOf(loginPathPatterns);
         healthCheck = healthCheck == null ? new HealthCheck(null, null) : healthCheck;
+        mcp = mcp == null ? new Mcp(null, null, null) : mcp;
     }
 
     /** Source-compatible constructor for callers predating the fine-grained permission section. */
@@ -210,7 +212,7 @@ public record WorkerConfig(
             allowedShellCommands = allowedShellCommands == null ? List.of() : List.copyOf(allowedShellCommands);
             browser = browser == null ? new Browser(null, null, null, null, null, null, null, null, null,
                     null, null, null, null, null) : browser;
-            skills = skills == null ? new Skills(false, false, null, null, null, List.of(), List.of(),
+            skills = skills == null ? new Skills(null, null, null, null, null, List.of(), List.of(),
                     true, null) : skills;
             shell = shell == null ? new Shell(null) : shell;
             subtask = subtask == null ? new Subtask(null, null, null) : subtask;
@@ -345,11 +347,30 @@ public record WorkerConfig(
         }
     }
 
-    public record Skills(boolean enabled, boolean platformEnabled, Path workspaceDir, Path userDir,
+    /** D8: skills default to on (worker sessions assemble the server-side skills automatically). */
+    public record Skills(Boolean enabled, Boolean platformEnabled, Path workspaceDir, Path userDir,
                          Path compatDir, List<String> defaultNames, List<String> bundledResources,
                          Boolean toleratePlatformFailure, String syncMode) {
         public Skills {
+            enabled = enabled == null ? Boolean.TRUE : enabled;
+            platformEnabled = platformEnabled == null ? Boolean.TRUE : platformEnabled;
             toleratePlatformFailure = toleratePlatformFailure == null ? Boolean.TRUE : toleratePlatformFailure;
+        }
+    }
+
+    /**
+     * D9: platform MCP auto-assembly ({@code mcp:} in worker.yml). The Worker replaces the desktop
+     * client and connects the flow's enabled via-client MCP servers itself. {@code allowedCommands}
+     * is the stdio security allowlist: an empty list skips every stdio server with a log.
+     */
+    public record Mcp(Boolean enabled, List<String> allowedCommands, Duration requestTimeout) {
+        public Mcp {
+            enabled = enabled == null ? Boolean.TRUE : enabled;
+            allowedCommands = allowedCommands == null ? List.of() : List.copyOf(allowedCommands);
+            requestTimeout = requestTimeout == null ? Duration.ofSeconds(30) : requestTimeout;
+            if (requestTimeout.isZero() || requestTimeout.isNegative()) {
+                throw new IllegalArgumentException("mcp.request-timeout must be positive");
+            }
         }
     }
 

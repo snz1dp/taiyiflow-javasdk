@@ -152,8 +152,43 @@ class WorkerConfigLoaderTest {
 
         WorkerConfigLoader loader = new WorkerConfigLoader();
 
+        // D8: skills and the platform skill source default to on.
+        assertTrue(loader.load(omitted).tools().skills().enabled());
+        assertTrue(loader.load(omitted).tools().skills().platformEnabled());
         assertTrue(loader.load(omitted).tools().skills().toleratePlatformFailure());
         assertFalse(loader.load(explicitFalse).tools().skills().toleratePlatformFailure());
+    }
+
+    @Test
+    void platformMcpDefaultsAndOverrides(@TempDir Path directory) throws Exception {
+        Path omitted = directory.resolve("mcp-default.yml");
+        Files.writeString(omitted, """
+                base-url: http://localhost:8080
+                """);
+        Path configured = directory.resolve("mcp-configured.yml");
+        Files.writeString(configured, """
+                mcp:
+                  enabled: false
+                  allowed-commands: [npx, node]
+                  request-timeout: PT5S
+                tools:
+                  skills:
+                    enabled: false
+                    platform-enabled: false
+                """);
+
+        WorkerConfigLoader loader = new WorkerConfigLoader();
+        WorkerConfig.Mcp defaults = loader.load(omitted).mcp();
+        assertTrue(defaults.enabled());
+        assertEquals(java.util.List.of(), defaults.allowedCommands());
+        assertEquals(Duration.ofSeconds(30), defaults.requestTimeout());
+
+        WorkerConfig custom = loader.load(configured);
+        assertFalse(custom.mcp().enabled());
+        assertEquals(java.util.List.of("npx", "node"), custom.mcp().allowedCommands());
+        assertEquals(Duration.ofSeconds(5), custom.mcp().requestTimeout());
+        assertFalse(custom.tools().skills().enabled());
+        assertFalse(custom.tools().skills().platformEnabled());
     }
 
     @Test

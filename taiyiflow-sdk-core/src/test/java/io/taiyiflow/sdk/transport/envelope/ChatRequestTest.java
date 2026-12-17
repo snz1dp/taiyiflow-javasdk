@@ -117,6 +117,7 @@ class ChatRequestTest {
         ChatRequest request = new ChatRequest("Hi", "s-ah");
         request.setModel("qwen-max");
         request.setReasoning(true);
+        request.setThinkingEffort("high");
         request.setInternetSearch(false);
         request.setAgentAutoLoopEnabled(false);
         request.setAgentAutoLoopMaxRounds(0);
@@ -134,6 +135,7 @@ class ChatRequestTest {
         var json = mapper.readTree(mapper.writeValueAsString(request));
         assertEquals("qwen-max", json.required("model").asText());
         assertTrue(json.required("reasoning").asBoolean());
+        assertEquals("high", json.required("thinking_effort").asText());
         assertFalse(json.required("internet_search").asBoolean());
         assertFalse(json.required("agent_auto_loop_enabled").asBoolean());
         assertEquals(0, json.required("agent_auto_loop_max_rounds").asInt());

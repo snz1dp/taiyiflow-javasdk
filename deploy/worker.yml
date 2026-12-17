@@ -132,9 +132,10 @@ tools:
   #   max-tasks: ${TAIYIFLOW_SUBTASK_MAX_TASKS:16}         # 本地批次上限
   # 媒体理解开关。支持环境变量注入。
   media: ${TAIYIFLOW_MEDIA:false}
+  # 服务端技能自动装配（D8）：Worker 会话不携带派单技能信息，默认按服务端配置自动装配。
   skills:
-    enabled: ${TAIYIFLOW_SKILLS_ENABLED:false}
-    platform-enabled: ${TAIYIFLOW_SKILLS_PLATFORM_ENABLED:false}
+    enabled: ${TAIYIFLOW_SKILLS_ENABLED:true}
+    platform-enabled: ${TAIYIFLOW_SKILLS_PLATFORM_ENABLED:true}
     # workspace-dir 默认为 <workspace>/.snz1dp/skills。
     # user-dir: ${TAIYIFLOW_SKILLS_USER_DIR:/var/lib/taiyiflow/user-skills}
     # compat-dir: ${TAIYIFLOW_SKILLS_COMPAT_DIR:/var/lib/taiyiflow/compat-skills}
@@ -167,6 +168,14 @@ tools:
     # 【不 ENV 化】CDP 端点/授权凭证为 secret 间接引用，不能用占位符。
     # remote-endpoint-secret: TAIYIFLOW_CDP_ENDPOINT
     # remote-authorization-secret: TAIYIFLOW_CDP_AUTHORIZATION
+# 平台 MCP 自动装配（D9）：Worker 替代桌面端，自行连接 flow 已启用的 via-client MCP 服务
+# （仅 stdio；Java SDK 无 streamable HTTP MCP 客户端，其他类型跳过并记录日志）。
+mcp:
+  enabled: ${TAIYIFLOW_MCP_ENABLED:true}
+  # 【不 ENV 化】安全白名单（stdio 启动命令），保持配置面显式声明，防环境注入绕过。
+  # 留空则所有 stdio 服务跳过并告警。
+  allowed-commands: []
+  request-timeout: ${TAIYIFLOW_MCP_REQUEST_TIMEOUT:PT30S}
 # 【不 ENV 化】以下为代码装配类全限定名，编译期绑定，非部署环境变量。
 extensions:
   identity-validator: your.platform.PlatformWorkerIdentityValidator

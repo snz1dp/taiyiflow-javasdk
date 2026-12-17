@@ -257,6 +257,67 @@ class CollaborationPluginTest {
     }
 
     @Test
+    void handshake401RefreshesTheCredentialBeforeReconnecting() throws Exception {
+        // A 401 handshake means the token expired while the socket was up; the refresher runs
+        // once and the next attempt succeeds with the renewed credential.
+        MockCollaborationServer server = new MockCollaborationServer();
+        server.setHandshakeRejectStatus(401);
+        server.start();
+        java.util.concurrent.atomic.AtomicInteger refreshes = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicBoolean ready = new AtomicBoolean();
+        CollaborationPlugin plugin = new CollaborationPlugin(server.baseUrl(), "token-1")
+                .unauthorizedRefresher(refreshes::incrementAndGet)
+                .onConnectionReady(ignored -> ready.set(true));
+        try {
+            plugin.start();
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (refreshes.get() == 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertEquals(1, refreshes.get(), "the refresher must run exactly once for the 401 handshake");
+            server.setHandshakeRejectStatus(0);
+            deadline = System.currentTimeMillis() + 10_000;
+            while (!ready.get() && System.currentTimeMillis() < deadline) {
+                try {
+                    server.sendReady();
+                } catch (java.io.IOException ignored) {
+                    // the reconnect has not been accepted yet
+                }
+                Thread.sleep(50);
+            }
+            assertTrue(ready.get(), "the reconnect after the refresh must complete the handshake");
+        } finally {
+            plugin.stop();
+            server.stop();
+        }
+    }
+
+    @Test
+    void non401HandshakeRejectionDoesNotRefreshTheCredential() throws Exception {
+        MockCollaborationServer server = new MockCollaborationServer();
+        server.setHandshakeRejectStatus(503);
+        server.start();
+        List<String> summaries = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger refreshes = new java.util.concurrent.atomic.AtomicInteger();
+        CollaborationPlugin plugin = new CollaborationPlugin(server.baseUrl(), "token-1")
+                .unauthorizedRefresher(refreshes::incrementAndGet)
+                .onConnectionError(summaries::add);
+        try {
+            plugin.start();
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (summaries.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertFalse(summaries.isEmpty());
+            Thread.sleep(300);
+            assertEquals(0, refreshes.get(), "only a 401 handshake triggers a refresh");
+        } finally {
+            plugin.stop();
+            server.stop();
+        }
+    }
+
+    @Test
     void connectionErrorHandlerReceivesSanitizedSummaryOnHandshakeRejection() throws Exception {
         // OBS-XD-2 end-to-end: a server that rejects the WS handshake with 401 must surface a
         // sanitized summary (class + HTTP status) to the onConnectionError observer, and the

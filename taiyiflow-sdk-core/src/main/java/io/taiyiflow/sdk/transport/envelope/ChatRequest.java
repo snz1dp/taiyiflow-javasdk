@@ -78,6 +78,9 @@ public class ChatRequest {
     @JsonProperty("reasoning")
     private Boolean reasoning;
 
+    @JsonProperty("thinking_effort")
+    private String thinkingEffort;
+
     @JsonProperty("internet_search")
     private Boolean internetSearch;
 
@@ -334,6 +337,14 @@ public class ChatRequest {
 
     public void setReasoning(Boolean reasoning) {
         this.reasoning = reasoning;
+    }
+
+    public String getThinkingEffort() {
+        return thinkingEffort;
+    }
+
+    public void setThinkingEffort(String thinkingEffort) {
+        this.thinkingEffort = thinkingEffort;
     }
 
     public Boolean getInternetSearch() {
@@ -599,6 +610,7 @@ public class ChatRequest {
         this.outputType = source.outputType;
         this.model = source.model;
         this.reasoning = source.reasoning;
+        this.thinkingEffort = source.thinkingEffort;
         this.internetSearch = source.internetSearch;
         this.knowledgeScopes = source.knowledgeScopes == null ? null : source.knowledgeScopes.deepCopy();
         this.knowledgeDocs = source.knowledgeDocs == null ? null : source.knowledgeDocs.deepCopy();

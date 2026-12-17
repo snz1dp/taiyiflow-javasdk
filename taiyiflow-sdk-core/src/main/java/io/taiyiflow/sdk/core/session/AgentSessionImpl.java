@@ -548,12 +548,22 @@ public class AgentSessionImpl implements AgentSession {
             // carries the derived c_{server}_{tool} names (Electron buildAvailableToolsList).
             // Definition objects in available_tools are silently dropped by the backend's
             // server-side MCP tool-ID selector, so both fields must be supplied together.
-            if (request.getClientMcpServers() == null && request.getAvailableTools() != null
-                    && !request.getAvailableTools().isEmpty()) {
+            if (request.getClientMcpServers() == null) {
                 com.fasterxml.jackson.databind.node.ObjectNode servers =
                         ToolCatalog.clientMcpServers(request.getAvailableTools());
-                request.setClientMcpServers(servers);
-                request.setAvailableTools(ToolCatalog.clientToolNames(servers));
+                if (servers.path(ToolCatalog.LOCAL_SERVER).isEmpty()) {
+                    servers.remove(ToolCatalog.LOCAL_SERVER);
+                }
+                agent.getClientToolGroups().forEach((serverName, group) -> {
+                    if (group != null && !group.isEmpty()) {
+                        com.fasterxml.jackson.databind.node.ArrayNode copy = servers.putArray(serverName);
+                        group.forEach(tool -> copy.add(tool == null ? null : tool.deepCopy()));
+                    }
+                });
+                if (!servers.isEmpty()) {
+                    request.setClientMcpServers(servers);
+                    request.setAvailableTools(ToolCatalog.clientToolNames(servers));
+                }
             }
             if (agent.getSkillSupplier() != null && request.getClientSkillPackages() == null) {
                 Set<String> toolNames = request.getAvailableTools() == null ? null : request.getAvailableTools().stream()

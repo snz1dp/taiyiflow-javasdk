@@ -73,6 +73,11 @@ public final class DigitalWorker {
     private final io.taiyiflow.sdk.RequestDefaults requestDefaults;
     private final List<Path> instructionDirectories;
     private final boolean mediaEnabled;
+    // D6: task output file delivery (always on); D9: platform via-client MCP auto-assembly.
+    private final FileDelivery fileDelivery;
+    private final Map<String, FileClient> fileClients = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, PlatformMcpConnector> platformMcps = new java.util.concurrent.ConcurrentHashMap<>();
+    private final PlatformMcpSettings platformMcp;
     private final Consumer<TaiyiAgent> agentCustomizer;
     private final RecoveryPolicy recoveryPolicy;
     private final PermissionPolicy permissionPolicy;
@@ -117,6 +122,8 @@ public final class DigitalWorker {
     private final AtomicBoolean stopped = new AtomicBoolean();
 
     private volatile CollaborationPlugin collaboration;
+    // Generation observed when the collaboration handshake last read the token (OBS-401 refresh).
+    private volatile long collaborationAuthGeneration;
     private volatile SubtaskOrchestrator subtaskOrchestrator;
     private volatile CountDownLatch readyLatch;
     // OBS-XD-2: sanitized collaboration connection-error summary observed during start();
@@ -160,7 +167,17 @@ public final class DigitalWorker {
         this.requestDefaults = builder.requestDefaults;
         this.instructionDirectories = List.copyOf(builder.instructionDirectories);
         this.mediaEnabled = builder.mediaEnabled;
+        this.platformMcp = builder.platformMcp;
         this.agentCustomizer = builder.agentCustomizer;
+        this.fileDelivery = builder.fileDelivery == null
+                ? new FileDelivery((flowId, sessionId, file) -> {
+                    FileClient files = fileClients.get(flowId);
+                    if (files == null) {
+                        throw new IllegalStateException("No agent for flow " + flowId);
+                    }
+                    return files.upload(flowId, sessionId, file).filePath();
+                })
+                : builder.fileDelivery;
         this.recoveryPolicy = builder.recoveryPolicy;
         this.permissionPolicy = builder.permissionPolicy;
         this.approvalChannel = builder.approvalChannel;
@@ -171,6 +188,7 @@ public final class DigitalWorker {
                                         .policy(builder.permissionPolicy).build());
         this.workerHooks = List.copyOf(builder.workerHooks);
         this.agentSessionTaskHandler = new AgentSessionTaskHandler(this::newAgent);
+        this.agentSessionTaskHandler.platformTools(flowId -> fileDelivery, platformMcps::get);
         if (builder.subtaskMcpResolver != null) {
             this.agentSessionTaskHandler.subtaskMcpResolver(builder.subtaskMcpResolver);
         }
@@ -399,11 +417,16 @@ public final class DigitalWorker {
             readyLatch = new CountDownLatch(1);
             startupConnectionError = null;
             collaboration = new CollaborationPlugin(
-                    baseUrl, auth::accessToken, role.protocolName(), clientId, deviceId, instanceId,
+                    baseUrl, () -> {
+                        collaborationAuthGeneration = auth.generation();
+                        return auth.accessToken();
+                    },
+                    role.protocolName(), clientId, deviceId, instanceId,
                     auth.principalCredentialHeaders())
                     .clientType(resolveCollaborationClientType())
                     .deviceName(deviceName)
                     .restPoster(restClient::post)
+                    .unauthorizedRefresher(() -> auth.refreshAfterUnauthorized(collaborationAuthGeneration))
                     .onTaskDispatch(this::dispatch)
                     .onTaskSnapshot(snapshot -> {
                         taskExecutor.reconcile(snapshot);
@@ -587,6 +610,7 @@ public final class DigitalWorker {
             if (agentSessionTaskHandler != null) {
                 agentSessionTaskHandler.close();
             }
+            platformMcps.values().forEach(PlatformMcpConnector::close);
             toolRuntime.close();
             notifyHooks(WorkerHook::onStop);
         }
@@ -860,6 +884,14 @@ public final class DigitalWorker {
         };
     }
 
+    /** worker.yml {@code mcp:} section (D9). */
+    public record PlatformMcpSettings(List<String> allowedCommands, Duration requestTimeout) {
+        public PlatformMcpSettings {
+            allowedCommands = allowedCommands == null ? List.of() : List.copyOf(allowedCommands);
+            requestTimeout = requestTimeout == null ? Duration.ofSeconds(30) : requestTimeout;
+        }
+    }
+
     private TaiyiAgent newAgent(String flowId) {
         TaiyiAgent.Builder agentBuilder = TaiyiAgent.builder()
                 .baseUrl(baseUrl)
@@ -913,6 +945,13 @@ public final class DigitalWorker {
         }
         if (skillSupplier != null && skillManager != null) {
             BuiltinPlugins.registerSkills(agent.getPluginManager(), skillSupplier, skillManager, defaultSkillNames);
+        }
+        fileClients.put(flowId, agent.files());
+        fileDelivery.register(agent.getPluginManager());
+        agent.getGlobalToolHooks().add(fileDelivery);
+        if (platformMcp != null) {
+            platformMcps.put(flowId, PlatformMcpConnector.forAgent(agent.mcpServers(), workspace,
+                    platformMcp.allowedCommands(), platformMcp.requestTimeout()));
         }
         agentCustomizer.accept(agent);
         SubtaskOrchestrator orchestrator = subtaskOrchestrator;
@@ -1077,6 +1116,8 @@ public final class DigitalWorker {
         private boolean scheduleToolsEnabled;
         private boolean requestUserActionEnabled;
         private List<String> allowedShellCommands = List.of();
+        private FileDelivery fileDelivery;
+        private PlatformMcpSettings platformMcp;
         private Path stateDir;
         private ReportOutbox.Limits outboxLimits = ReportOutbox.Limits.DEFAULT;
         private int concurrency = 3;
@@ -1509,6 +1550,19 @@ public final class DigitalWorker {
 
         public Builder enableMediaUnderstanding() {
             this.mediaEnabled = true;
+            return this;
+        }
+
+        /** Test seam: replaces the default platform file uploader of the task file delivery. */
+        public Builder fileDelivery(FileDelivery value) {
+            this.fileDelivery = value;
+            return this;
+        }
+
+        /** D9: auto-assemble the flow's platform via-client MCP servers (stdio only). */
+        public Builder platformMcp(List<String> allowedCommands, Duration requestTimeout) {
+            this.platformMcp = new PlatformMcpSettings(
+                    allowedCommands == null ? List.of() : List.copyOf(allowedCommands), requestTimeout);
             return this;
         }
 
