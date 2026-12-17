@@ -72,6 +72,7 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
     private Playwright playwright;
     private Browser browser;
     private long nextConnectionAttempt;
+    private String lastConnectionError;
 
     BrowserRuntime(BrowserSettings settings, RestClient restClient) {
         this.settings = settings;
@@ -552,7 +553,10 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
         if (browser != null && browser.isConnected()) return;
         long now = System.nanoTime();
         if (now < nextConnectionAttempt) {
-            throw new IllegalStateException("Browser connection backoff is active");
+            long retryInSeconds = Duration.ofNanos(nextConnectionAttempt - now).toSeconds() + 1;
+            String last = lastConnectionError == null ? "" : "; last failure: " + lastConnectionError;
+            throw new IllegalStateException(
+                    "Browser connection backoff is active, retry in about " + retryInSeconds + "s" + last);
         }
         try {
             if (playwright == null) {
@@ -574,16 +578,19 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
             browser.onDisconnected(ignored -> {
                 if (browser != connectedBrowser) return;
                 nextConnectionAttempt = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+                lastConnectionError = "browser disconnected";
                 sessions.values().forEach(session -> session.valid = false);
             });
             nextConnectionAttempt = 0;
+            lastConnectionError = null;
         } catch (Exception exception) {
             nextConnectionAttempt = now + Duration.ofSeconds(30).toNanos();
+            lastConnectionError = failureReason(exception);
             // Keep the cause for diagnosability but redact it: Playwright connection errors may
             // embed the endpoint (including token query) or Authorization header values.
-            throw new IllegalStateException(settings.getMode() == BrowserSettings.Mode.REMOTE_CDP
-                    ? "Unable to connect to remote Chromium at [redacted-endpoint]"
-                    : "Unable to start fixed local Chromium",
+            throw new IllegalStateException((settings.getMode() == BrowserSettings.Mode.REMOTE_CDP
+                    ? "Unable to connect to remote Chromium at [redacted-endpoint]: "
+                    : "Unable to start fixed local Chromium: ") + lastConnectionError,
                     new IllegalStateException(safeError(exception)));
         }
     }
@@ -804,6 +811,14 @@ public final class BrowserRuntime implements SessionHook, AutoCloseable {
             throw new IllegalArgumentException("Browser tools require trusted flowId and sessionId");
         }
         return context.getFlowId() + "\0" + context.getSessionId();
+    }
+
+    private String failureReason(Throwable throwable) {
+        // Playwright reports launch failures as a multi-line call log; the first line names the cause.
+        for (String line : safeError(throwable).split("\n")) {
+            if (!line.isBlank()) return limit(line.trim(), 300);
+        }
+        return "unknown error";
     }
 
     private String safeError(Throwable throwable) {
