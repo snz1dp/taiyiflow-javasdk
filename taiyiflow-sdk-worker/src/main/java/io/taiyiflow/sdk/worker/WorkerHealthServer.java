@@ -36,18 +36,31 @@ final class WorkerHealthServer {
     private final DigitalWorker worker;
 
     WorkerHealthServer(WorkerConfig.HealthCheck config, DigitalWorker worker) throws IOException {
-        if (config.port() <= 0) {
-            throw new IllegalArgumentException("health-check.port must be positive when the server is enabled");
-        }
+        this(bindAddress(config), worker);
+    }
+
+    /** Port 0 in {@code address} lets the system pick a port, so the bind itself cannot collide. */
+    WorkerHealthServer(InetSocketAddress address, DigitalWorker worker) throws IOException {
         this.worker = worker;
-        InetAddress address = InetAddress.getByName(config.host());
-        this.server = HttpServer.create(new InetSocketAddress(address, config.port()), 0);
+        this.server = HttpServer.create(address, 0);
         this.server.createContext("/health", this::handleHealth);
         this.server.setExecutor(Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "worker-health-server");
             thread.setDaemon(true);
             return thread;
         }));
+    }
+
+    /** The port the server is bound to. */
+    int port() {
+        return server.getAddress().getPort();
+    }
+
+    private static InetSocketAddress bindAddress(WorkerConfig.HealthCheck config) throws IOException {
+        if (config.port() <= 0) {
+            throw new IllegalArgumentException("health-check.port must be positive when the server is enabled");
+        }
+        return new InetSocketAddress(InetAddress.getByName(config.host()), config.port());
     }
 
     void start() {

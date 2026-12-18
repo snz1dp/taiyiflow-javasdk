@@ -1,16 +1,24 @@
 package io.taiyiflow.sdk.worker.auth;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.taiyiflow.sdk.transport.rest.RestClient;
 
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.Signature;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.function.LongSupplier;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -55,6 +63,26 @@ public abstract class WorkerAuth {
 
     public static WorkerAuth jwt(String jwt) {
         return new StaticWorkerAuth(requireToken(jwt, "jwt"));
+    }
+
+    /** Lifetime of a self-signed gateway token; the same as the backend's own gateway tokens. */
+    static final long PRIVATE_KEY_JWT_LIFETIME_SECONDS = 300;
+    /** A token with less than this left is re-signed on use so it cannot expire in flight. */
+    static final long PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS = 60;
+    private static final String PRIVATE_KEY_ERROR =
+            "Invalid private key for rs256_private_key: expected an RSA private key in PEM form";
+
+    /**
+     * Signs short-lived RS256 gateway tokens with an RSA private key, the same claims as the
+     * gateway's ApiHelper tokens ({@code iss} = the application token, {@code exp}). The token
+     * is signed once and reused; it is re-signed on use when its remaining lifetime falls below
+     * {@link #PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS}, and immediately after a 401.
+     *
+     * @param privateKey PKCS#8 or PKCS#1 PEM, a PEM with literal {@code \n} line breaks, or the
+     *                   bare base64 body of a PKCS#8 key
+     */
+    public static WorkerAuth rs256PrivateKey(String token, String privateKey) {
+        return new PrivateKeyWorkerAuth(requireToken(token, "token"), PrivateKeyWorkerAuth.parsePrivateKey(privateKey));
     }
 
     public static WorkerAuth persistentToken(String persistentToken, String deviceId, CredentialStore store) {
@@ -317,6 +345,132 @@ public abstract class WorkerAuth {
         @Override
         protected boolean supportsRefresh() {
             return false;
+        }
+    }
+
+    private static final class PrivateKeyWorkerAuth extends WorkerAuth {
+        private static final ObjectMapper JSON = new ObjectMapper();
+        private final Object signLock = new Object();
+        private final String token;
+        private final RSAPrivateKey key;
+        private volatile String accessToken;
+        private volatile long expiresAt;
+        private LongSupplier clock = () -> Instant.now().getEpochSecond();
+
+        private PrivateKeyWorkerAuth(String token, RSAPrivateKey key) {
+            this.token = token;
+            this.key = key;
+        }
+
+        @Override
+        public String accessToken() {
+            synchronized (signLock) {
+                if (accessToken == null
+                        || expiresAt - clock.getAsLong() < PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS) {
+                    accessToken = sign();
+                }
+                return accessToken;
+            }
+        }
+
+        @Override
+        protected void doAuthenticate(String baseUrl) {
+            accessToken();
+        }
+
+        @Override
+        protected boolean doRefresh() {
+            synchronized (signLock) {
+                accessToken = sign();
+            }
+            return true;
+        }
+
+        @Override
+        protected boolean supportsRefresh() {
+            return true;
+        }
+
+        private String sign() {
+            long now = clock.getAsLong();
+            String header = base64Url("{\"alg\":\"RS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
+            String payload;
+            try {
+                payload = base64Url(JSON.writeValueAsBytes(Map.of(
+                        "iss", token, "exp", now + PRIVATE_KEY_JWT_LIFETIME_SECONDS)));
+            } catch (IOException exception) {
+                throw new IllegalStateException("Unable to serialize the worker token claims");
+            }
+            String input = header + "." + payload;
+            try {
+                Signature signature = Signature.getInstance("SHA256withRSA");
+                signature.initSign(key);
+                signature.update(input.getBytes(StandardCharsets.US_ASCII));
+                byte[] signed = signature.sign();
+                expiresAt = now + PRIVATE_KEY_JWT_LIFETIME_SECONDS;
+                return input + "." + base64Url(signed);
+            } catch (GeneralSecurityException exception) {
+                throw new IllegalStateException("Unable to sign the worker token", exception);
+            }
+        }
+
+        private static String base64Url(byte[] value) {
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(value);
+        }
+
+        private static RSAPrivateKey parsePrivateKey(String value) {
+            String text = value == null ? "" : value.replace("\\n", "\n").trim();
+            if (!text.isEmpty() && !text.contains("-----BEGIN")) {
+                text = "-----BEGIN PRIVATE KEY-----\n" + text + "\n-----END PRIVATE KEY-----";
+            }
+            boolean pkcs1 = text.contains("-----BEGIN RSA PRIVATE KEY-----");
+            int begin = text.indexOf("-----");
+            int headerEnd = begin < 0 ? -1 : text.indexOf("-----", begin + 5);
+            int end = headerEnd < 0 ? -1 : text.indexOf("-----", headerEnd + 5);
+            String body = begin < 0 || end < 0 ? "" : text.substring(headerEnd + 5, end);
+            try {
+                byte[] der = Base64.getMimeDecoder().decode(body);
+                if (pkcs1) {
+                    der = wrapPkcs1(der);
+                }
+                return (RSAPrivateKey) KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
+            } catch (IllegalArgumentException | java.security.spec.InvalidKeySpecException
+                    | NoSuchAlgorithmException | ClassCastException exception) {
+                // Sanitized: the key material never reaches the message.
+                throw new IllegalArgumentException(PRIVATE_KEY_ERROR);
+            }
+        }
+
+        /** Wraps a PKCS#1 RSAPrivateKey in the PKCS#8 structure Java's KeyFactory needs. */
+        private static byte[] wrapPkcs1(byte[] pkcs1) {
+            int contentLength = pkcs1.length + 22;
+            if (contentLength > 0xFFFF) {
+                throw new IllegalArgumentException(PRIVATE_KEY_ERROR);
+            }
+            byte[] out = new byte[contentLength + 4];
+            int index = 0;
+            out[index++] = 0x30;
+            out[index++] = (byte) 0x82;
+            out[index++] = (byte) (contentLength >>> 8);
+            out[index++] = (byte) contentLength;
+            out[index++] = 0x02;
+            out[index++] = 0x01;
+            out[index++] = 0x00;
+            out[index++] = 0x30;
+            out[index++] = 0x0d;
+            out[index++] = 0x06;
+            out[index++] = 0x09;
+            for (byte b : new byte[] {0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 0x01, 0x01, 0x01}) {
+                out[index++] = b;
+            }
+            out[index++] = 0x05;
+            out[index++] = 0x00;
+            out[index++] = 0x04;
+            out[index++] = (byte) 0x82;
+            out[index++] = (byte) (pkcs1.length >>> 8);
+            out[index++] = (byte) pkcs1.length;
+            System.arraycopy(pkcs1, 0, out, index, pkcs1.length);
+            return out;
         }
     }
 

@@ -390,6 +390,37 @@ class DigitalWorkerMainTest {
         }
     }
 
+    @Test
+    void workspaceInstructionsFollowTheConfigDirectory(@TempDir Path directory) throws Exception {
+        Path workspace = directory.resolve("workspace");
+        // 没有随配置提供的 AGENTS.md：主工作区保持原样
+        DigitalWorkerMain.installWorkspaceInstructions(directory, workspace);
+        assertFalse(Files.exists(workspace));
+
+        Files.createDirectories(workspace);
+        Files.writeString(workspace.resolve("AGENTS.md"), "old");
+        DigitalWorkerMain.installWorkspaceInstructions(directory, workspace);
+        assertEquals("old", Files.readString(workspace.resolve("AGENTS.md")));
+
+        Files.writeString(directory.resolve("AGENTS.md"), "新指令\n");
+        DigitalWorkerMain.installWorkspaceInstructions(directory, workspace);
+        assertEquals("新指令\n", Files.readString(workspace.resolve("AGENTS.md")));
+        assertEquals(List.of("AGENTS.md"),
+                Files.list(workspace).map(path -> path.getFileName().toString()).toList());
+    }
+
+    @Test
+    void relativeConfigNameResolvesToTheWorkingDirectory() {
+        Path workingDirectory = Path.of("").toAbsolutePath();
+        for (String[] args : List.of(new String[] {"worker.yml"}, new String[] {"--config", "worker.yml"})) {
+            Path config = DigitalWorkerMain.configPath(args);
+            assertEquals(workingDirectory, config.getParent(), "parent of " + config);
+            assertEquals(workingDirectory.resolve("worker.yml"), config);
+        }
+        // An explicit directory keeps it; the env/property default is resolved the same way.
+        assertEquals(Path.of("conf").toAbsolutePath(), DigitalWorkerMain.configPath(new String[] {"conf/worker.yml"}).getParent());
+    }
+
     /** Counterpart to the test above: the desktop-exported Python validator path is not loadable by Java. */
     @Test
     void desktopPythonValidatorPathCannotBeLoadedByJavaRuntime(@TempDir Path workspace) {

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -975,6 +977,104 @@ class WorkerConfigLoaderTest {
         } finally {
             gateway.stop(0);
         }
+    }
+
+    @Test
+    void privateKeySecretBindsFromYamlAndSignsTokens(@TempDir Path directory) throws Exception {
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: RS256_PRIVATE_KEY", "  token-secret: TAIYI_APP_TOKEN",
+                "  private-key-secret: TAIYI_PRIVATE_KEY"));
+        assertEquals(WorkerConfig.AuthType.RS256_PRIVATE_KEY, loaded.auth().type());
+        assertEquals("TAIYI_PRIVATE_KEY", loaded.auth().privateKeySecret());
+
+        java.util.Map<String, String> environment = java.util.Map.of(
+                "TAIYI_APP_TOKEN", "app-token-1", "TAIYI_PRIVATE_KEY", pem(generateKeyPair()));
+        DigitalWorker worker = DigitalWorkerMain.build(loaded, environment::get);
+        try {
+            io.taiyiflow.sdk.worker.auth.WorkerAuth auth = authOf(worker);
+            String token = auth.accessToken();
+            assertEquals(3, token.split("\\.").length);
+            com.fasterxml.jackson.databind.JsonNode claims = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
+            assertEquals("app-token-1", claims.required("iss").asText());
+            assertFalse(auth.humanAccount());
+        } finally {
+            worker.stop();
+        }
+        assertEquals("Secret is missing or blank: TAIYI_PRIVATE_KEY",
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                        () -> DigitalWorkerMain.build(loaded, name -> "TAIYI_APP_TOKEN".equals(name) ? "t" : " "))
+                .getMessage());
+        // 未声明 auth.private-key-secret 时报错点名这个字段
+        WorkerConfig unnamed = new WorkerConfigLoader().load(writeConfig(directory, "unnamed.yml",
+                "  type: RS256_PRIVATE_KEY", "  token-secret: TAIYI_APP_TOKEN"));
+        assertEquals("Secret is missing or blank: null",
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                        () -> DigitalWorkerMain.build(unnamed, name -> "t")).getMessage());
+    }
+
+    @Test
+    void secretsFileSuppliesThePrivateKey(@TempDir Path directory) throws Exception {
+        java.security.KeyPair pair = generateKeyPair();
+        String privateKey = pem(pair);
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json",
+                "{\"token\": \"" + FILE_TOKEN + "\", \"private-key\": \"" + privateKey.replace("\n", "\\n")
+                        + "\", \"principal-credential\": \"tyac-principal\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: RS256_PRIVATE_KEY", "  secrets-file: " + secrets));
+        // The secrets provider answers null for everything: the key comes from the file only.
+        DigitalWorker worker = DigitalWorkerMain.build(loaded, name -> null);
+        try {
+            io.taiyiflow.sdk.worker.auth.WorkerAuth auth = authOf(worker);
+            String[] parts = auth.accessToken().split("\\.");
+            assertEquals(3, parts.length);
+            assertEquals("tyac-principal", auth.principalCredential());
+            // The token is signed by the private key of the file: the matching public key verifies it.
+            java.security.Signature verifier = java.security.Signature.getInstance("SHA256withRSA");
+            verifier.initVerify(pair.getPublic());
+            verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
+            assertTrue(verifier.verify(Base64.getUrlDecoder().decode(parts[2])));
+        } finally {
+            worker.stop();
+        }
+
+        Path noKey = writeSecrets(directory, "no-key.json", "{\"token\": \"" + FILE_TOKEN + "\"}");
+        WorkerConfig missing = new WorkerConfigLoader().load(writeConfig(directory, "missing.yml",
+                "  type: RS256_PRIVATE_KEY", "  secrets-file: " + noKey));
+        assertEquals("Secret is missing or blank: 'private-key' key of auth.secrets-file",
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                        () -> DigitalWorkerMain.build(missing, name -> null)).getMessage());
+        Path notText = writeSecrets(directory, "not-text.json",
+                "{\"token\": \"" + FILE_TOKEN + "\", \"private-key\": 123456789}");
+        WorkerConfig invalid = new WorkerConfigLoader().load(writeConfig(directory, "invalid.yml",
+                "  type: RS256_PRIVATE_KEY", "  secrets-file: " + notText));
+        IllegalArgumentException error = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> DigitalWorkerMain.build(invalid, name -> null));
+        assertTrue(error.getMessage().contains("invalid \"private-key\" key"));
+        assertFalse(error.getMessage().contains("123456789"));
+    }
+
+    @Test
+    void secretsFileCannotBeCombinedWithPrivateKeySecret(@TempDir Path directory) throws Exception {
+        Path secrets = writeSecrets(directory, "taiyiflow-worker.secrets.json", "{\"token\": \"t\"}");
+        WorkerConfig loaded = new WorkerConfigLoader().load(writeConfig(directory, "worker.yml",
+                "  type: API_KEY", "  private-key-secret: TAIYI_PRIVATE_KEY", "  secrets-file: " + secrets));
+        IllegalArgumentException error = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> DigitalWorkerMain.build(loaded, name -> null));
+        assertTrue(error.getMessage().contains("auth.private-key-secret"));
+        assertTrue(error.getMessage().contains("auth.secrets-file"));
+    }
+
+    private static java.security.KeyPair generateKeyPair() throws Exception {
+        java.security.KeyPairGenerator generator = java.security.KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        return generator.generateKeyPair();
+    }
+
+    private static String pem(java.security.KeyPair pair) {
+        return "-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.UTF_8))
+                .encodeToString(pair.getPrivate().getEncoded())
+                + "\n-----END PRIVATE KEY-----";
     }
 
     @Test

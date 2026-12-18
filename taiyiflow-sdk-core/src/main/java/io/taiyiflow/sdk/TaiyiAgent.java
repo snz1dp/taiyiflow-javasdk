@@ -119,6 +119,8 @@ public class TaiyiAgent {
     // the supplier is read lazily per request (worker ready is async) and fills only unset fields.
     private final Supplier<String> principalIdSupplier;
     private final List<Path> instructionDirectories;
+    private final java.util.concurrent.ConcurrentMap<String, String> sessionOwners =
+            new java.util.concurrent.ConcurrentHashMap<>();
     /** Extra text appended to client_instructions with every request; the server places it in the system prompt. */
     private final String extraClientInstructions;
     private final Integer maxSessionConcurrency;
@@ -405,8 +407,20 @@ public class TaiyiAgent {
         return workspace;
     }
 
+    /**
+     * Makes a session share the workspace of every session bound to {@code owner}. Sessions
+     * that were never bound keep one workspace per session.
+     */
+    public void bindSessionOwner(String flowId, String sessionId, String owner) {
+        if (sessionId == null || sessionId.isBlank() || owner == null || owner.isBlank()) {
+            return;
+        }
+        sessionOwners.put(flowId + "\0" + sessionId, owner.trim());
+    }
+
     public Path workspaceFor(String flowId, String sessionId) throws java.io.IOException {
-        return WorkspacePaths.sessionWorkspace(workspace, flowId, sessionId);
+        String owner = sessionId == null ? null : sessionOwners.get(flowId + "\0" + sessionId);
+        return WorkspacePaths.sessionWorkspace(workspace, flowId, owner == null ? sessionId : owner);
     }
 
     public McpClient mcpServers() {

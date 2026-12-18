@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -65,11 +66,9 @@ class HealthProbeTest {
 
     @Test
     void probeReturnsZeroWhenEndpointHealthy(@TempDir Path workspace) throws Exception {
-        int port = freePort();
-        WorkerConfig.HealthCheck config = new WorkerConfig.HealthCheck(port, "127.0.0.1");
         DigitalWorker worker = stubWorker(workspace);
-        WorkerHealthServer server = new WorkerHealthServer(config, worker);
-        server.start();
+        WorkerHealthServer server = startServer(worker);
+        int port = server.port();
         try {
             // Stub worker is OFFLINE -> 503 -> probe returns 1.
             assertEquals(1, HealthProbe.probe(String.valueOf(port), "127.0.0.1"));
@@ -80,11 +79,9 @@ class HealthProbeTest {
 
     @Test
     void probeReturnsOneWhenEndpointUnavailable(@TempDir Path workspace) throws Exception {
-        int port = freePort();
-        WorkerConfig.HealthCheck config = new WorkerConfig.HealthCheck(port, "127.0.0.1");
         DigitalWorker worker = stubWorker(workspace);
-        WorkerHealthServer server = new WorkerHealthServer(config, worker);
-        server.start();
+        WorkerHealthServer server = startServer(worker);
+        int port = server.port();
         try {
             HttpResponse<String> response = get(port);
             assertEquals(503, response.statusCode());
@@ -97,11 +94,9 @@ class HealthProbeTest {
 
     @Test
     void probeDefaultsHostToLoopbackWhenHostBlank(@TempDir Path workspace) throws Exception {
-        int port = freePort();
-        WorkerConfig.HealthCheck config = new WorkerConfig.HealthCheck(port, "127.0.0.1");
         DigitalWorker worker = stubWorker(workspace);
-        WorkerHealthServer server = new WorkerHealthServer(config, worker);
-        server.start();
+        WorkerHealthServer server = startServer(worker);
+        int port = server.port();
         try {
             // null host must resolve to 127.0.0.1 and reach the server (503 -> 1).
             assertEquals(1, HealthProbe.probe(String.valueOf(port), null));
@@ -153,11 +148,9 @@ class HealthProbeTest {
 
     @Test
     void mainExitsZeroWhenEndpointHealthy(@TempDir Path workspace) throws Exception {
-        int port = freePort();
-        WorkerConfig.HealthCheck config = new WorkerConfig.HealthCheck(port, "127.0.0.1");
         DigitalWorker worker = stubWorker(workspace);
-        WorkerHealthServer server = new WorkerHealthServer(config, worker);
-        server.start();
+        WorkerHealthServer server = startServer(worker);
+        int port = server.port();
         try {
             // Drive the real runtime state machine to ONLINE so /health returns 200.
             WorkerRuntime runtime = runtimeOf(worker);
@@ -183,6 +176,13 @@ class HealthProbeTest {
                 .GET()
                 .build();
         return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Start a health server on a port the system assigns; the port cannot be taken by another test first. */
+    private static WorkerHealthServer startServer(DigitalWorker worker) throws IOException {
+        WorkerHealthServer server = new WorkerHealthServer(new InetSocketAddress("127.0.0.1", 0), worker);
+        server.start();
+        return server;
     }
 
     private static int freePort() throws IOException {

@@ -16,7 +16,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -24,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class WorkerRestClientTest {
@@ -162,10 +165,68 @@ class WorkerRestClientTest {
         assertEquals("cancel-timeout", requests.get(0).body().required("request_id").asText());
     }
 
+    @Test
+    void privateKeyAuthReSignsOnceAfterATransient401() throws Exception {
+        server.createContext(TASK_PATH, exchange -> {
+            record(exchange);
+            respond(exchange, requests.size() == 1 ? 401 : 200, MAPPER.createObjectNode().put("id", "task-1"));
+        });
+        server.start();
+        WorkerAuth auth = WorkerAuth.rs256PrivateKey("app-token-1", privateKeyPem());
+        tickPerCall(auth);
+
+        assertEquals("task-1", client(auth, Duration.ofSeconds(2)).get("task-1").required("id").asText());
+
+        assertEquals(2, requests.size());
+        assertNotEquals(requests.get(0).authorization(), requests.get(1).authorization());
+        assertEquals(requests.get(1).authorization(), "Bearer " + auth.accessToken());
+        // 重试过一次并没有再重签
+        assertEquals(1, auth.generation());
+    }
+
+    @Test
+    void privateKeyAuthFailsAfterASecond401WithoutSigningAgain() throws Exception {
+        server.createContext(TASK_PATH, exchange -> {
+            record(exchange);
+            respond(exchange, 401, MAPPER.createObjectNode().putObject("detail").put("code", "invalid_token"));
+        });
+        server.start();
+        WorkerAuth auth = WorkerAuth.rs256PrivateKey("app-token-1", privateKeyPem());
+        tickPerCall(auth);
+
+        RestClient.RestException error = assertThrows(RestClient.RestException.class,
+                () -> client(auth, Duration.ofSeconds(2)).get("task-1"));
+
+        assertEquals(401, error.getStatusCode());
+        assertEquals(2, requests.size());
+        assertNotEquals(requests.get(0).authorization(), requests.get(1).authorization());
+        assertEquals(1, auth.generation());
+    }
+
     private CollaborationTaskClient client(Duration timeout) {
-        WorkerRestClient rest = new WorkerRestClient(baseUrl, WorkerAuth.apiKey("worker-key"), timeout,
+        return client(WorkerAuth.apiKey("worker-key"), timeout);
+    }
+
+    private CollaborationTaskClient client(WorkerAuth auth, Duration timeout) {
+        WorkerRestClient rest = new WorkerRestClient(baseUrl, auth, timeout,
                 Map.of("X-Credential-User", "worker-user"));
         return new CollaborationTaskClient(rest);
+    }
+
+    /** Every clock read moves one second forward, so a re-signed token differs from the stale one. */
+    private static void tickPerCall(WorkerAuth auth) throws Exception {
+        java.lang.reflect.Field clock = auth.getClass().getDeclaredField("clock");
+        clock.setAccessible(true);
+        java.util.concurrent.atomic.AtomicLong seconds =
+                new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() / 1000);
+        clock.set(auth, (java.util.function.LongSupplier) seconds::incrementAndGet);
+    }
+
+    private static String privateKeyPem() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        return "-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                .encodeToString(generator.generateKeyPair().getPrivate().getEncoded()) + "\n-----END PRIVATE KEY-----";
     }
 
     private JsonNode record(HttpExchange exchange) throws IOException {

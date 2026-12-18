@@ -20,7 +20,9 @@ public final class DigitalWorkerMain {
     }
 
     public static void main(String[] args) throws Exception {
-        WorkerConfig config = new WorkerConfigLoader().load(configPath(args));
+        Path workerConfig = configPath(args);
+        WorkerConfig config = new WorkerConfigLoader().load(workerConfig);
+        installWorkspaceInstructions(workerConfig.getParent(), config.workspace());
         DigitalWorker worker = build(config, new EnvironmentSecretProvider());
         AtomicBoolean stopped = new AtomicBoolean();
         Runnable stop = () -> stopOnce(worker, stopped);
@@ -30,6 +32,26 @@ public final class DigitalWorkerMain {
             worker.await();
         } finally {
             stop.run();
+        }
+    }
+
+    /** The workspace instructions shipped next to worker.yml replace the workspace root copy. */
+    static void installWorkspaceInstructions(Path configDir, Path workspace) throws java.io.IOException {
+        if (configDir == null) {
+            return;
+        }
+        Path source = configDir.resolve(DigitalWorker.AGENTS_MD_FILENAME);
+        if (!java.nio.file.Files.isRegularFile(source)) {
+            return;
+        }
+        java.nio.file.Files.createDirectories(workspace);
+        Path target = workspace.resolve(DigitalWorker.AGENTS_MD_FILENAME);
+        Path temporary = workspace.resolve(".AGENTS.md." + java.util.UUID.randomUUID() + ".tmp");
+        try {
+            java.nio.file.Files.copy(source, temporary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            java.nio.file.Files.move(temporary, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            java.nio.file.Files.deleteIfExists(temporary);
         }
     }
 
@@ -224,22 +246,36 @@ public final class DigitalWorkerMain {
                 ? null : auth.secretsFile();
         String secretName = auth.tokenSecret();
         String principalSecretName = auth.principalCredentialSecret();
-        if (secretsFile != null && (!isBlank(secretName) || !isBlank(principalSecretName))) {
-            // D8: the secrets file supplies both credentials; the *-secret indirections are mutually
-            // exclusive with it. Field names and path only — never file contents.
-            throw new IllegalArgumentException("auth.secrets-file cannot be combined with auth.token-secret or"
-                    + " auth.principal-credential-secret: " + secretsFile);
+        String privateKeySecretName = auth.privateKeySecret();
+        if (secretsFile != null && (!isBlank(secretName) || !isBlank(principalSecretName)
+                || !isBlank(privateKeySecretName))) {
+            // D8: the secrets file supplies every credential; the *-secret indirections are
+            // mutually exclusive with it. Field names and path only — never file contents.
+            throw new IllegalArgumentException("auth.secrets-file cannot be combined with auth.token-secret,"
+                    + " auth.principal-credential-secret or auth.private-key-secret: " + secretsFile);
         }
         JsonNode fileSecrets = secretsFile == null ? null : readSecretsFile(secretsFile);
         String token;
+        String privateKey;
         if (fileSecrets != null) {
             token = requiredFileSecret(fileSecrets, "token", secretsFile);
+            JsonNode value = fileSecrets.get("private-key");
+            if (value != null && !value.isNull() && !value.isTextual()) {
+                throw new IllegalArgumentException(
+                        "auth.secrets-file has an invalid \"private-key\" key: " + secretsFile);
+            }
+            privateKey = value == null || value.isNull() ? null : value.asText();
         } else {
             token = secretName == null || secretName.isBlank() ? null : secrets.get(secretName);
+            privateKey = privateKeySecretName == null || privateKeySecretName.isBlank()
+                    ? null : secrets.get(privateKeySecretName);
         }
         WorkerAuth resolved = switch (auth.type()) {
             case API_KEY -> WorkerAuth.apiKey(requireSecret(token, secretName));
             case JWT -> WorkerAuth.jwt(requireSecret(token, secretName));
+            case RS256_PRIVATE_KEY -> WorkerAuth.rs256PrivateKey(requireSecret(token, secretName),
+                    requireSecret(privateKey, fileSecrets != null
+                            ? "'private-key' key of auth.secrets-file" : privateKeySecretName));
             case PERSISTENT_TOKEN, SSO_TICKET -> {
                 if (auth.credentialFile() == null || auth.keyFile() == null) {
                     throw new IllegalArgumentException("auth.credential-file and auth.key-file are required"
@@ -319,12 +355,13 @@ public final class DigitalWorkerMain {
         }
     }
 
-    private static Path configPath(String[] args) {
+    // Absolute so that a bare relative name still has a parent: the working directory.
+    static Path configPath(String[] args) {
         if (args.length == 2 && "--config".equals(args[0])) {
-            return Path.of(args[1]);
+            return Path.of(args[1]).toAbsolutePath();
         }
         if (args.length == 1 && !args[0].isBlank()) {
-            return Path.of(args[0]);
+            return Path.of(args[0]).toAbsolutePath();
         }
         if (args.length != 0) {
             throw new IllegalArgumentException("Usage: DigitalWorkerMain [--config <worker.yml>]");
@@ -333,7 +370,7 @@ public final class DigitalWorkerMain {
         if (configured == null || configured.isBlank()) {
             configured = System.getenv("TAIYIFLOW_WORKER_CONFIG");
         }
-        return Path.of(configured == null || configured.isBlank() ? "worker.yml" : configured);
+        return Path.of(configured == null || configured.isBlank() ? "worker.yml" : configured).toAbsolutePath();
     }
 
     private static void stopOnce(DigitalWorker worker, AtomicBoolean stopped) {

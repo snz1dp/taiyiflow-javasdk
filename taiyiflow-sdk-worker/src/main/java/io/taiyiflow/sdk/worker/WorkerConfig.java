@@ -381,7 +381,9 @@ public record WorkerConfig(
         JWT,
         PERSISTENT_TOKEN,
         /** One-time deploy ticket traded for a persistent token of the worker's own on first start. */
-        SSO_TICKET
+        SSO_TICKET,
+        /** The worker signs its own short-lived RS256 gateway tokens with an RSA private key. */
+        RS256_PRIVATE_KEY
     }
 
     /**
@@ -396,17 +398,24 @@ public record WorkerConfig(
             Path credentialFile,
             Path keyFile,
             String principalCredentialSecret,
-            Path secretsFile) {
+            Path secretsFile,
+            String privateKeySecret) {
+
+        /** Source-compatible constructor for callers predating auth.private-key-secret. */
+        public Auth(AuthType type, String tokenSecret, String deviceId, Path credentialFile, Path keyFile,
+                    String principalCredentialSecret, Path secretsFile) {
+            this(type, tokenSecret, deviceId, credentialFile, keyFile, principalCredentialSecret, secretsFile, null);
+        }
 
         /** Source-compatible constructor for callers predating auth.secrets-file. */
         public Auth(AuthType type, String tokenSecret, String deviceId, Path credentialFile, Path keyFile,
                     String principalCredentialSecret) {
-            this(type, tokenSecret, deviceId, credentialFile, keyFile, principalCredentialSecret, null);
+            this(type, tokenSecret, deviceId, credentialFile, keyFile, principalCredentialSecret, null, null);
         }
 
         /** Source-compatible constructor for callers predating auth.principal-credential-secret. */
         public Auth(AuthType type, String tokenSecret, String deviceId, Path credentialFile, Path keyFile) {
-            this(type, tokenSecret, deviceId, credentialFile, keyFile, null, null);
+            this(type, tokenSecret, deviceId, credentialFile, keyFile, null, null, null);
         }
     }
 

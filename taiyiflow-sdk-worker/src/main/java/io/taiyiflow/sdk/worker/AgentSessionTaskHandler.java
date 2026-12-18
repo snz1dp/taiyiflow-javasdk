@@ -41,6 +41,13 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
     // "unknown" never forward an actor.
     private volatile java.util.function.Supplier<String> sessionPrincipalIdSupplier = () -> null;
     private volatile Function<CollaborationPlugin.TaskDispatch, Boolean> sameOwnerProbe = task -> null;
+    // D10: sessions of one source user share a workspace; the owner never contains a raw
+    // account literal, so directory names do not disclose who the user is.
+    private volatile Function<CollaborationPlugin.TaskDispatch, String> sessionOwner =
+            AgentSessionTaskHandler::sessionWorkspaceOwner;
+    // Bindings outlive the agent's memory when a state directory is configured; the default
+    // store keeps them in memory only.
+    private volatile SessionOwnerStore sessionOwnerStore = new SessionOwnerStore(null);
     private volatile SubtaskMcpResolver mcpResolver = (flowId, names) -> mapper.createObjectNode();
     // S-9: schedule command-mode executor. Default rejects (a command task fails explicitly
     // instead of being silently sent to the model). DigitalWorker injects a ShellPlugin-backed
@@ -152,6 +159,43 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         this.sameOwnerProbe = value == null ? task -> null : value;
     }
 
+    /** Overrides how a task's workspace owner is derived; null restores the default. */
+    void sessionOwner(Function<CollaborationPlugin.TaskDispatch, String> value) {
+        this.sessionOwner = value == null ? AgentSessionTaskHandler::sessionWorkspaceOwner : value;
+    }
+
+    void sessionOwnerStore(SessionOwnerStore value) {
+        this.sessionOwnerStore = value == null ? new SessionOwnerStore(null) : value;
+    }
+
+    private TaiyiAgent agentFor(String flowId) {
+        return agents.computeIfAbsent(flowId, id -> {
+            TaiyiAgent agent = agentFactory.apply(id);
+            sessionOwnerStore.restore(agent, id);
+            return agent;
+        });
+    }
+
+    /** Owner of the worker's own tasks: those the worker starts itself have no source user. */
+    static final String WORKER_OWNED_SESSION_OWNER = "worker";
+
+    static String sessionWorkspaceOwner(CollaborationPlugin.TaskDispatch task) {
+        String kind = task.sourcePrincipalType == null ? "" : task.sourcePrincipalType.trim();
+        String identity = task.sourcePrincipalId == null ? "" : task.sourcePrincipalId.trim();
+        if (kind.isEmpty() || "worker".equals(kind) || identity.isEmpty()) {
+            return WORKER_OWNED_SESSION_OWNER;
+        }
+        return kind + "\0" + identity;
+    }
+
+    private void bindSessionOwner(TaiyiAgent agent, CollaborationPlugin.TaskDispatch task, String sessionId) {
+        if (agent != null) {
+            String owner = sessionOwner.apply(task);
+            agent.bindSessionOwner(task.flowId, sessionId, owner);
+            sessionOwnerStore.save(task.flowId, sessionId, owner);
+        }
+    }
+
     void onTaskWaiting(BiConsumer<String, List<String>> observer) {
         this.taskWaiting = observer == null ? (taskId, waitingCallIds) -> { } : observer;
     }
@@ -201,10 +245,13 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
         if ("todo".equals(task.taskKind) && task.childSessionId != null && !task.childSessionId.isBlank()) {
             task.sessionId = task.childSessionId;
         }
-        TaiyiAgent agent = agents.computeIfAbsent(task.flowId, agentFactory);
+        TaiyiAgent agent = agentFor(task.flowId);
         if (task.sessionId == null || task.sessionId.isBlank()) {
-            return new SessionExecution(agent, (String) null).run(task);
+            SessionExecution fresh = new SessionExecution(agent, (String) null);
+            bindSessionOwner(agent, task, fresh.session.getSessionId());
+            return fresh.run(task);
         }
+        bindSessionOwner(agent, task, task.sessionId);
         String key = task.flowId + "\0" + task.sessionId;
         SessionExecution execution = sessions.computeIfAbsent(
                 key, ignored -> new SessionExecution(agent, task.sessionId));
@@ -469,7 +516,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 .filter(ReportOutbox.Entry::isDue)
                 .map(ReportOutbox.Entry::getFlowId)
                 .distinct()
-                .forEach(flowId -> agents.computeIfAbsent(flowId, agentFactory).flushResumeReports());
+                .forEach(flowId -> agentFor(flowId).flushResumeReports());
     }
 
     /**
@@ -538,7 +585,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                 return;
             }
             try {
-                TaiyiAgent agent = agents.computeIfAbsent(task.flowId, agentFactory);
+                TaiyiAgent agent = agentFor(task.flowId);
                 List<io.taiyiflow.sdk.transport.rest.SuspendedToolCall> waitingCalls =
                         agent.suspendedToolCalls().listWaiting().stream()
                                 .filter(call -> task.sessionId.equals(call.sessionId()))
@@ -552,6 +599,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
                         .map(io.taiyiflow.sdk.transport.rest.SuspendedToolCall::callId)
                         .toList();
                 SessionExecution execution = new SessionExecution(agent, task.sessionId);
+                bindSessionOwner(agent, task, task.sessionId);
                 // Only the run identity is adopted locally. Seeding waitingCallIds from this
                 // stale snapshot would trip the missed-event freeze fallback on the resumed
                 // stream's close; the platform resume notification already proves readiness.
@@ -584,7 +632,7 @@ public final class AgentSessionTaskHandler implements WorkerTaskHandler, AutoClo
      * Electron-compatible results; unacknowledged failures let the platform re-deliver.
      */
     void resumeAgentLoop(CollaborationPlugin.ResumeRequest request, Consumer<String> ack) throws Exception {
-        TaiyiAgent agent = agents.computeIfAbsent(request.flowId, agentFactory);
+        TaiyiAgent agent = agentFor(request.flowId);
         String key = request.flowId + "\0" + request.sessionId;
         synchronized (resumeGates.computeIfAbsent(key, ignored -> new Object())) {
             SessionExecution existing = sessions.get(key);

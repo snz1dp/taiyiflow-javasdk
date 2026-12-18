@@ -188,6 +188,7 @@ public final class DigitalWorker {
                                         .policy(builder.permissionPolicy).build());
         this.workerHooks = List.copyOf(builder.workerHooks);
         this.agentSessionTaskHandler = new AgentSessionTaskHandler(this::newAgent);
+        this.agentSessionTaskHandler.sessionOwnerStore(new SessionOwnerStore(builder.stateDir));
         this.agentSessionTaskHandler.platformTools(flowId -> fileDelivery, platformMcps::get);
         if (builder.subtaskMcpResolver != null) {
             this.agentSessionTaskHandler.subtaskMcpResolver(builder.subtaskMcpResolver);
@@ -891,6 +892,25 @@ public final class DigitalWorker {
         }
     }
 
+    /** File name of the worker instructions read from the workspace root. */
+    public static final String AGENTS_MD_FILENAME = "AGENTS.md";
+
+    /** The workspace root is read for AGENTS.md ahead of the configured instruction directories. */
+    private List<Path> agentInstructionDirectories() {
+        Path root = workspace.toAbsolutePath().normalize();
+        if (!java.nio.file.Files.isRegularFile(root.resolve(AGENTS_MD_FILENAME))) {
+            return instructionDirectories;
+        }
+        List<Path> directories = new java.util.ArrayList<>();
+        directories.add(root);
+        for (Path directory : instructionDirectories) {
+            if (!directory.toAbsolutePath().normalize().equals(root)) {
+                directories.add(directory);
+            }
+        }
+        return List.copyOf(directories);
+    }
+
     private TaiyiAgent newAgent(String flowId) {
         TaiyiAgent.Builder agentBuilder = TaiyiAgent.builder()
                 .baseUrl(baseUrl)
@@ -914,7 +934,7 @@ public final class DigitalWorker {
                 .permissionHook(approvalHook)
                 .toolRuntime(toolRuntime)
                 .requestDefaults(requestDefaults)
-                .instructionDirectories(instructionDirectories);
+                .instructionDirectories(agentInstructionDirectories());
         if (clientType != null) agentBuilder.clientType(clientType);
         agentBuilder.clientKind(resolveCollaborationClientType());
         agentBuilder.maxSessionConcurrency(maxSessionConcurrency)

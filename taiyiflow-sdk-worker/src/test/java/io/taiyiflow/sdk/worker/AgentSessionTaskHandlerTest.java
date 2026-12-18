@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1828,6 +1829,130 @@ class AgentSessionTaskHandlerTest {
         }
     }
 
+    @Test
+    void sessionsOfOneSourceUserShareAWorkspace(@org.junit.jupiter.api.io.TempDir java.nio.file.Path workspace)
+            throws Exception {
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+        AtomicReference<TaiyiAgent> created = new AtomicReference<>();
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> {
+            TaiyiAgent agent = TaiyiAgent.builder()
+                    .baseUrl(baseUrl)
+                    .accessToken(() -> "token")
+                    .flowId(flowId)
+                    .workspace(workspace)
+                    .streamProtocol(StreamProtocol.SSE)
+                    .recoveryPolicy(RecoveryPolicy.MANUAL)
+                    .build();
+            created.set(agent);
+            return agent;
+        })) {
+            handler.execute(sourceTask("user-a", "session-1"), progress -> { });
+            handler.execute(sourceTask("user-a", "session-2"), progress -> { });
+            handler.execute(sourceTask("user-b", "session-3"), progress -> { });
+            handler.execute(sourceTask("", "session-4"), progress -> { });
+            handler.execute(sourceTask("", "session-5"), progress -> { });
+
+            TaiyiAgent agent = created.get();
+            java.nio.file.Path shared = agent.workspaceFor("flow-1", "session-1");
+            assertEquals(shared, agent.workspaceFor("flow-1", "session-2"));
+            assertNotEquals(shared, agent.workspaceFor("flow-1", "session-3"));
+            assertEquals(agent.workspaceFor("flow-1", "session-4"), agent.workspaceFor("flow-1", "session-5"));
+            assertNotEquals(shared, agent.workspaceFor("flow-1", "session-4"));
+            assertFalse(shared.getFileName().toString().contains("user-a"));
+            assertEquals(workspace.toAbsolutePath().normalize(), shared.getParent());
+            assertTrue(java.nio.file.Files.isDirectory(shared));
+        }
+    }
+
+    @Test
+    void sessionOwnerBindingsSurviveARestart(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
+            throws Exception {
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+        java.nio.file.Path workspace = directory.resolve("workspace");
+        java.nio.file.Path stateDir = directory.resolve("state");
+        TaiyiAgent before;
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> workspaceAgent(flowId, workspace))) {
+            handler.sessionOwnerStore(new SessionOwnerStore(stateDir));
+            handler.execute(sourceTask("user-a", "session-1"), progress -> { });
+            handler.execute(sourceTask("user-a", "session-2"), progress -> { });
+            handler.execute(sourceTask("user-b", "session-3"), progress -> { });
+            before = handlerAgent(handler, "flow-1");
+        }
+
+        java.nio.file.Path file = stateDir.resolve("session-owners.json");
+        assertTrue(java.nio.file.Files.isRegularFile(file));
+        Map<String, String> persisted = mapper.readValue(file.toFile(),
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, String>>() { });
+        assertEquals(Map.of("flow-1\0session-1", "user\0user-a", "flow-1\0session-2", "user\0user-a",
+                "flow-1\0session-3", "user\0user-b"), persisted);
+        try (var entries = java.nio.file.Files.list(stateDir)) {
+            assertEquals(List.of("session-owners.json"),
+                    entries.map(path -> path.getFileName().toString()).toList());
+        }
+
+        // Restart: a fresh handler and agent share only the state directory with the first run.
+        try (AgentSessionTaskHandler restarted = new AgentSessionTaskHandler(flowId -> workspaceAgent(flowId, workspace))) {
+            restarted.sessionOwnerStore(new SessionOwnerStore(stateDir));
+            restarted.execute(sourceTask("user-a", "session-1"), progress -> { });
+            TaiyiAgent agent = handlerAgent(restarted, "flow-1");
+            java.nio.file.Path shared = agent.workspaceFor("flow-1", "session-1");
+            // session-2 got no task after the restart: its owner can only come from the file.
+            assertEquals(shared, agent.workspaceFor("flow-1", "session-2"));
+            assertEquals(before.workspaceFor("flow-1", "session-2"), shared);
+            assertNotEquals(shared, agent.workspaceFor("flow-1", "session-3"));
+            assertEquals(before.workspaceFor("flow-1", "session-3"), agent.workspaceFor("flow-1", "session-3"));
+            assertNotEquals(shared, agent.workspaceFor("flow-1", "session-9"));
+        }
+    }
+
+    @Test
+    void sessionOwnerBindingsStayInMemoryWithoutAStateDir(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        server.createContext("/api/v1/run/flow-1/stream", exchange ->
+                respond(exchange, 200, "event: close\ndata: {\"run_finished\":true}\n\n"));
+        server.start();
+        java.nio.file.Path workspace = directory.resolve("workspace");
+        try (AgentSessionTaskHandler handler = new AgentSessionTaskHandler(flowId -> workspaceAgent(flowId, workspace))) {
+            handler.execute(sourceTask("user-a", "session-1"), progress -> { });
+            handler.execute(sourceTask("user-a", "session-2"), progress -> { });
+            TaiyiAgent agent = handlerAgent(handler, "flow-1");
+            assertEquals(agent.workspaceFor("flow-1", "session-1"), agent.workspaceFor("flow-1", "session-2"));
+            assertNotEquals(agent.workspaceFor("flow-1", "session-1"), agent.workspaceFor("flow-1", "session-3"));
+        }
+        try (var entries = java.nio.file.Files.list(directory)) {
+            assertEquals(List.of("workspace"), entries.map(path -> path.getFileName().toString()).toList());
+        }
+    }
+
+    private TaiyiAgent workspaceAgent(String flowId, java.nio.file.Path workspace) {
+        return TaiyiAgent.builder()
+                .baseUrl(baseUrl)
+                .accessToken(() -> "token")
+                .flowId(flowId)
+                .workspace(workspace)
+                .streamProtocol(StreamProtocol.SSE)
+                .recoveryPolicy(RecoveryPolicy.MANUAL)
+                .build();
+    }
+
+    private static TaiyiAgent handlerAgent(AgentSessionTaskHandler handler, String flowId) throws Exception {
+        java.lang.reflect.Field agents = AgentSessionTaskHandler.class.getDeclaredField("agents");
+        agents.setAccessible(true);
+        return ((java.util.Map<String, TaiyiAgent>) agents.get(handler)).get(flowId);
+    }
+
+    private static CollaborationPlugin.TaskDispatch sourceTask(String sourceId, String sessionId) {
+        CollaborationPlugin.TaskDispatch task = task(sourceId + "-" + sessionId);
+        task.sessionId = sessionId;
+        task.sourcePrincipalType = sourceId.isEmpty() ? null : "user";
+        task.sourcePrincipalId = sourceId.isEmpty() ? null : sourceId;
+        return task;
+    }
+
     private TaiyiAgent agent(String flowId, java.util.function.Supplier<String> token) {
         return TaiyiAgent.builder()
                 .baseUrl(baseUrl)
@@ -2130,7 +2255,9 @@ class AgentSessionTaskHandlerTest {
                 .streamProtocol(StreamProtocol.SSE)
                 .recoveryPolicy(RecoveryPolicy.MANUAL)
                 .build();
-        // Tool paths are resolved against the session workspace (<root>/<session id>).
+        // Tool paths are resolved against the session workspace; the task has no source
+        // user, so the handler binds the child session to the worker's own workspace.
+        agent.bindSessionOwner("flow-1", "child-1", AgentSessionTaskHandler.WORKER_OWNED_SESSION_OWNER);
         java.nio.file.Path report = agent.workspaceFor("flow-1", "child-1").resolve("report.md");
         java.nio.file.Files.writeString(report, "done");
         FileDelivery delivery = new FileDelivery((flowId, sessionId, file) -> {
