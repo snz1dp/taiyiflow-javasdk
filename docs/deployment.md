@@ -187,7 +187,7 @@ auth:
 | 键 | 作用 | 默认值 | 何时需要改 |
 |----|------|--------|------------|
 | `base-url` | 平台访问地址，用于 REST 调用和协同 WebSocket | 无 | 每个环境都要填写。经网关接入时填网关的业务通道地址 |
-| `auth.type` | 认证形态，取值 `API_KEY`、`JWT` 或 `PERSISTENT_TOKEN` | 无 | 按平台发放的凭证形态选择 |
+| `auth.type` | 认证形态，取值 `API_KEY`、`JWT`、`RS256_PRIVATE_KEY`、`PERSISTENT_TOKEN` 或 `SSO_TICKET` | 无 | 按平台发放的凭证形态选择。`RS256_PRIVATE_KEY` 由 worker 用 RSA 私钥自签网关令牌 |
 | `auth.token-secret` | 存放令牌的环境变量名 | 无 | 令牌放在哪个环境变量就填哪个名字 |
 | `workspace` | 工作区目录 | 无 | 使用容器内预建目录时不必改 |
 | `extensions.identity-validator` | 身份校验器的实现类名 | 无 | 填你实现的 `WorkerIdentityValidator` 类的全限定名 |
@@ -209,6 +209,7 @@ auth:
 | `extensions.worker-registrar` | 注册器的实现类名 | 无 | 不预置 `identity.worker-id`、改由第三方系统登记身份时配置 |
 | `auth.device-id` | 持久令牌形态的设备标识 | 顶层 `device-id` | 需要与其他终端区分设备时填写 |
 | `auth.principal-credential-secret` | 存放 `tyac-` 主体凭证的环境变量名 | 无 | 使用主体凭证叠加层时配置。凭证本身只能经环境变量注入 |
+| `auth.private-key-secret` | 存放 RSA 私钥的环境变量名 | 无 | `auth.type: RS256_PRIVATE_KEY` 时必填；此时 `auth.token-secret` 填应用 token 的环境变量名。私钥接受 PKCS#8 或 PKCS#1 的 PEM，或 PKCS#8 的裸 base64 正文 |
 | `auth-base-url` | 持久令牌换牌（用持久令牌换取访问令牌）的基址，须写到身份服务的 `/xeai`（SDK 只在其后拼 `/sso` 等路径） | `<base-url 源站>/xeai` | 使用 `PERSISTENT_TOKEN` 或 `SSO_TICKET` 且 `/xeai` 不在 `base-url` 源站根路径下时填写；`/xeai` 挂在任意上级目录下都可以写。其他形态不换牌，此键无效 |
 | `login-path-patterns` | 判定「被重定向到登录页即凭证失效」的路径片段 | `[/login]` | 生产网关的登录页路径不含 `/login` 时必须声明，详见下文「登录面路径配置」 |
 
@@ -250,7 +251,7 @@ auth:
 
 | 键 | 作用 | 默认值 | 何时需要改 |
 |----|------|--------|------------|
-| `state-dir` | 发件箱的持久目录 | 未配置时使用内存发件箱 | 容器部署必须配置。内存发件箱在重启后会丢失未确认的补传记录 |
+| `state-dir` | 发件箱的持久目录，同时保存会话与来源身份的对应关系（`session-owners.json`） | 未配置时使用内存发件箱 | 容器部署必须配置。内存发件箱在重启后会丢失未确认的补传记录；未配置时重启后恢复的会话也不再落回原目录 |
 | `outbox.max-entries` | 发件箱最多保存的记录数 | `1000` | 长时间离线导致记录被丢弃时调大 |
 | `outbox.max-entry-bytes` | 单条记录的最大字节数 | `1048576`，即 1MiB | 工具结果超过 1MiB 时调大 |
 | `outbox.max-total-bytes` | 发件箱的总字节数上限 | `16777216`，即 16MiB | 同上 |
@@ -284,7 +285,8 @@ auth:
 | `request.client-context-dir` | 客户端上下文标签 | 不发送 | 平台要求携带上下文标签时 |
 | `request.long-term-memory-enabled` | 是否开启长期记忆 | 不发送，由服务端决定 | 需要固定开启或关闭时填写 |
 | `request.cross-session-memory-enabled` | 是否开启跨会话记忆 | 不发送，由服务端决定 | 同上 |
-| `request.instruction-directories` | 提供客户端指令的目录列表 | `[]` | 需要供应客户端指令时填写。只扫描显式给出的目录 |
+| `request.instruction-directories` | 提供客户端指令的目录列表 | `[]` | 需要供应客户端指令时填写。只扫描显式给出的目录；主工作区根目录的 `AGENTS.md` 不依赖此键，始终最先读取 |
+| `AGENTS.md`（与 `worker.yml` 同目录，非配置键） | 机器人的工作区指令 | 无 | 配置化入口启动时把它复制到主工作区根目录，每次对话随请求发送，详见 [digital-worker.md](digital-worker.md) 的「工作区指令与会话目录」 |
 
 **工具、技能与浏览器（`tools.*`）**
 
@@ -365,7 +367,7 @@ auth:
 
 ### 目录与数据的边界
 
-- 工作区只保存实例标识、最小运行标识和临时文件；`state-dir` 只保存待补传的工具结果与检查点；凭证加密文件与密钥放在独立的凭证卷。三者不能混放，凭证不得进入工作区、`state-dir` 或镜像。
+- 工作区只保存实例标识、最小运行标识、随 `worker.yml` 下发的 `AGENTS.md` 和临时文件；`state-dir` 只保存待补传的工具结果、检查点与会话目录归属记录（`session-owners.json`）；凭证加密文件与密钥放在独立的凭证卷。三者不能混放，凭证不得进入工作区、`state-dir` 或镜像。
 - 技能目录与上述三个目录分开管理。首帧只发送逻辑相对目录和技能内容，不发送本机绝对路径。
 
 ## 容器化

@@ -182,20 +182,30 @@ public interface WorkerRegistrar {
 - 角色取值：`COLLABORATION_WORKER`（默认，接收平台派发）与 `PRIMARY_CLI`（持久化 instanceId，只参与在线状态，不接收调度任务）。
 - 能力用 `Ability.shell()`、`Ability.files()`、`Ability.search()` 或 `Ability.of(name)` 声明，只声明已实现的能力。
 
-### 三种凭证形态
+### 凭证形态
 
-`WorkerAuth` 有三种基础形态，分别对应三类使用场景：
+`WorkerAuth` 有以下几种形态，分别对应不同使用场景：
 
 | 形态 | 创建方式 | 适用场景 | 令牌性质 |
 |------|----------|----------|----------|
 | 后台 API Key | `WorkerAuth.apiKey(key)` | 服务账号接入，最常见 | 静态令牌，不刷新 |
 | JWT | `WorkerAuth.jwt(token)` | 已有签发体系的 service account | 静态令牌，不刷新 |
+| 私钥自签 | `WorkerAuth.rs256PrivateKey(token, privateKey)` | 智能体机器人部署到后台 | 用 RSA 私钥自签 5 分钟有效的 RS256 令牌，过期前或 401 后重签 |
 | 用户持久令牌 | `WorkerAuth.persistentToken(token, deviceId, store)` | 以某个真人账号身份在线 | 用持久令牌换取会话令牌，可刷新 |
 | 部署票据 | `WorkerAuth.ssoTicket(ticket, store, deviceId)` | 桌面端导出的部署配置 | 首次启动用一次性票据申请实例自己的持久令牌，之后同上 |
 
 #### 静态令牌
 
 API Key 与 JWT 直接作为 `Authorization: Bearer` 的值使用。它们不会过期轮换，收到 401 就只能更换配置并重启进程。
+
+#### 私钥自签
+
+`rs256PrivateKey` 形态由 worker 自己签发网关令牌，不需要向平台请求令牌。两个参数分别来自 `auth.token-secret` 与 `auth.private-key-secret` 指向的环境变量（或 `auth.secrets-file` 的 `token` 与 `private-key` 键）：
+
+- 第一个参数是应用 token，只作为令牌的 `iss`，不直接发送。
+- 第二个参数是 RSA 私钥，接受 PKCS#8 或 PKCS#1 的 PEM、带字面 `\n` 换行的 PEM，或 PKCS#8 的裸 base64 正文。私钥格式无法解析时抛出 `IllegalArgumentException`，消息为 `Invalid private key for rs256_private_key: expected an RSA private key in PEM form`，不包含私钥内容。
+- 签出的令牌与网关签发的令牌声明相同（`iss` 为应用 token，`exp` 为 5 分钟后），与网关令牌等效。
+- 令牌签一次后复用，剩余不足 60 秒时在使用前重签；收到 401 时重签一次并重试一次，仍然 401 则抛出异常。私钥内容不进入日志与异常消息。
 
 #### 用户持久令牌
 
@@ -230,6 +240,7 @@ API Key 与 JWT 直接作为 `Authorization: Bearer` 的值使用。它们不会
 - **REST 调用令牌口径**：所有 REST 接口都必须携带令牌。apiKey/jwt 形态携带的是静态令牌；persistentToken 形态携带的是用户会话令牌（accessToken），会话令牌失效（401）时**必须用持久化令牌重新换取会话令牌后重试一次**，不得把 401 当作接口不可用而降级到其他通道。
 - worker 的全部 REST 调用统一经 `WorkerRestClient`，每个请求最多重试一次。协同插件自发的恢复回执经 `CollaborationPlugin.restPoster` 接入同一通道；`PlatformTaskReporter` 经 `WorkerAuth.executeWithRetry` 执行。
 - 换牌后仍然 401 则抛出异常，交给既有的失败补偿链路处理，例如任务进入 `REPORT_UNKNOWN` 等待补传。
+- `rs256PrivateKey` 形态在令牌剩余不足 60 秒或收到 401 时重签一次并重试，重试后仍 401 则抛出异常。
 - API Key 与 JWT 形态不支持刷新，401 直接抛出。
 
 ### 网关登录页形态识别
@@ -434,7 +445,7 @@ DigitalWorker worker = DigitalWorker.builder()
 | `serviceBaseUrl(String)` | 自动推导 | 服务通道地址，供外部工具结果回填使用；缺省把 baseUrl 尾段的 `/taiyi/composer` 换成 `/taiyi/backend` |
 | `authBaseUrl(String)` | `<baseUrl 源站>/xeai` | 单点登录换牌基址，须写到身份服务的 `/xeai`；静态令牌形态忽略 |
 | `loginPathPatterns(List<String>)` | `/login` | 网关登录面路径片段，声明即替换默认值 |
-| `stateDir(Path)` | null，使用内存发件箱 | 非 null 时使用 `FileReportOutbox`，重启后可补传 |
+| `stateDir(Path)` | null，使用内存发件箱 | 非 null 时使用 `FileReportOutbox`，重启后可补传；同时保存会话与来源身份的对应关系（`session-owners.json`），见[工作区指令与会话目录](#工作区指令与会话目录) |
 | `outboxLimits(ReportOutbox.Limits)` | 1000 条 / 1MiB / 16MiB / 32 次 | 发件箱容量，见 [execution-control.md](execution-control.md) |
 | `concurrency(int)` | 3 | 任务并发，同时作为工具运行时的全局与会话并发；排队容量 128 |
 | `recoveryPolicy(RecoveryPolicy)` | `AUTO` | 注意与 `TaiyiAgent` 默认的 `MANUAL` 不同 |
@@ -471,7 +482,7 @@ DigitalWorker worker = DigitalWorker.builder()
 | `skillSupplier(SkillSupplier, List<String>)` | 无 | 首帧技能供应与默认全文技能 |
 | `skillManager(SkillManager)` | null | 与 supplier 同时配置后注册技能管理工具 |
 | `requestDefaults(RequestDefaults)` | chat/chat、auto-loop 关、image AUTO | 首帧请求默认值，单次请求显式值优先 |
-| `instructionDirectories(List<Path>)` | 空，关闭 | 只有显式目录才供应 `client_instructions`，不扫描用户目录 |
+| `instructionDirectories(List<Path>)` | 空，关闭 | 只有显式目录才供应 `client_instructions`，不扫描用户目录；主工作区根目录的 `AGENTS.md` 始终最先读取，见[工作区指令与会话目录](#工作区指令与会话目录) |
 | `agentCustomizer(Consumer<TaiyiAgent>)` | 空操作 | 装配可选模块；浏览器注册由配置化入口按启用状态注入 |
 
 ### worker.yml
@@ -484,7 +495,7 @@ DigitalWorker worker = DigitalWorker.builder()
 |----|--------------|
 | `base-url` | 始终。平台地址 |
 | `workspace` | 始终。工作区目录，只放临时文件 |
-| `auth.type` | 始终。`API_KEY`、`JWT`、`PERSISTENT_TOKEN` 或 `SSO_TICKET` |
+| `auth.type` | 始终。`API_KEY`、`JWT`、`RS256_PRIVATE_KEY`、`PERSISTENT_TOKEN` 或 `SSO_TICKET` |
 | `auth.token-secret` | 始终。存放令牌的环境变量名，不是令牌本身；改用 `auth.secrets-file` 提供两段凭证时省略 |
 | `identity.worker-id` | 预置身份时必填；改用 `extensions.worker-registrar` 注册时可省略 |
 | `identity.display-name` | 始终。展示名 |
@@ -496,7 +507,8 @@ DigitalWorker worker = DigitalWorker.builder()
 |----|--------------|
 | `auth.type: PERSISTENT_TOKEN`、`SSO_TICKET` 下的 `auth.device-id`、`auth.credential-file`、`auth.key-file` | 以真人账号身份在线时。两个文件必须位于工作区之外；`SSO_TICKET` 的 `auth.device-id` 可省略 |
 | `auth.principal-credential-secret` | 需要 assistant 或 agentbot 主体身份时。值为存放 tyac- 凭证的环境变量名 |
-| `auth.secrets-file` | 凭证不便于经环境变量注入时。指向部署方提供的明文 JSON 文件，键为 `token`（必填）与 `principal-credential`（可选）；与 `auth.token-secret`、`auth.principal-credential-secret` 互斥。它不是 `auth.credential-file`——后者是 SDK 维护的加密凭证存储 |
+| `auth.private-key-secret` | `auth.type: RS256_PRIVATE_KEY` 时必填。值为存放 RSA 私钥的环境变量名，`auth.token-secret` 此时填写应用 token 的环境变量名 |
+| `auth.secrets-file` | 凭证不便于经环境变量注入时。指向部署方提供的明文 JSON 文件，键为 `token`（必填）、`principal-credential`（可选）与 `private-key`（可选）；与 `auth.token-secret`、`auth.principal-credential-secret`、`auth.private-key-secret` 互斥。它不是 `auth.credential-file`——后者是 SDK 维护的加密凭证存储 |
 | `auth-base-url` | 使用 `PERSISTENT_TOKEN`、`SSO_TICKET` 且 `/xeai` 不在 `base-url` 源站根路径下时，写到身份服务的 `/xeai` |
 | `login-path-patterns` | 网关登录页路径不含 `/login` 时 |
 | `identity.principal-id` | 需要显式固定会话归属主体时 |
@@ -880,6 +892,12 @@ tyac- 叠加形态无法使用上述三个接口，原因见[哪种操作用哪�
 
 浏览器是可选模块，未启用时 `DigitalWorker` 不会链接浏览器类。启用 HEADLESS 或 REMOTE_CDP 后，才由 `DigitalWorkerMain` 创建并注册浏览器工具。浏览器的瞬态状态不进入发件箱，也不作为平台任务恢复的依据。
 
+### 工作区指令与会话目录
+
+- **工作区指令**：配置化入口启动时，如果配置文件（`worker.yml`）所在目录里有 `AGENTS.md`，会把它复制到主工作区根目录（覆盖同名文件）；没有则保持主工作区原样。每次发起对话时，worker 读取主工作区根目录的 `AGENTS.md`，作为客户端指令随请求发送，由平台放入系统提示词。同一目录下的 `CLAUDE.md`、`AGENTS.local.md` 不会被读取；`request.instruction-directories` 配置的目录仍按各自规则加载指令文件，排在主工作区 `AGENTS.md` 之后。
+- **会话目录**：任务会话的文件目录位于主工作区之下。来源身份相同（同一用户，或同一智能体主体）的会话共用一个子目录，便于跨会话延续同一批文件；worker 自己发起的任务（定时任务、没有来源身份的任务）固定使用一个专属目录。目录名不包含来源标识。
+- **重启后的恢复**：配置 `state-dir` 时，会话与来源身份的对应关系保存在 `<state-dir>/session-owners.json`，worker 重启后恢复的会话仍落在同一来源身份的目录；不配置时该对应关系只在内存中，重启后恢复的会话不再落回原目录。该文件读取失败时按没有记录处理，写入失败只记录告警，不影响任务执行。
+
 ### 平台 REST 客户端
 
 `DigitalWorker` 直接提供以下客户端，它们都经过统一的令牌重试：
@@ -934,7 +952,7 @@ Hook 中的异常会被隔离，只记录告警日志，不影响任务结果。
 - 同一 workerId 只能运行一个实例，SDK 不提供多副本协调。
 - 身份、主体、审批与结果的权威都在平台或第三方身份系统，SDK 只做执行与回报。
 - 状态未知的任务不重放，保持 `REPORT_UNKNOWN` 等待平台推进或人工处理。
-- 本地不保存权威结果与长期历史；工作区只有临时文件，`state-dir` 只有有界的补传发件箱，持久令牌只在独立的加密存储中。
+- 本地不保存权威结果与长期历史；工作区只有临时文件，`state-dir` 只有有界的补传发件箱与会话目录归属记录，持久令牌只在独立的加密存储中。
 - tyac- 凭证只能执行，不能派发待办、修改通知策略或发送通知。
 - 跨账号的 todo 调用者身份恒不转发；跨账号的待办与通知需要目标一侧的人审批。
 - 数字人没有 approve 或 deny 方法，审批决策必须来自审批处理器或平台。
