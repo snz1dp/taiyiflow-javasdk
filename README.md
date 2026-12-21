@@ -148,6 +148,12 @@ export TAIYIFLOW_FLOW_ID=your-flow-id  # 可选；缺省使用服务端默认 Fl
 - 引入可选 `taiyiflow-sdk-browser` 与直接依赖 `com.microsoft.playwright:playwright:1.49.0` 后，通过 `BrowserToolProvider.register(...)` 启用无头 Chromium 或远程 CDP。默认禁用；主机/CIDR 白名单、页面数、文本、控制台与截图限额必须按部署环境收紧，JavaScript 执行默认关闭。
 - 技能文本是不可信提示内容，不自动扩大工具、权限、沙盒、网络或子任务能力。浏览器断连、崩溃或超时后不自动重放导航、点击、输入、上传或 JavaScript。
 
+### 代码模式（代码编排）
+
+- `Builder.codeModeEnabled(true)`（默认关闭）让模型通过 `run_code` 提交一段 JavaScript 脚本，由嵌入的 GraalJS 引擎在本进程内执行，脚本里用 `call(name, args)` 并行调用本机工具与服务端工具，只把必要结果交回模型。
+- 脚本内的工具调用按预批准派发：权限 Hook 的 `ASK` 视为 `ALLOW`、`DENY` 照常拒绝；`run_code` 自身按变更类工具审批。对话控制工具不能在脚本里调用。`AgentSession.setCodeModeOverride("on"/"off")` 可按会话覆盖智能体默认值。
+- 单次脚本最多 200 次调用、同时 3 个、默认 600 秒，返回值上限 64 KB；本机子调用在结果之前一次性上报到 `POST /api/v1/agents/client/tool/sub-calls`。详见 [docs/code-mode.md](docs/code-mode.md)。
+
 五个完整示例见 [docs/examples.md](docs/examples.md)。
 
 ### 挂 Hook 定制行为
