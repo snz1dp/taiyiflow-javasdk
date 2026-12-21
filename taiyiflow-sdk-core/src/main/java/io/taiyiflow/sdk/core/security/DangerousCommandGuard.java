@@ -8,7 +8,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * AUTO-mode dangerous command guards ported from taiyiflow-electron
@@ -79,6 +81,25 @@ public final class DangerousCommandGuard {
             "fileutils.rm", "unlink(", "remove-item", "clear-content", "set-content",
             "stop-process", "format-volume", "clear-disk", "remove-partition", "stop-computer",
             "restart-computer", "remove-itemproperty", "clear-item");
+    // 解释器自身就在 bin/ 等系统目录里，整条命令匹配会把任意 unlink 误判成删除系统路径；只认破坏性调用同一行的实参窗口内的路径
+    // 实参窗口以 "(" 或空白起头：PowerShell cmdlet 形如 Remove-Item ~/Documents/x，不带括号
+    private static final Pattern SCRIPT_DESTRUCTIVE_CALL = Pattern.compile(
+            "(?:" + SCRIPT_DESTRUCTIVE_APIS.stream()
+                    .map(api -> Pattern.quote(api.endsWith("(") ? api.substring(0, api.length() - 1) : api))
+                    .reduce((a, b) -> a + "|" + b).orElse("")
+                    + ")(?:\\s*\\(\\s*|\\s+)[^)\\n]{0,200}");
+    // 系统目录片段带尾斜杠：既匹配不到 rm_rf("/etc") 这种无尾斜杠写法，又会误中 /tmp/lib/x 这类子串；
+    // 实参窗口里按完整路径段匹配，目录名后须接斜杠、引号、空白或结尾
+    private static final List<String> SYSTEM_DIR_SEGMENTS = Stream.concat(SYSTEM_DIRECTORIES.stream(), HOME_DIRECTORY_FRAGMENTS.stream())
+            .filter(dir -> dir.startsWith("/"))
+            .map(dir -> dir.endsWith("/") ? dir.substring(0, dir.length() - 1) : dir)
+            .map(Pattern::quote)
+            .toList();
+    private static final Pattern SCRIPT_SYSTEM_DIR = Pattern.compile(
+            "(?:^|[\"'`\\s(])(" + String.join("|", SYSTEM_DIR_SEGMENTS) + ")(?=[/\"'`\\s)]|$)");
+    private static final List<String> SCRIPT_HOME_FRAGMENTS = HOME_DIRECTORY_FRAGMENTS.stream()
+            .filter(fragment -> !fragment.startsWith("/"))
+            .toList();
 
     private static final Pattern VARIABLE_EXPANSION = Pattern.compile("\\$(?:[A-Za-z_0-9?@*#!]|\\{|\\()");
     private static final Pattern ENV_FILE = Pattern.compile(
@@ -459,21 +480,28 @@ public final class DangerousCommandGuard {
         if (!hasCandidate(candidateBases(analysis), SCRIPT_EXECUTABLES)) {
             return null;
         }
-        if (!containsAny(preview, SCRIPT_DESTRUCTIVE_APIS)) {
-            return null;
-        }
-        String fragment = matchingFragment(preview, SENSITIVE_PATH_FRAGMENTS);
-        if (fragment == null) {
-            fragment = matchingFragment(preview, SYSTEM_DIRECTORIES);
-        }
-        if (fragment == null) {
-            fragment = matchingFragment(preview, HOME_DIRECTORY_FRAGMENTS);
-        }
-        if (fragment == null && MAC_HOME_ROOT.matcher(preview).find()) {
-            fragment = "/users/";
-        }
-        if (fragment != null) {
-            return "检测到脚本语言对敏感路径执行破坏性操作（" + fragment + "），已拦截。";
+        Matcher call = SCRIPT_DESTRUCTIVE_CALL.matcher(preview);
+        while (call.find()) {
+            String window = call.group();
+            String fragment = matchingFragment(window, SENSITIVE_PATH_FRAGMENTS);
+            if (fragment == null) {
+                Matcher systemDir = SCRIPT_SYSTEM_DIR.matcher(window);
+                if (systemDir.find()) {
+                    fragment = systemDir.group(1);
+                }
+            }
+            if (fragment == null) {
+                fragment = matchingFragment(window, SCRIPT_HOME_FRAGMENTS);
+            }
+            if (fragment == null && MAC_HOME_ROOT.matcher(window).find()) {
+                fragment = "/users/";
+            }
+            if (fragment == null && WINDOWS_SYSTEM_PATH.matcher(window).find()) {
+                fragment = "Windows 系统目录";
+            }
+            if (fragment != null) {
+                return "检测到脚本语言对敏感路径执行破坏性操作（" + fragment + "），已拦截。";
+            }
         }
         if (preview.contains("shutil.rmtree")) {
             return "检测到脚本语言递归删除目录，已拦截。";
