@@ -1,6 +1,8 @@
 package io.taiyiflow.sdk.core.session;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.taiyiflow.sdk.AgentSession;
 import io.taiyiflow.sdk.RecoveryPolicy;
@@ -9,6 +11,8 @@ import io.taiyiflow.sdk.TaiyiAgent;
 import io.taiyiflow.sdk.core.dispatch.ApprovalBroker;
 import io.taiyiflow.sdk.core.dispatch.ToolDispatcher;
 import io.taiyiflow.sdk.core.dispatch.ToolExecutionContext;
+import io.taiyiflow.sdk.core.codemode.CodeMode;
+import io.taiyiflow.sdk.core.codemode.CodeModeToolClient;
 import io.taiyiflow.sdk.core.plugin.ToolCatalog;
 import io.taiyiflow.sdk.core.report.CheckpointToolResultsAdapter;
 import io.taiyiflow.sdk.core.report.ClientToolResultAdapter;
@@ -82,6 +86,7 @@ public class AgentSessionImpl implements AgentSession {
     private final Object executionLock = new Object();
     private final RunContext runContext = new RunContext();
     private final ApprovalBroker approvalBroker = new ApprovalBroker();
+    private volatile String codeModeOverride;
     private final AtomicReference<SessionState> state = new AtomicReference<>(SessionState.IDLE);
     private final AtomicBoolean lifecycleClosed = new AtomicBoolean(false);
     private final AtomicBoolean fallbackUsed = new AtomicBoolean();
@@ -589,6 +594,7 @@ public class AgentSessionImpl implements AgentSession {
             io.taiyiflow.sdk.core.instructions.ClientEnvironmentHint.apply(request,
                     agent.getWorkspace() == null ? null : agent.workspaceFor(agent.getFlowId(), sessionId),
                     agent.getClientKind());
+            prepareCodeMode(request);
             io.taiyiflow.sdk.core.skill.SkillPackageValidator.validate(request.getClientSkillPackages());
         } catch (Exception exception) {
             throw new IllegalStateException("Unable to prepare first-frame tool definitions for flow "
@@ -1062,6 +1068,107 @@ public class AgentSessionImpl implements AgentSession {
         client.stream(request, onEvent, onClose, onError,
                 resolvedId -> updateSessionId(generation, resolvedId));
         return client;
+    }
+
+    @Override
+    public AgentSession setCodeModeOverride(String override) {
+        this.codeModeOverride = CodeMode.validateOverride(override);
+        return this;
+    }
+
+    /** Null unless code mode is enabled for this session; "on"/"off" override the agent setting. */
+    private String codeModeState() {
+        if (codeModeOverride != null) {
+            return codeModeOverride;
+        }
+        return agent.isCodeModeEnabled() ? "on" : null;
+    }
+
+    private boolean codeModeEnabled() {
+        return "on".equals(codeModeState());
+    }
+
+    /**
+     * Code mode supply, applied last like the other SDKs: the model's direct catalog keeps only
+     * run_code and the conversation-control tools, available_tools lists every script-callable
+     * name, and the code-mode instruction layer is appended. Must run after the regular supply,
+     * which does not know run_code (handler-only registration).
+     */
+    private void prepareCodeMode(ChatRequest request) {
+        boolean enabled = "agent".equals(request.getRequestType()) && codeModeEnabled();
+        if (!enabled) {
+            if (request.getAvailableTools() != null) {
+                List<JsonNode> kept = new ArrayList<>();
+                for (JsonNode item : request.getAvailableTools()) {
+                    if (!CodeMode.RUN_CODE_TOOL_NAME.equals(item.path("name").asText())) {
+                        kept.add(item);
+                    }
+                }
+                request.setAvailableTools(kept);
+            }
+            return;
+        }
+        ObjectNode servers;
+        if (request.getClientMcpServers() instanceof ObjectNode node) {
+            servers = node.deepCopy();
+        } else {
+            servers = ToolCatalog.clientMcpServers(request.getAvailableTools());
+            agent.getClientToolGroups().forEach((serverName, group) -> {
+                if (group != null && !group.isEmpty()) {
+                    ArrayNode copy = servers.putArray(serverName);
+                    group.forEach(tool -> copy.add(tool == null ? null : tool.deepCopy()));
+                }
+            });
+        }
+        ArrayNode local = servers.get(ToolCatalog.LOCAL_SERVER) instanceof ArrayNode array
+                ? array : servers.putArray(ToolCatalog.LOCAL_SERVER);
+        for (int i = local.size() - 1; i >= 0; i--) {
+            if (CodeMode.RUN_CODE_TOOL_NAME.equals(local.get(i).path("name").asText())) {
+                local.remove(i);
+            }
+        }
+        local.add(CodeMode.toolDefinition());
+        Set<String> scriptNames = new java.util.TreeSet<>(CodeMode.availableTools(servers));
+        List<JsonNode> supply = new ArrayList<>();
+        for (String name : scriptNames) {
+            supply.add(JsonNodeFactory.instance.textNode(name));
+        }
+        for (JsonNode item : request.getAvailableTools() == null ? List.<JsonNode>of() : request.getAvailableTools()) {
+            String name = item.isTextual() ? item.asText() : item.path("name").asText(null);
+            if (name == null || (!scriptNames.contains(name) && !scriptNames.contains("c_local_" + name))) {
+                supply.add(item);
+            }
+        }
+        request.setAvailableTools(supply);
+        ObjectNode filtered = CodeMode.filterDirectTools(servers);
+        request.setClientMcpServers(filtered);
+        List<JsonNode> serverTools = discoverServerTools(request, scriptNames);
+        request.setClientInstructions(CodeMode.appendInstructions(request.getClientInstructions(),
+                CodeMode.instructions(request.getParentId() != null, serverTools, servers)));
+    }
+
+    private static List<String> textList(JsonNode array) {
+        if (array == null || !array.isArray()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (JsonNode item : array) {
+            if (item.isTextual()) {
+                values.add(item.asText());
+            }
+        }
+        return values;
+    }
+
+    private List<JsonNode> discoverServerTools(ChatRequest request, Set<String> scriptNames) {
+        try {
+            return new CodeModeToolClient(agent.getRestClient()).listTools(agent.getFlowId(), sessionId,
+                    request.getClientType(), new ArrayList<>(scriptNames),
+                    textList(request.getKnowledgeScopes()), textList(request.getKnowledgeDocs()));
+        } catch (Exception e) {
+            log.warn("Code mode server tool discovery failed for session {}: {}", sessionId, e.getMessage());
+            return List.of();
+        }
     }
 
     private void consumeEvents(SessionEventQueue queue, long generation) {
@@ -1968,6 +2075,8 @@ public class AgentSessionImpl implements AgentSession {
         onStreamToolStarted();
         try {
             ToolCall call = ClientToolCallParser.parse(event, agent.getFlowId(), sessionId);
+            java.util.concurrent.atomic.AtomicReference<ToolExecutionContext> contextRef =
+                    new java.util.concurrent.atomic.AtomicReference<>();
             ToolExecutionContext context = ToolExecutionContext.builder(agent.getFlowId(), sessionId)
                     .runId(call.getRunId())
                     .taskId(call.getId())
@@ -1976,7 +2085,9 @@ public class AgentSessionImpl implements AgentSession {
                     .requestMode(requestMode(runContext.getRequestType()))
                     .capabilities(runContext.getCapabilities())
                     .cancellation(toolCancellation)
+                    .subCallDispatcher(sub -> dispatcher.dispatchSubCall(contextRef.get(), sub))
                     .build();
+            contextRef.set(context);
             ToolResult result = dispatcher.dispatch(context, call);
             // Late results after abort/pause must not drive a terminated run; the server marks
             // unfinished calls cancelled at its cancel/pause checkpoint. WAITING is exempt:

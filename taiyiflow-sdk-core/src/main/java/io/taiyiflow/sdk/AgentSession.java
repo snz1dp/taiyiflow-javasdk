@@ -147,6 +147,12 @@ public interface AgentSession {
     AgentSession onLifecycle(SessionHook hook);
 
     /**
+     * Override code mode for this session only: "on" or "off" to force a state, null to follow
+     * the agent-level {@code codeModeEnabled} setting. Takes effect from the next run.
+     */
+    AgentSession setCodeModeOverride(String override);
+
+    /**
      * Wait for the session to complete.
      * Blocks the calling thread until the session finishes or is interrupted.
      */

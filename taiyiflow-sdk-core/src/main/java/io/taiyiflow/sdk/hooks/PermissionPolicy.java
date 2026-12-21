@@ -20,7 +20,9 @@ public enum PermissionPolicy implements PermissionHook {
             // the default CONFIRM tier (it suspends the run awaiting a human receipt); it is
             // deliberately NOT in the READONLY whitelist — an explicit allow rule is the
             // escape hatch, same posture as other side-effecting tools.
-            "request_user_action");
+            "request_user_action",
+            // Code mode: the script can drive every tool, so the outer run_code is gated like a shell.
+            "run_code");
 
     /**
      * Read-only whitelist for the READONLY policy (cross-SDK proposal H1, decision D1-A).

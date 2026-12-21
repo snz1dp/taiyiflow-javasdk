@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ClientToolCallParserTest {
@@ -70,6 +71,24 @@ class ClientToolCallParserTest {
         StreamEvent event = event("client_tool", "{\"context\":{}}");
         assertThrows(IllegalArgumentException.class,
                 () -> ClientToolCallParser.parse(event, "flow", "session"));
+    }
+
+    @Test
+    void parsesTheServerRunTimeoutAndIgnoresNonNumbers() throws Exception {
+        ToolCall timed = ClientToolCallParser.parse(event("client_tool", """
+                {"function":{"id":"call-1","name":"run_code","arguments":{}},"timeout_seconds":120.5}
+                """), "fallback", "fallback");
+        assertEquals(120.5, timed.getTimeoutSeconds());
+
+        ToolCall text = ClientToolCallParser.parse(event("client_tool", """
+                {"function":{"id":"call-2","name":"run_code","arguments":{}},"timeout_seconds":"120"}
+                """), "fallback", "fallback");
+        assertNull(text.getTimeoutSeconds());
+
+        ToolCall missing = ClientToolCallParser.parse(event("client_tool", """
+                {"function":{"id":"call-3","name":"run_code","arguments":{}}}
+                """), "fallback", "fallback");
+        assertNull(missing.getTimeoutSeconds());
     }
 
     private StreamEvent event(String type, String data) throws Exception {

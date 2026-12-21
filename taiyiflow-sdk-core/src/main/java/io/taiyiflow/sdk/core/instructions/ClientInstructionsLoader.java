@@ -75,7 +75,7 @@ public final class ClientInstructionsLoader {
             }
             ObjectNode node = serializable.addObject();
             node.put("scope", layer.scope);
-            node.put("filePath", layer.filePath);
+            node.put("file_path", layer.filePath);
             node.put("content", layer.content);
             node.put("priority", layer.priority);
             parts.add("[Instructions from " + layer.filePath + " (" + layer.scope

@@ -17,6 +17,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class TaiyiAgentBuilderTest {
 
     @Test
+    void codeModeIsOffUnlessTheBuilderEnablesIt() {
+        TaiyiAgent agent = TaiyiAgent.builder()
+                .baseUrl("http://localhost:8080")
+                .apiKey("key-123")
+                .flowId("flow-abc")
+                .build();
+        assertFalse(agent.isCodeModeEnabled());
+        assertTrue(TaiyiAgent.builder()
+                .baseUrl("http://localhost:8080")
+                .apiKey("key-123")
+                .flowId("flow-abc")
+                .codeModeEnabled(true)
+                .build()
+                .isCodeModeEnabled());
+    }
+
+    @Test
     void buildWithRequiredFields() {
         TaiyiAgent agent = TaiyiAgent.builder()
                 .baseUrl("http://localhost:8080")

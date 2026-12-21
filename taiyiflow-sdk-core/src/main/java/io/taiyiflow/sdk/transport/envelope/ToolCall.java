@@ -24,6 +24,7 @@ public class ToolCall {
     private String sessionId;
     private String runId;
     private String messageId;
+    private Double timeoutSeconds;
 
     public ToolCall() {
     }
@@ -96,6 +97,15 @@ public class ToolCall {
 
     public void setMessageId(String messageId) {
         this.messageId = messageId;
+    }
+
+    /** Server-declared per-call budget (code mode run_code); null when absent. */
+    public Double getTimeoutSeconds() {
+        return timeoutSeconds;
+    }
+
+    public void setTimeoutSeconds(Double timeoutSeconds) {
+        this.timeoutSeconds = timeoutSeconds;
     }
 
     @Override

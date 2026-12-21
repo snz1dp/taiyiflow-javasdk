@@ -1,6 +1,8 @@
 package io.taiyiflow.sdk.core.dispatch;
 
 import io.taiyiflow.sdk.core.subtask.SubtaskCapabilitySnapshot;
+import io.taiyiflow.sdk.transport.envelope.ToolCall;
+import io.taiyiflow.sdk.transport.envelope.ToolResult;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -30,6 +32,13 @@ public final class ToolExecutionContext {
     private final Set<String> allowedTools;
     private SubtaskCapabilitySnapshot capabilities;
     private final Cancellation cancellation;
+    private volatile SubCallDispatcher subCallDispatcher;
+
+    /** Dispatches a sub-call issued from inside a code mode script. */
+    @FunctionalInterface
+    public interface SubCallDispatcher {
+        ToolResult dispatch(ToolCall toolCall);
+    }
 
     public ToolExecutionContext(String flowId,
                                 String sessionId,
@@ -117,6 +126,11 @@ public final class ToolExecutionContext {
         return cancellation;
     }
 
+    /** Null unless the context was built for a run that has code mode enabled. */
+    public SubCallDispatcher getSubCallDispatcher() {
+        return subCallDispatcher;
+    }
+
     public static final class Builder {
         private final String flowId;
         private final String sessionId;
@@ -128,6 +142,7 @@ public final class ToolExecutionContext {
         private Set<String> allowedTools;
         private SubtaskCapabilitySnapshot capabilities;
         private Cancellation cancellation = Cancellation.none();
+        private SubCallDispatcher subCallDispatcher;
 
         private Builder(String flowId, String sessionId) {
             if (flowId == null || flowId.isBlank()) {
@@ -184,12 +199,18 @@ public final class ToolExecutionContext {
             return this;
         }
 
+        public Builder subCallDispatcher(SubCallDispatcher value) {
+            this.subCallDispatcher = value;
+            return this;
+        }
+
         public ToolExecutionContext build() {
             ToolExecutionContext context = new ToolExecutionContext(flowId, sessionId, runId, taskId,
                     messageId, workspace, requestMode, allowedTools, cancellation);
             if (capabilities != null) {
                 context.capabilities = capabilities;
             }
+            context.subCallDispatcher = subCallDispatcher;
             return context;
         }
     }

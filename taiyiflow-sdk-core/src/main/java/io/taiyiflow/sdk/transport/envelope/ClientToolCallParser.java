@@ -31,6 +31,10 @@ public final class ClientToolCallParser {
         JsonNode context = data.get("context");
         call.setSessionId(contextText(context, "session_id", defaultSessionId));
         call.setRunId(contextText(context, "run_id", null));
+        JsonNode timeout = data.get("timeout_seconds");
+        if (timeout != null && timeout.isNumber()) {
+            call.setTimeoutSeconds(timeout.asDouble());
+        }
         call.setMessageId(contextText(context, "message_id", null));
         return call;
     }

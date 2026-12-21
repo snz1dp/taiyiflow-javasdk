@@ -103,6 +103,7 @@ public class TaiyiAgent {
     private final Duration permissionTimeout;
     private final int eventQueueCapacity;
     private final boolean sseFallbackEnabled;
+    private final boolean codeModeEnabled;
     private final FlowAdapter flowAdapter;
     private final RecoveryPolicy recoveryPolicy;
     private final Duration recoveryMinBackoff;
@@ -158,6 +159,7 @@ public class TaiyiAgent {
         this.permissionTimeout = builder.permissionTimeout;
         this.eventQueueCapacity = builder.eventQueueCapacity;
         this.sseFallbackEnabled = builder.sseFallbackEnabled;
+        this.codeModeEnabled = builder.codeModeEnabled;
         this.flowAdapter = builder.flowAdapter;
         this.recoveryPolicy = builder.recoveryPolicy;
         this.recoveryMinBackoff = builder.recoveryMinBackoff;
@@ -176,6 +178,9 @@ public class TaiyiAgent {
                 ? new ToolRuntime(builder.toolRuntimeConfig) : builder.toolRuntime;
         this.restClient = builder.restClient != null ? builder.restClient
                 : new RestClient(baseUrl, accessToken, requestTimeout, credentialHeaders);
+        io.taiyiflow.sdk.core.codemode.CodeModePlugin.register(this.pluginManager,
+                new io.taiyiflow.sdk.core.codemode.CodeModeToolClient(this.restClient),
+                this::getClientToolGroups);
         this.workspace = builder.workspace == null ? null : builder.workspace.toAbsolutePath().normalize();
         this.flowMetadataClient = new FlowMetadataClient(restClient);
         this.skillSupplier = builder.skillSupplier;
@@ -565,6 +570,11 @@ public class TaiyiAgent {
         return eventQueueCapacity;
     }
 
+    /** Whether agent runs may use code mode (run_code); off unless enabled by the builder. */
+    public boolean isCodeModeEnabled() {
+        return codeModeEnabled;
+    }
+
     public boolean isSseFallbackEnabled() {
         return sseFallbackEnabled;
     }
@@ -739,6 +749,7 @@ public class TaiyiAgent {
         private PermissionHook permissionHook;
         private io.taiyiflow.sdk.core.security.PermissionSettings permissionSettings;
         private Duration permissionTimeout = Duration.ofSeconds(300);
+        private boolean codeModeEnabled;
         private RecoveryPolicy recoveryPolicy = RecoveryPolicy.MANUAL;
         private Duration recoveryMinBackoff = Duration.ofSeconds(2);
         private Duration recoveryMaxBackoff = Duration.ofSeconds(60);
@@ -1002,6 +1013,11 @@ public class TaiyiAgent {
 
         public Builder permissionHook(PermissionHook hook) {
             this.permissionHook = java.util.Objects.requireNonNull(hook, "hook");
+            return this;
+        }
+
+        public Builder codeModeEnabled(boolean enabled) {
+            this.codeModeEnabled = enabled;
             return this;
         }
 

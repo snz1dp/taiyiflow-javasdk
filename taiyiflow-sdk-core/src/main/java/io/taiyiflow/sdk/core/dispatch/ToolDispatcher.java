@@ -104,6 +104,16 @@ public class ToolDispatcher {
      * complete before the shared runtime is asked for an execution permit.
      */
     public ToolResult dispatch(ToolExecutionContext context, ToolCall toolCall) {
+        return dispatch(context, toolCall, false);
+    }
+
+    /**
+     * {@code preApproved} marks a sub-call issued from inside a code mode script: the outer
+     * run_code call already passed the permission gate, so an ASK decision is lowered to ALLOW
+     * (DENY still blocks), and no shared runtime permit is taken so parallel script calls do
+     * not queue behind the shared scheduler's per-session limit and 60 s execution timeout.
+     */
+    public ToolResult dispatch(ToolExecutionContext context, ToolCall toolCall, boolean preApproved) {
         String sessionId = context.getSessionId();
         log.debug("Dispatching tool call: {} in session {}", toolCall.getName(), sessionId);
         if (!capabilityAllows(context.getAllowedTools(), toolCall.getName())) {
@@ -120,6 +130,9 @@ public class ToolDispatcher {
             try {
                 PermissionHook.PermissionResult permission = await(hook.evaluate(sessionId, toolCall));
                 PermissionHook.Decision decision = permission.decision();
+                if (decision == PermissionHook.Decision.ASK && preApproved) {
+                    decision = PermissionHook.Decision.ALLOW;
+                }
                 if (decision == PermissionHook.Decision.ASK) {
                     ApprovalBroker.Approval approval = approvalBroker.await(toolCall, permissionTimeout);
                     decision = approval.decision();
@@ -167,11 +180,13 @@ public class ToolDispatcher {
             }
         }
 
-        // 3. Only takeover/plugin execution occupies a shared runtime permit.
+        // 3. Only takeover/plugin execution occupies a shared runtime permit. run_code and its
+        // sub-calls drive their own budget, so they never wait on the shared scheduler.
         ToolCall executionCall = currentCall;
         ExecutionOutcome outcome;
         try {
-            if (toolRuntime == null) {
+            if (toolRuntime == null || preApproved || io.taiyiflow.sdk.core.codemode.CodeMode.RUN_CODE_TOOL_NAME
+                    .equals(executionCall.getName())) {
                 outcome = execute(context, sessionId, executionCall, toolCall.getId());
             } else {
                 outcome = toolRuntime.execute(context,
@@ -200,6 +215,11 @@ public class ToolDispatcher {
         }
 
         return result;
+    }
+
+    /** Dispatches a sub-call issued from inside a code mode script; see {@link #dispatch(ToolExecutionContext, ToolCall, boolean)}. */
+    public ToolResult dispatchSubCall(ToolExecutionContext context, ToolCall toolCall) {
+        return dispatch(context, toolCall, true);
     }
 
     /**

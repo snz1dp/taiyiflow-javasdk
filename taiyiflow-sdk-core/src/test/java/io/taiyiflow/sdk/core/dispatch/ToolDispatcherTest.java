@@ -27,6 +27,31 @@ class ToolDispatcherTest {
     }
 
     @Test
+    void dispatchSubCallLowersAskToAllowButKeepsDeny() {
+        PluginManager pm = new PluginManager();
+        AtomicInteger executed = new AtomicInteger();
+        pm.register("read_file", call -> {
+            executed.incrementAndGet();
+            return ToolResult.success(call.getId(), mapper.createObjectNode());
+        });
+        PermissionHook askHook = (sessionId, toolCall) ->
+                CompletableFuture.completedFuture(PermissionHook.Decision.ASK);
+        ToolDispatcher askDispatcher = new ToolDispatcher(pm, List.of(), List.of(askHook));
+        ToolExecutionContext context = ToolExecutionContext.builder("flow-1", "s-1").runId("run-1").build();
+        ToolResult allowed = askDispatcher.dispatchSubCall(context, makeCall("read_file"));
+        assertTrue(allowed.isSuccess(), allowed.getError());
+        assertEquals(1, executed.get());
+
+        PermissionHook denyHook = (sessionId, toolCall) ->
+                CompletableFuture.completedFuture(PermissionHook.Decision.DENY);
+        ToolDispatcher denyDispatcher = new ToolDispatcher(pm, List.of(), List.of(denyHook));
+        ToolResult denied = denyDispatcher.dispatchSubCall(context, makeCall("read_file"));
+        assertFalse(denied.isSuccess());
+        assertEquals("Permission denied by hook", denied.getError());
+        assertEquals(1, executed.get());
+    }
+
+    @Test
     void zeroHooksUsesPluginManager() {
         PluginManager pm = new PluginManager();
         pm.register("test_tool", call -> ToolResult.success(call.getId(), mapper.createObjectNode().put("ok", true)));
@@ -408,6 +433,57 @@ class ToolDispatcherTest {
             releaseBlocker.countDown();
             runtime.close();
         }
+    }
+
+    @Test
+    void subCallsAndRunCodeBypassTheRuntimeExecutionTimeout() {
+        ToolRuntime runtime = new ToolRuntime(new ToolRuntime.Config(
+                1, 1, 1, Duration.ofMillis(30)));
+        PluginManager pm = new PluginManager();
+        for (String name : List.of("slow", "run_code")) {
+            pm.register(name, call -> {
+                try {
+                    Thread.sleep(600);
+                    return ToolResult.success(call.getId(), mapper.createObjectNode());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            });
+        }
+        ToolDispatcher dispatcher = new ToolDispatcher(pm, List.of(), List.of(), runtime);
+        ToolExecutionContext context = ToolExecutionContext.builder("flow", "session").runId("run").build();
+        try {
+            ToolResult timedOut = dispatcher.dispatch("session", makeCall("slow"));
+            assertFalse(timedOut.isSuccess());
+            assertTrue(timedOut.getError().contains("timed out"), timedOut.getError());
+            assertTrue(dispatcher.dispatchSubCall(context, makeCall("slow")).isSuccess(),
+                    "sub-calls are bounded by the script budget instead");
+            assertTrue(dispatcher.dispatch("session", makeCall("run_code")).isSuccess(),
+                    "run_code is bounded by the script budget instead");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void askAndPlanModesStillRejectMutatingSubCalls() {
+        PluginManager pm = new PluginManager();
+        AtomicInteger executions = new AtomicInteger();
+        pm.register("write_file", call -> {
+            executions.incrementAndGet();
+            return ToolResult.success(call.getId(), mapper.createObjectNode());
+        });
+        ToolDispatcher dispatcher = new ToolDispatcher(pm, List.of(), List.of());
+        for (String mode : List.of("ask", "plan")) {
+            ToolExecutionContext context = ToolExecutionContext.builder("flow", "child-" + mode)
+                    .requestMode(mode)
+                    .build();
+            ToolResult denied = dispatcher.dispatchSubCall(context, makeCall("write_file"));
+            assertFalse(denied.isSuccess());
+            assertTrue(denied.getError().contains("Mutating tools"), denied.getError());
+        }
+        assertEquals(0, executions.get());
     }
 
     @Test

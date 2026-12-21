@@ -68,6 +68,15 @@ class PermissionPolicyTest {
     }
 
     @Test
+    void runCodeIsGatedLikeAShellTool() throws Exception {
+        assertEquals(true, PermissionPolicy.isMutating("run_code"));
+        assertEquals(false, PermissionPolicy.isReadOnly("run_code"));
+        assertEquals(PermissionHook.Decision.ASK, decision(PermissionPolicy.CONFIRM, "run_code"));
+        assertEquals(PermissionHook.Decision.DENY, decision(PermissionPolicy.READONLY, "run_code"));
+        assertEquals(PermissionHook.Decision.ALLOW, decision(PermissionPolicy.AUTO, "run_code"));
+    }
+
+    @Test
     void runSubtaskIsMutatingForConfirmAndRequestModes() {
         assertEquals(true, PermissionPolicy.isMutating("run_subtask"));
         assertEquals(false, PermissionPolicy.isReadOnly("run_subtask"));

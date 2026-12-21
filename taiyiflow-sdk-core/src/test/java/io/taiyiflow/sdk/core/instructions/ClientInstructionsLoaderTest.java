@@ -41,13 +41,13 @@ class ClientInstructionsLoaderTest {
         assertEquals(4, layers.size());
         assertEquals("project", layers.get(0).required("scope").asText());
         assertEquals(20, layers.get(0).required("priority").asInt());
-        assertEquals("CLAUDE.md", layers.get(0).required("filePath").asText());
+        assertEquals("CLAUDE.md", layers.get(0).required("file_path").asText());
         assertEquals("claude rule", layers.get(0).required("content").asText());
         assertFalse(layers.get(0).has("position"));
         JsonNode localLayer = layers.get(3);
         assertEquals("local", localLayer.required("scope").asText());
         assertEquals(25, localLayer.required("priority").asInt());
-        assertEquals("AGENTS.local.md", localLayer.required("filePath").asText());
+        assertEquals("AGENTS.local.md", localLayer.required("file_path").asText());
 
         String merged = pkg.required("merged").asText();
         assertTrue(merged.startsWith("[Instructions from CLAUDE.md (project, priority 20)]\nclaude rule"));
@@ -68,7 +68,7 @@ class ClientInstructionsLoaderTest {
 
         ObjectMapper mapper = new ObjectMapper();
         JsonNode pkg = mapper.readTree(
-                "{\"layers\":[{\"filePath\":\"AGENTS.md\"}],\"merged\":\"[Instructions from AGENTS.md]\\npolicy\"}");
+                "{\"layers\":[{\"file_path\":\"AGENTS.md\"}],\"merged\":\"[Instructions from AGENTS.md]\\npolicy\"}");
         JsonNode merged = ClientInstructionsLoader.append(pkg, "hint");
         assertEquals(1, merged.required("layers").size());
         assertEquals("[Instructions from AGENTS.md]\npolicy\n\nhint", merged.required("merged").asText());
@@ -99,7 +99,7 @@ class ClientInstructionsLoaderTest {
         Files.writeString(temp.resolve("CLAUDE.md"), "small");
         JsonNode pkg = ClientInstructionsLoader.load(List.of(temp));
         assertEquals(1, pkg.required("layers").size());
-        assertEquals("CLAUDE.md", pkg.required("layers").get(0).required("filePath").asText());
+        assertEquals("CLAUDE.md", pkg.required("layers").get(0).required("file_path").asText());
     }
 
     @Test
