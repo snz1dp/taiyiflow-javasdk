@@ -698,6 +698,11 @@ public final class ShellCommandAnalysis {
                     if (after < raw.length() && raw.charAt(after) == '&') {
                         operator.append('&');
                         consumed++;
+                    } else if (c == '>' && after < raw.length() && raw.charAt(after) == '|') {
+                        // bash >| forces overwrite under noclobber; keep it in the operator
+                        // token so the target stays a redirect target instead of a new command.
+                        operator.append('|');
+                        consumed++;
                     }
                 }
                 String prefix = current.toString();

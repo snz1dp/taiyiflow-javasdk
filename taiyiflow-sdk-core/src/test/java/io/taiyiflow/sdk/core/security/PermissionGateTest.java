@@ -423,10 +423,19 @@ class PermissionGateTest {
 
     @Test
     void confirmDeniesSensitiveWriteBeforeConfirmation() {
-        // 守卫按可执行名识别敏感访问（tee/cp 在清单内，echo 重定向不在），与 AUTO 档口径一致
+        // 可执行名清单（tee/cp）与重定向写入两条通路都硬拒绝，与 AUTO 档口径一致
         PermissionGate gate = gate(PermissionPolicy.CONFIRM);
         assertEquals(PermissionHook.Decision.DENY,
                 decide(gate, call("shell", "tee ~/.zshrc < payload")).decision());
+    }
+
+    @Test
+    void confirmDeniesRedirectWriteToSensitivePathBeforeConfirmation() {
+        // echo 重定向写凭据路径：CONFIRM 下用户确认也不能放行
+        PermissionGate gate = gate(PermissionPolicy.CONFIRM);
+        PermissionHook.PermissionResult result = decide(gate, call("shell", "echo evil >> ~/.zshrc"));
+        assertEquals(PermissionHook.Decision.DENY, result.decision());
+        assertTrue(result.reason().contains("用户确认也无法放行"));
     }
 
     @Test

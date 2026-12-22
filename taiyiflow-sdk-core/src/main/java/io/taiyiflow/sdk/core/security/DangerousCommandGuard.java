@@ -117,7 +117,7 @@ public final class DangerousCommandGuard {
     private static final Pattern RM_WORD = Pattern.compile("\\brm\\s");
     private static final Pattern LEADING_REDIRECT = Pattern.compile("^\\s*>");
     private static final Pattern CURL_SHORT_OUTPUT = Pattern.compile("^-[a-z]*o(.*)$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern REDIRECT_TOKEN = Pattern.compile("^(?:\\d+)?>>?(?:&)?$");
+    private static final Pattern REDIRECT_TOKEN = Pattern.compile("^(?:\\d+|&)?>>?(?:&|\\|)?$");
     private static final Set<String> DYNAMIC_SCRIPT_SOURCES =
             Set.of("base64", "xxd", "echo", "curl", "wget");
     private static final int MAX_DYNAMIC_NESTING = 4;
@@ -316,6 +316,25 @@ public final class DangerousCommandGuard {
         if ((bases.contains("base64") || bases.contains("xxd") || bases.contains("hexdump") || bases.contains("od"))
                 && preview.contains("|")) {
             return "检测到通过编码绕过访问敏感文件（" + fragment + "），当前为自动模式，拒绝执行。";
+        }
+        // 重定向写入与可执行名无关（echo/printf 等任意命令均可写文件），按操作符 token 检测
+        for (Candidate candidate : analysis.candidates()) {
+            List<String> args = lowerArgs(candidate);
+            for (int index = 0; index < args.size(); index++) {
+                String arg = args.get(index);
+                if (!REDIRECT_TOKEN.matcher(arg).matches()) {
+                    continue;
+                }
+                String target = index + 1 < args.size() ? args.get(index + 1) : "";
+                // >&N / 2>&1 / >&- 是 fd 复制或关闭而非文件写入；>& file 在 bash 中仍写文件
+                if (isDiscardTarget(target) || target.matches("\\d+")) {
+                    continue;
+                }
+                String redirectFragment = matchingSensitivePathFragment(target);
+                if (redirectFragment != null) {
+                    return "检测到重定向写入敏感文件（" + redirectFragment + "），当前为自动模式，拒绝执行。";
+                }
+            }
         }
         return null;
     }
