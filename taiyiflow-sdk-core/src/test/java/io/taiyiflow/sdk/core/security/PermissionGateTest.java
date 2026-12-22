@@ -410,4 +410,62 @@ class PermissionGateTest {
         assertFalse(result.isSuccess());
         assertEquals("Permission denied by hook", result.getError());
     }
+
+    // --- credential-path hard deny before confirmation (CONFIRM mode, aligned with Electron) ---
+
+    @Test
+    void confirmDeniesSensitiveReadBeforeConfirmation() {
+        PermissionGate gate = gate(PermissionPolicy.CONFIRM);
+        PermissionHook.PermissionResult result = decide(gate, call("shell", "cat ~/.ssh/id_rsa"));
+        assertEquals(PermissionHook.Decision.DENY, result.decision());
+        assertTrue(result.reason().contains("用户确认也无法放行"));
+    }
+
+    @Test
+    void confirmDeniesSensitiveWriteBeforeConfirmation() {
+        // 守卫按可执行名识别敏感访问（tee/cp 在清单内，echo 重定向不在），与 AUTO 档口径一致
+        PermissionGate gate = gate(PermissionPolicy.CONFIRM);
+        assertEquals(PermissionHook.Decision.DENY,
+                decide(gate, call("shell", "tee ~/.zshrc < payload")).decision());
+    }
+
+    @Test
+    void confirmDeniesSensitiveReadEvenForNonMutatingCommand() {
+        // ls 非变更命令在 CONFIRM 下原本直接 ALLOW，凭据路径同样必须硬拒绝
+        PermissionGate gate = gate(PermissionPolicy.CONFIRM);
+        assertEquals(PermissionHook.Decision.DENY,
+                decide(gate, call("shell", "ls ~/.ssh/")).decision());
+    }
+
+    @Test
+    void confirmDeniesSensitivePathInWrappedCommand() {
+        // 包装命令（bash -c）展开后仍命中敏感路径，CONFIRM 下同样硬拒绝
+        PermissionGate gate = gate(PermissionPolicy.CONFIRM);
+        assertEquals(PermissionHook.Decision.DENY,
+                decide(gate, call("shell", "bash -c 'cat ~/.ssh/id_rsa'")).decision());
+    }
+
+    @Test
+    void confirmAllowRuleRemainsAdminEscapeHatchForSensitivePaths() {
+        // 显式 allow 规则是管理员豁免通道，保持可绕过（与既有 allow 语义一致）
+        PermissionGate gate = gate(PermissionPolicy.CONFIRM, PermissionRule.of("allow", "shell", null));
+        assertEquals(PermissionHook.Decision.ALLOW,
+                decide(gate, call("shell", "cat ~/.ssh/id_rsa")).decision());
+    }
+
+    @Test
+    void confirmBenignCommandsKeepAsking() {
+        PermissionGate gate = gate(PermissionPolicy.CONFIRM);
+        assertEquals(PermissionHook.Decision.ASK, decide(gate, call("shell", "cat README.md")).decision());
+        assertEquals(PermissionHook.Decision.ASK, decide(gate, call("shell", "ls -la")).decision());
+    }
+
+    @Test
+    void autoSensitiveDenyMessageUnchanged() {
+        // AUTO 档守卫文案与行为保持不变
+        PermissionHook.PermissionResult result =
+                decide(gate(PermissionPolicy.AUTO), call("shell", "cat ~/.ssh/id_rsa"));
+        assertEquals(PermissionHook.Decision.DENY, result.decision());
+        assertTrue(result.reason().contains("当前为自动模式"));
+    }
 }

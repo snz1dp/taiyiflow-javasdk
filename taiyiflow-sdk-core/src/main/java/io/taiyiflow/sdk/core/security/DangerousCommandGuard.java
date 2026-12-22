@@ -125,6 +125,27 @@ public final class DangerousCommandGuard {
     private DangerousCommandGuard() {
     }
 
+    /**
+     * Returns the deny message when the command touches credential-class sensitive paths.
+     * Unlike {@link #guard(String)} (AUTO-only), this check also runs before the CONFIRM-mode
+     * confirmation prompt: credential paths must be rejected even if the user would confirm,
+     * mirroring taiyiflow-electron security.js. Explicit allow rules remain an administrator
+     * escape hatch and are evaluated before this check by the gate.
+     *
+     * @param command  the raw shell command text
+     * @param analysis the pre-computed analysis, or null to analyze the command here
+     * @return the deny message, or null when no credential-class path is touched
+     */
+    public static String guardSensitivePaths(String command, Result analysis) {
+        Result inspected = analysis != null ? analysis : ShellCommandAnalysis.analyze(command);
+        String preview = (command == null ? "" : command).trim().toLowerCase(Locale.ROOT);
+        String message = sensitiveFileMessage(inspected, preview);
+        if (message == null) {
+            return null;
+        }
+        return message.replace("当前为自动模式，拒绝执行。", "凭据类敏感路径受保护，用户确认也无法放行，拒绝执行。");
+    }
+
     /** Returns the deny message, or null when the command passes all AUTO-mode guards. */
     public static String guard(String command) {
         return guard(command, ShellCommandAnalysis.analyze(command));

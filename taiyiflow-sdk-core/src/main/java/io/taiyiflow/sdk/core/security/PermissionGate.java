@@ -92,6 +92,11 @@ public final class PermissionGate implements PermissionHook {
                 String guardMessage = DangerousCommandGuard.guard(command, analysis);
                 return guardMessage != null ? deny(guardMessage) : allow();
             }
+            // 凭据类敏感路径在确认前硬拒绝：用户确认也不能放行（对齐 Electron security.js）
+            String sensitive = DangerousCommandGuard.guardSensitivePaths(command, analysis);
+            if (sensitive != null) {
+                return deny(sensitive);
+            }
             return ask("命令无法完全解析 (" + String.join(", ", analysis.reasons())
                     + ")，需确认未覆盖的命令规则");
         }
@@ -114,6 +119,11 @@ public final class PermissionGate implements PermissionHook {
                 }
             }
             return allow();
+        }
+        // CONFIRM 档：凭据类敏感路径在确认前硬拒绝（显式 allow 规则已在上方豁免）
+        String sensitive = DangerousCommandGuard.guardSensitivePaths(command, analysis);
+        if (sensitive != null) {
+            return deny(sensitive);
         }
         if (!mutating) {
             return allow();
